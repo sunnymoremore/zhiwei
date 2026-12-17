@@ -1,0 +1,550 @@
+// 端点集合：按业务域拆成小组后组合成一个 `api` 对象，调用方式与拆分前完全一致。
+// 网络层见 ./http.ts，数据模型见 ./types.ts。
+import { apiRequest, pollVolumeJob, pushIssue, sendRawFile, sendRequest, viewerHeader } from './http';
+import {
+  type AppKind,
+  type AppStatus,
+  type AppWithStatus,
+  type AutoReplyConfigPublic,
+  type AutoReplyDraft,
+  type AutoReplyHistoryItem,
+  type AutoReplyHistorySummary,
+  type AutoReplyUsage,
+  type AutoReplyVerifyResult,
+  type ChatChain,
+  type SharedConfig,
+  type ClipboardHistoryItem,
+  type CommunityLinks,
+  type CreatedIssue,
+  type FeedbackCategory,
+  type GithubFeedbackConfig,
+  type GlobalModelsConfig,
+  type LearnStyleResult,
+  type MemQuota,
+  type ModelRegistryConfig,
+  type ModelTag,
+  type PanelAccount,
+  type PanelApp,
+  type ReleaseInfo,
+  type ShareProgress,
+  type StyleSampleInfo,
+  type ScheduledSendTask,
+  type VolumeItem,
+  SHARE_LIMITS,
+  checkShareSize,
+  pushImageHttpError,
+  pushImageTimeoutMs,
+} from './types';
+
+// ---------- 会话与账号 ----------
+const sessionApi = {
+  me: () => sendRequest<{ user: PanelAccount }>('/api/session/whoami'),
+  login: (username: string, password: string) =>
+    sendRequest<{ user: PanelAccount }>('/api/session/open', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  logout: () => sendRequest('/api/session/close', { method: 'POST' }),
+  changePassword: (oldPassword: string, newPassword: string) =>
+    sendRequest('/api/account/credentials', { method: 'POST', body: JSON.stringify({ oldPassword, newPassword }) }),
+
+  // Version and update checks
+  getPublicVersion: () => sendRequest<{ current: string }>('/api/public/version'), // lets the login page show the version number without auth
+  getVersion: () => sendRequest<ReleaseInfo>('/api/build'),
+  checkUpdate: () => sendRequest<ReleaseInfo>('/api/admin/updates/latest', { method: 'POST' }),
+
+  // Sub-accounts
+  listAccounts: () => sendRequest<{ users: PanelAccount[] }>('/api/admin/accounts'),
+  createUser: (username: string, password: string, permittedApps: string[] = [], role: 'sub' | 'viewer' = 'sub') =>
+    sendRequest<{ user: PanelAccount }>('/api/admin/accounts', {
+      method: 'POST',
+      body: JSON.stringify({ profile: { username, password, permittedApps, role } }),
+    }),
+  setUserRole: (id: string, role: 'sub' | 'viewer') =>
+    sendRequest<{ user: PanelAccount }>(`/api/admin/accounts/${id}/role`, { method: 'POST', body: JSON.stringify({ role }) }),
+  setDisabled: (id: string, disabled: boolean) =>
+    sendRequest<{ user: PanelAccount }>(`/api/admin/accounts/${id}/disable`, { method: 'POST', body: JSON.stringify({ disabled }) }),
+  resetUser: (id: string, newPassword: string) =>
+    sendRequest<{ user: PanelAccount }>(`/api/admin/accounts/${id}/reset`, {
+      method: 'POST',
+      body: JSON.stringify({ password: newPassword }),
+    }),
+  renameUser: (id: string, username: string) =>
+    sendRequest<{ user: PanelAccount }>(`/api/admin/accounts/${id}/rename`, { method: 'POST', body: JSON.stringify({ username }) }),
+  deleteUser: (id: string) => sendRequest(`/api/admin/accounts/${id}`, { method: 'DELETE' }),
+  setUserApps: (id: string, appIds: string[]) =>
+    sendRequest<{ user: PanelAccount }>(`/api/admin/accounts/${id}/apps`, { method: 'POST', body: JSON.stringify({ appIds }) }),
+};
+
+// ---------- 应用生命周期 ----------
+const appsApi = {
+  // WeChat apps
+  listApps: () => sendRequest<{ apps: AppWithStatus[] }>('/api/apps'),
+  createApp: (name: string, userIds: string[] = [], reuseVolume?: string, kind: AppKind = 'wechat', launch?: string) =>
+    sendRequest<{ app: PanelApp; started?: boolean }>('/api/admin/apps', {
+      method: 'POST',
+      body: JSON.stringify({
+        app: { name, reuseVolume: reuseVolume || undefined, kind, launch: launch || undefined },
+        access: { userIds },
+      }),
+    }),
+  setAppLaunch: (id: string, launch: string) =>
+    sendRequest<{ app: PanelApp }>(`/api/admin/apps/${id}/launch`, { method: 'POST', body: JSON.stringify({ launch }) }),
+  regenerateAppMachineId: (id: string) => sendRequest(`/api/admin/apps/${id}/reset-device-id`, { method: 'POST' }),
+  getAppMemLimits: (id: string) => sendRequest<MemQuota>(`/api/admin/apps/${id}/resources`),
+  setAppMemLimits: (id: string, soft: number | null | undefined, hard: number | null | undefined) =>
+    sendRequest<{ app: PanelApp }>(`/api/admin/apps/${id}/resources`, {
+      method: 'PUT',
+      body: JSON.stringify({ soft, hard }),
+    }),
+  setAppNightRestart: (id: string, patch: { enabled: boolean; stopAt: string; startAt: string }) =>
+    sendRequest<{ ok: boolean; instance: PanelApp }>(`/api/admin/apps/${id}/night-restart`, {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+  listOrphanVolumes: () =>
+    sendRequest<{ volumes: { name: string; createdAt?: string; sizeBytes?: number }[] }>('/api/admin/unused-volumes'),
+  deleteOrphanVolume: (name: string) => sendRequest(`/api/admin/unused-volumes/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  listOrphanContainers: () =>
+    sendRequest<{ containers: { id: string; name: string; status: string; volumeName?: string }[] }>('/api/admin/leftover-containers'),
+  deleteOrphanContainer: (idOrName: string) =>
+    sendRequest(`/api/admin/leftover-containers/${encodeURIComponent(idOrName)}`, { method: 'DELETE' }),
+  setAppIcon: (id: string, icon: string | null) =>
+    sendRequest<{ app: PanelApp }>(`/api/admin/apps/${id}/avatar`, { method: 'POST', body: JSON.stringify({ icon }) }),
+  renameApp: (id: string, name: string) =>
+    sendRequest<{ app: PanelApp }>(`/api/admin/apps/${id}/rename`, { method: 'POST', body: JSON.stringify({ name }) }),
+  removeApp: (id: string, purge = false) => sendRequest(`/api/admin/apps/${id}${purge ? '?purge=1' : ''}`, { method: 'DELETE' }),
+  setAppMembers: (id: string, userIds: string[]) =>
+    sendRequest(`/api/admin/apps/${id}/users`, { method: 'POST', body: JSON.stringify({ memberIds: userIds }) }),
+  appClientStatus: (id: string) => sendRequest<{ status: AppStatus }>(`/api/apps/${id}/im/status`),
+  // Freeze self-healing: when repeated VNC reconnects still fail, restart the app to recover (rate-limited; requires access to the app).
+  healApp: (id: string) => sendRequest<{ ok: boolean; restarted: boolean }>(`/api/apps/${id}/selfcheck`, { method: 'POST' }),
+  // Client link logging: reports the frontend's VNC link state/actions back to the server, recorded in the app log ([client] prefix) for troubleshooting. Fire-and-forget.
+  clientLog: (id: string, msg: string) => {
+    sendRequest(`/api/apps/${id}/guest-log`, { method: 'POST', body: JSON.stringify({ msg }) }).catch(() => {});
+  },
+  installAppClient: (id: string) => sendRequest(`/api/admin/apps/${id}/wechat/install`, { method: 'POST' }),
+  updateAppClient: (id: string) => sendRequest(`/api/admin/apps/${id}/wechat/update`, { method: 'POST' }),
+  // started=true: the container was missing and provisioning has been moved to the background (see provision for progress), not "started"
+  startApp: (id: string) => sendRequest<{ ok: boolean; started?: boolean }>(`/api/admin/apps/${id}/start`, { method: 'POST' }),
+  stopApp: (id: string) => sendRequest(`/api/admin/apps/${id}/stop`, { method: 'POST' }),
+  restartApp: (id: string) => sendRequest(`/api/admin/apps/${id}/restart`, { method: 'POST' }),
+  // 安全重建（provision 链全量重算 binds + 具名 tag 引用；登录态保留；微信闪断 1-2 分钟）
+  rebuildApp: (id: string) => sendRequest<{ ok: boolean }>(`/api/admin/apps/${id}/rebuild`, { method: 'POST' }),
+  // 共享库挂载管理：一键挂载全部（串行，失败继续，返回汇总）
+  rebuildAllApps: () =>
+    sendRequest<{ total: number; ok: string[]; failed: { id: string; error: string }[] }>('/api/admin/apps/rebuild-all', { method: 'POST' }),
+  // Single-app upgrade: async (the backend registers it and returns immediately); poll upgradeStatus().upgradingIds until the id disappears.
+  upgradeApp: (id: string) => sendRequest<{ ok: boolean; started: boolean }>(`/api/admin/apps/${id}/pull-update`, { method: 'POST' }),
+  // App image upgrade status (which apps lag behind the latest local image, whether the remote has a newer version, per-app and batch upgrade progress).
+  upgradeStatus: () =>
+    sendRequest<{
+      known: boolean;
+      outdatedCount: number;
+      outdatedIds: string[];
+      apps: { id: string; name: string; outdated: boolean }[];
+      remoteNewer: boolean | null;
+      upgradeAll: { running: boolean; total: number; done: number; failed: number; phase: string };
+      upgradingIds: string[];
+    }>('/api/admin/apps/update-status'),
+  // Batch upgrade entry: returns immediately; the background proceeds by "pull image first, compare versions later", status via upgradeStatus().upgradeAll.
+  upgradeAllApps: () => sendRequest<{ ok: boolean; started: boolean }>('/api/admin/apps/update-all', { method: 'POST' }),
+  appLogsUrl: (id: string) => `/api/admin/apps/${id}/logs`,
+  // Panel log / diagnostic downloads (optional 24h/7d/30d/1y window)
+  diagnosticsUrl: (range: string) => `/api/admin/inspect?range=${encodeURIComponent(range)}`,
+  panelLogUrl: (range: string) => `/api/admin/service-log?range=${encodeURIComponent(range)}`,
+};
+
+// ---------- 反馈与社区 ----------
+const feedbackApi = {
+  // Community entry on the About page (readable by all signed-in users)
+  getCommunity: () => sendRequest<CommunityLinks>('/api/public/community'),
+
+  // Direct GitHub feedback reports (the token stays server-side for both config and submission)
+  getFeedbackConfig: () => sendRequest<GithubFeedbackConfig>('/api/admin/feedback/config'),
+  saveFeedbackConfig: (token: string, repo: string) =>
+    sendRequest<GithubFeedbackConfig>('/api/admin/feedback/config', {
+      method: 'POST',
+      body: JSON.stringify({ token, repo }),
+    }),
+  clearFeedbackToken: () => sendRequest<GithubFeedbackConfig>('/api/admin/feedback/config', { method: 'DELETE' }),
+  feedbackPreview: (range: string, appId?: string) =>
+    sendRequest<{ text: string }>(
+      `/api/admin/feedback/preview?range=${encodeURIComponent(range)}${appId ? `&appId=${encodeURIComponent(appId)}` : ''}`,
+    ),
+  feedbackCategories: () => sendRequest<{ items: FeedbackCategory[] }>('/api/admin/feedback/categories'),
+  submitIssue: (input: {
+    title: string;
+    description: string;
+    category: string;
+    range: string;
+    appId?: string;
+    screenshots?: { name: string; mime: string; data: string }[];
+  }) => sendRequest<CreatedIssue>('/api/admin/feedback/issue', { method: 'POST', body: JSON.stringify(input) }),
+  memberLogsUrl: (id: string) => `/api/apps/${id}/logs`,
+};
+
+// ---------- 剪贴板 / 文件中继 / 数据卷 / 备份 ----------
+const filesApi = {
+  // File relay
+  listFiles: (id: string) => sendRequest<{ files: { name: string; size: number; mtime?: number }[] }>(`/api/apps/${id}/storage`),
+  uploadFile: async (id: string, file: File, onProgress?: ShareProgress) => {
+    checkShareSize(file, SHARE_LIMITS.transfer);
+    return sendRawFile(`/api/apps/${id}/import-file?name=${encodeURIComponent(file.name)}`, file, onProgress);
+  },
+  // 上传到全局共享目录 /shared（跨应用互通）。与 uploadFile 同尺寸限制/进度接口，仅目标端点不同。
+  uploadSharedFile: async (id: string, file: File, onProgress?: ShareProgress) => {
+    checkShareSize(file, SHARE_LIMITS.transfer);
+    return sendRawFile(`/api/apps/${id}/shared-import?name=${encodeURIComponent(file.name)}`, file, onProgress);
+  },
+  // 一键入库：把桌面里已存在的文件复制到共享库 /shared（保留原件，三端可见）。
+  collectFile: (id: string, name: string) =>
+    sendRequest<{ ok: boolean }>(`/api/apps/${id}/collect?name=${encodeURIComponent(name)}`, { method: 'POST', headers: viewerHeader }),
+  // Sends a local image into the container clipboard then presses Ctrl+V. Callers compress it under 1MB with fitPasteImage first.
+  // Every failure branch must show a clear, actionable message and have a timeout: earlier, when the proxy returned 413 we only said "failed to paste image",
+  // and calls could hang indefinitely on a dead network.
+  pasteImage: async (id: string, file: Blob) => {
+    const ctl = new AbortController();
+    const ms = pushImageTimeoutMs(file.size);
+    const timer = setTimeout(() => ctl.abort(), ms);
+    let res: Response;
+    try {
+      res = await apiRequest(`/api/apps/${id}/push-image?type=${encodeURIComponent(file.type)}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/octet-stream', ...viewerHeader },
+        body: file,
+        signal: ctl.signal,
+      });
+    } catch (e: any) {
+      if (ctl.signal.aborted) {
+        throw pushIssue(`粘贴图片超时（${Math.round(ms / 1000)} 秒没传完）：网络太慢或反向代理卡住了上传，可改用「文件」发送`, {
+          kind: 'timeout',
+        });
+      }
+      if (/重新验证/.test(e?.message || '')) throw e; // apiRequest: the proxying identity gateway wants re-auth, the page is reloading
+      // Some proxies cut the connection midway instead of returning a clean 413 when the body is too large — the browser can only report a transfer interruption
+      throw pushIssue('粘贴图片失败：连接中断（网络断开，或反向代理限制了上传大小 / 时长）', { kind: 'network' });
+    } finally {
+      clearTimeout(timer);
+    }
+    const data: any = await res.json().catch(() => null);
+    if (!res.ok) throw pushIssue(data?.error || pushImageHttpError(res.status, file.size), { status: res.status, code: data?.code });
+    if (!data?.ok) throw new Error('粘贴结果未知（收到的不是面板的响应），请刷新页面后重试');
+    return data;
+  },
+  // Fetch the image/png from the container clipboard to the local machine
+  clipboardImage: async (id: string): Promise<Blob> => {
+    const res = await apiRequest(`/api/apps/${id}/share-image`, { credentials: 'same-origin', cache: 'no-store' });
+    if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as any).error || '读取应用剪贴板图片失败');
+    if (!res.headers.get('content-type')?.startsWith('image/png')) throw new Error('图片响应无效，请刷新页面后重试');
+    return res.blob();
+  },
+  // Text clipboard history (0.6.2): small items stay in memory, large ones are written to disk and read on demand
+  clipboardHistory: (id: string) =>
+    sendRequest<{ items: ClipboardHistoryItem[]; maxItems: number; inlineLimit: number }>(`/api/apps/${id}/shares/history`),
+  clipboardHistoryAdd: (id: string, text: string) =>
+    sendRequest<{ ok: boolean; item: ClipboardHistoryItem }>(`/api/apps/${id}/shares/history`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+  clipboardHistoryGet: (id: string, entryId: string) =>
+    sendRequest<{ text: string }>(`/api/apps/${id}/shares/history/${encodeURIComponent(entryId)}`),
+  clipboardHistoryDelete: (id: string, entryId: string) =>
+    sendRequest<{ ok: boolean }>(`/api/apps/${id}/shares/history/${encodeURIComponent(entryId)}`, { method: 'DELETE' }),
+  clipboardHistoryClear: (id: string) => sendRequest<{ ok: boolean }>(`/api/apps/${id}/shares/history`, { method: 'DELETE' }),
+  downloadFileUrl: (id: string, name: string) => `/api/apps/${id}/export-file?name=${encodeURIComponent(name)}`,
+  downloadAllUrl: (id: string) => `/api/apps/${id}/export-all`,
+  sharedFileUrl: (id: string, name: string) => `/api/apps/${id}/shared-file?name=${encodeURIComponent(name)}`,
+  hostDir: (id: string) => sendRequest<{ path: string | null; url: string | null }>(`/api/apps/${id}/host-dir`),
+  sharedFiles: (id: string) =>
+    sendRequest<{ files: { name: string; size: number; mtime: number }[]; enabled: boolean }>(`/api/apps/${id}/shared`),
+  deleteFile: (id: string, name: string) => sendRequest(`/api/apps/${id}/storage?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  deleteSharedFile: (id: string, name: string) =>
+    sendRequest(`/api/apps/${id}/shared-file?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),
+
+  // Data volume management (system admins only)
+  volumeList: (id: string, path = '') =>
+    sendRequest<{ path: string; entries: VolumeItem[] }>(`/api/admin/apps/${id}/volume?path=${encodeURIComponent(path)}`),
+  volumeMkdir: (id: string, path: string) =>
+    sendRequest(`/api/admin/apps/${id}/volume/mkdir`, { method: 'POST', body: JSON.stringify({ path }) }),
+  volumeMove: (id: string, from: string, to: string) =>
+    sendRequest(`/api/admin/apps/${id}/volume/move`, { method: 'POST', body: JSON.stringify({ from, to }) }),
+  volumeDelete: (id: string, path: string) =>
+    sendRequest(`/api/admin/apps/${id}/volume?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
+  volumeDownloadUrl: (id: string, path: string) => `/api/admin/apps/${id}/volume/download?path=${encodeURIComponent(path)}`,
+  volumeBackupUrl: (id: string) => `/api/admin/apps/${id}/volume/backup`,
+
+  // Chat message backup (full + incremental, system admins only)
+  chatBackupList: (id: string) => sendRequest<ChatChain>(`/api/admin/apps/${id}/chat-backup`),
+  chatBackupRun: (id: string, mode: 'full' | 'inc') =>
+    sendRequest<{ ok: boolean; job: string }>(`/api/admin/apps/${id}/chat-backup`, { method: 'POST', body: JSON.stringify({ mode }) }),
+  chatBackupRestore: (id: string, entryId: string) =>
+    sendRequest<{ ok: boolean; job: string }>(`/api/admin/apps/${id}/chat-backup/${encodeURIComponent(entryId)}/restore`, {
+      method: 'POST',
+    }),
+  chatBackupDelete: (id: string, entryId: string) =>
+    sendRequest(`/api/admin/apps/${id}/chat-backup/${encodeURIComponent(entryId)}`, { method: 'DELETE' }),
+  chatBackupDownloadUrl: (id: string, entryId: string) => `/api/admin/apps/${id}/chat-backup/${encodeURIComponent(entryId)}/download`,
+  chatBackupJob: (id: string, job: string) =>
+    sendRequest<{ state: 'running' | 'done' | 'error'; stage: string; error: string | null; result: any }>(
+      `/api/admin/apps/${id}/chat-backup/jobs/${encodeURIComponent(job)}`,
+    ),
+  volumeUpload: async (id: string, path: string, file: File, onProgress?: ShareProgress) => {
+    checkShareSize(file, SHARE_LIMITS.volumeFile);
+    return sendRawFile(
+      `/api/admin/apps/${id}/volume/upload?path=${encodeURIComponent(path)}&name=${encodeURIComponent(file.name)}`,
+      file,
+      onProgress,
+    );
+  },
+  // Upload (with progress) -> server validates and writes (background task; onStage reports stages)
+  volumeExtract: async (id: string, path: string, file: File, onProgress?: ShareProgress, onStage?: (s: string) => void) => {
+    checkShareSize(file, SHARE_LIMITS.archive);
+    const { job } = await sendRawFile(`/api/admin/apps/${id}/volume/extract?path=${encodeURIComponent(path)}`, file, onProgress);
+    await pollVolumeJob(id, job, onStage);
+  },
+  volumeRestore: async (id: string, file: File, onProgress?: ShareProgress, onStage?: (s: string) => void) => {
+    checkShareSize(file, SHARE_LIMITS.archive);
+    const { job } = await sendRawFile(`/api/admin/apps/${id}/volume/restore`, file, onProgress);
+    await pollVolumeJob(id, job, onStage);
+  },
+};
+
+// ---------- 远程控制通道 ----------
+const pilotApi = {
+  // Control ownership; non-empty superseded = this page has been taken over by another open page (the same app shows in only one place at a time)
+  controlStatus: (id: string) =>
+    sendRequest<{ free: boolean; mine: boolean; holder: string | null; superseded?: import('./types').ReplacedBy | null }>(
+      `/api/apps/${id}//pilot`,
+      {
+        headers: viewerHeader,
+      },
+    ),
+  // kind=key means real keyboard input (AI auto-reply briefly yields to it); mouse clicks/scrolling only renew control and do not block auto-reply.
+  controlBeat: (id: string, kind?: 'key' | 'mouse') =>
+    sendRequest<{ mine: boolean; holder: string }>(`/api/apps/${id}//pilot/beat`, {
+      method: 'POST',
+      headers: viewerHeader,
+      ...(kind ? { body: JSON.stringify({ kind }) } : {}),
+    }),
+  controlTake: (id: string) =>
+    sendRequest<{ mine: boolean; holder: string }>(`/api/apps/${id}//pilot/take`, { method: 'POST', headers: viewerHeader }),
+  typeInInstance: (id: string, text: string) =>
+    sendRequest(`/api/apps/${id}//send-keys`, { method: 'POST', headers: viewerHeader, body: JSON.stringify({ text }) }),
+  // Push local-side text into the app (triggered when the paste bridge detects a local update; content also stays in the container clipboard)
+  pasteText: (id: string, text: string) =>
+    sendRequest(`/api/apps/${id}/push-text`, { method: 'POST', headers: viewerHeader, body: JSON.stringify({ text }) }),
+  // [optimized] Writes uploaded file paths into the container clipboard; 1.6.6 supports multiple files + auto-paste after focus validation.
+  // Returns autoPasted=true when focus was confirmed on the chat app and Ctrl+V was pressed; false means only the clipboard was prepared and pasting is manual.
+  pasteFilePath: (id: string, names: string[] | string, autoPaste = false, dir?: 'desktop' | 'shared') =>
+    sendRequest<{ ok: boolean; autoPasted?: boolean; activeClass?: string; names?: string[] }>(`/api/apps/${id}/push-path`, {
+      method: 'POST',
+      headers: viewerHeader,
+      body: JSON.stringify({ ...(Array.isArray(names) ? { names } : { name: names }), autoPaste, ...(dir ? { dir } : {}) }),
+    }),
+  keyInInstance: (id: string, key: string) =>
+    sendRequest(`/api/apps/${id}/ticket`, { method: 'POST', headers: viewerHeader, body: JSON.stringify({ key }) }),
+  // [1.7.7] Quick link open: sends the URL to the browser (Chromium) app to open
+  openUrlInInstance: (id: string, url: string) =>
+    sendRequest<{ ok: boolean; class?: string }>(`/api/apps/${id}/open-url`, {
+      method: 'POST',
+      headers: viewerHeader,
+      body: JSON.stringify({ url }),
+    }),
+
+  // Link prompt dialog (0.6.4)
+  linkPromptConfirm: (id: string, token: string) =>
+    sendRequest<{ ok: boolean; error?: string; url?: string; browserId?: string }>(`/api/apps/${id}/link-prompt/confirm`, {
+      method: 'POST',
+      headers: viewerHeader,
+      body: JSON.stringify({ token }),
+    }),
+  linkPromptDismiss: (id: string, token: string) =>
+    sendRequest<{ ok: boolean }>(`/api/apps/${id}/link-prompt/dismiss`, {
+      method: 'POST',
+      headers: viewerHeader,
+      body: JSON.stringify({ token }),
+    }),
+};
+
+// ---------- AI / 通知 ----------
+const aiApi = {
+  // Unread message notifications (1.6.6)
+  unreadConfig: (id: string) =>
+    sendRequest<{ enabled: boolean; pollSec: number; byEnv?: boolean; hasUnread: boolean }>(`/api/apps/${id}/unread/config`),
+  // Master toggle (1.6.7): switched in the panel, takes effect immediately, system admins
+  unreadSetEnabled: (enabled: boolean, pollSec?: number) =>
+    sendRequest<{ enabled: boolean; pollSec: number; byEnv: boolean }>('/api/admin/unread-notify', {
+      method: 'POST',
+      body: JSON.stringify(pollSec !== undefined ? { enabled, pollSec } : { enabled }),
+    }),
+  autoReplySetEnabled: (enabled: boolean) =>
+    sendRequest<{ enabled: boolean; byEnv: boolean }>('/api/admin/auto-reply-enabled', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+  // Adaptive polling (0.2.2): shortens on hits / extends on consecutive misses + time-of-day baseline; affects unread notifications and AI auto-reply
+  adaptivePollConfig: () =>
+    sendRequest<{
+      enabled: boolean;
+      profile: string;
+      states: Record<string, { currentSec: number; band: string; bandMult: number; reason: string; missStreak: number }>;
+    }>('/api/admin/adaptive-poll'),
+  adaptivePollSave: (patch: { enabled?: boolean; profile?: string }) =>
+    sendRequest<{ enabled: boolean; profile: string }>('/api/admin/adaptive-poll', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+  // 共享文件库配置（系统管理 →「文件」）：当前生效值 + 各应用挂载实况
+  sharedConfig: () => sendRequest<SharedConfig>('/api/admin/shared-config'),
+  sharedConfigSave: (patch: { dir: string; isolation: 'global' | 'user'; ro: boolean }) =>
+    sendRequest<SharedConfig>('/api/admin/shared-config', { method: 'POST', body: JSON.stringify(patch) }),
+  // 面板功能开关（登录可读 / 管理员可写）：音频桥等
+  panelConfig: () => sendRequest<{ audioBridgeEnabled: boolean }>('/api/public/panel-config'),
+  panelConfigSave: (patch: { audioBridgeEnabled?: boolean }) =>
+    sendRequest<{ audioBridgeEnabled: boolean }>('/api/admin/panel-config', { method: 'POST', body: JSON.stringify(patch) }),
+  // 全局功能开关聚合（系统管理 →「权限」）
+  featureFlags: () =>
+    sendRequest<{
+      audioBridgeEnabled: boolean;
+      autoReply: { enabled: boolean; byEnv: boolean };
+      unreadNotify: { enabled: boolean; pollSec: number; byEnv: boolean };
+      adaptivePoll: { enabled: boolean };
+    }>('/api/admin/feature-flags'),
+  // 主机目录树（仅 /volN 下，目录级），供共享文件库位置选择器
+  hostTree: (path: string) =>
+    sendRequest<{ path: string; parent: string | null; entries: { name: string; path: string }[] }>(
+      `/api/admin/host-tree?path=${encodeURIComponent(path)}`,
+    ),
+  // Global model service (v0.5.13): configure baseURL/apiKey once, assign models per purpose; shared by all apps
+  globalModels: () => sendRequest<GlobalModelsConfig>('/api/admin/ai-models'),
+  globalModelsSave: (patch: {
+    baseURL?: string;
+    apiKey?: string;
+    clearApiKey?: boolean;
+    models?: { text?: string; vision?: string; verify?: string };
+  }) => sendRequest<GlobalModelsConfig>('/api/admin/ai-models', { method: 'POST', body: JSON.stringify(patch) }),
+  globalModelsVerify: (patch: { baseURL: string; apiKey?: string; model: string }) =>
+    sendRequest<AutoReplyVerifyResult>('/api/admin/ai-models/verify', { method: 'POST', body: JSON.stringify(patch) }),
+  // Model registry (v0.5.15): per-model CRUD + purpose selection
+  models: () => sendRequest<ModelRegistryConfig>('/api/admin/models'),
+  modelAdd: (body: {
+    name: string;
+    baseURL: string;
+    apiKey: string;
+    model: string;
+    note?: string;
+    tags?: ModelTag[];
+    autoTagged?: boolean;
+  }) => sendRequest<ModelRegistryConfig>('/api/admin/models', { method: 'POST', body: JSON.stringify(body) }),
+  modelUpdate: (
+    mid: string,
+    body: { name?: string; baseURL?: string; apiKey?: string; clearApiKey?: boolean; model?: string; note?: string; tags?: ModelTag[] },
+  ) => sendRequest<ModelRegistryConfig>(`/api/admin/models/${mid}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  modelDelete: (mid: string) => sendRequest<ModelRegistryConfig>(`/api/admin/models/${mid}`, { method: 'DELETE' }),
+  modelSelection: (body: { text?: string; vision?: string; verify?: string }) =>
+    sendRequest<ModelRegistryConfig>('/api/admin/models/selection', { method: 'POST', body: JSON.stringify(body) }),
+  modelVerify: (body: { id?: string; appId?: string; baseURL: string; apiKey?: string; model: string }) =>
+    sendRequest<AutoReplyVerifyResult>('/api/admin/models/verify', { method: 'POST', body: JSON.stringify(body) }),
+  // AI auto-reply for WeChat
+  autoReplyConfig: (id: string) => sendRequest<AutoReplyConfigPublic>(`/api/apps/${id}/auto-reply/config`),
+  autoReplySaveConfig: (id: string, patch: Partial<AutoReplyConfigPublic> & { apiKey?: string; clearApiKey?: boolean }) =>
+    sendRequest<AutoReplyConfigPublic>(`/api/apps/${id}/auto-reply/config`, { method: 'POST', body: JSON.stringify(patch) }),
+  autoReplyDraft: (id: string, userMessage?: string) =>
+    sendRequest<AutoReplyDraft>(`/api/apps/${id}/auto-reply/draft`, {
+      method: 'POST',
+      body: JSON.stringify(userMessage ? { userMessage } : {}),
+    }),
+  autoReplySend: (id: string, text: string, withEnter: boolean) =>
+    sendRequest<{ sent: boolean; activeClass: string }>(`/api/apps/${id}/auto-reply/send`, {
+      method: 'POST',
+      body: JSON.stringify({ text, withEnter }),
+    }),
+  autoReplyCheck: (id: string) =>
+    sendRequest<{ ran: boolean; skipped?: string; sent?: boolean; error?: string }>(`/api/apps/${id}/auto-reply/check`, { method: 'POST' }),
+  aiAlertTest: () => sendRequest<{ ok: boolean }>('/api/ai-alerts/test', { method: 'POST' }),
+  autoReplyHistory: (id: string, filter?: { contact?: string; q?: string; status?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (filter?.contact) qs.set('contact', filter.contact);
+    if (filter?.q) qs.set('q', filter.q);
+    if (filter?.status) qs.set('status', filter.status);
+    if (filter?.limit) qs.set('limit', String(filter.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return sendRequest<{ items: AutoReplyHistoryItem[]; summary: AutoReplyHistorySummary[]; usage: AutoReplyUsage }>(
+      `/api/apps/${id}/auto-reply/history${suffix}`,
+    );
+  },
+  // [v0.7.3] Trace management: delete one / clear all (optionally per conversation)
+  autoReplyHistoryDelete: (id: string, rid: string) =>
+    sendRequest<{ ok: boolean }>(`/api/apps/${id}/auto-reply/history/${encodeURIComponent(rid)}`, { method: 'DELETE' }),
+  autoReplyHistoryClear: (id: string, contact?: string) =>
+    sendRequest<{ ok: boolean; removed: number }>(
+      `/api/apps/${id}/auto-reply/history${contact ? `?contact=${encodeURIComponent(contact)}` : ''}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+  autoReplyModels: (id: string, patch: { baseURL?: string; apiKey?: string }) =>
+    sendRequest<{ models: string[]; baseURL: string }>(`/api/apps/${id}/auto-reply/models`, {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+  autoReplyVerify: (id: string, patch: { baseURL?: string; apiKey?: string; model?: string }) =>
+    sendRequest<AutoReplyVerifyResult>(`/api/apps/${id}/auto-reply/verify`, { method: 'POST', body: JSON.stringify(patch) }),
+  // [1.8.1] Preset personas / learn speaking style from your own chat history
+  autoReplyPersonas: (id: string) => sendRequest<{ presets: import('./types').PersonaPreset[] }>(`/api/apps/${id}/auto-reply/personas`),
+  autoReplyStyleSamples: (id: string) => sendRequest<StyleSampleInfo>(`/api/apps/${id}/auto-reply/style-samples`),
+  autoReplyAddStyleSamples: (id: string, texts: string[], contact?: string) =>
+    sendRequest<StyleSampleInfo & { added: number }>(`/api/apps/${id}/auto-reply/style-samples`, {
+      method: 'POST',
+      body: JSON.stringify({ texts, contact: contact || '' }),
+    }),
+  autoReplyClearStyleSamples: (id: string) =>
+    sendRequest<StyleSampleInfo>(`/api/apps/${id}/auto-reply/style-samples`, { method: 'DELETE' }),
+  autoReplyLearnStyle: (id: string, contact?: string) =>
+    sendRequest<LearnStyleResult>(`/api/apps/${id}/auto-reply/learn-style`, {
+      method: 'POST',
+      body: JSON.stringify({ contact: contact || '' }),
+    }),
+
+  // Conversation name lookup (for scheduled-send target/whitelist dropdowns). Data available only for WeChat with the read-only bridge ready; empty array = fall back to manual input.
+  contacts: (id: string, q: string, kind?: 'direct' | 'group') =>
+    sendRequest<{ items: { name: string; chatType: 'direct' | 'group' }[] }>(
+      `/api/apps/${id}/contacts?q=${encodeURIComponent(q)}${kind ? `&kind=${kind}` : ''}`,
+    ),
+
+  // ---- Scheduled sending (0.1.6) ----
+  schedList: (id: string) => sendRequest<{ tasks: ScheduledSendTask[] }>(`/api/apps/${id}/scheduled`),
+  schedCreate: (id: string, body: Record<string, unknown>) =>
+    sendRequest<{ task: ScheduledSendTask }>(`/api/apps/${id}/scheduled`, { method: 'POST', body: JSON.stringify(body) }),
+  schedCompose: (id: string, note: string, chatType: string, target: string, modelId?: string) =>
+    sendRequest<{ content: string }>(`/api/apps/${id}/scheduled/compose`, {
+      method: 'POST',
+      body: JSON.stringify({ note, chatType, target, ...(modelId ? { modelId } : {}) }),
+    }),
+  schedUpdate: (id: string, tid: string, patch: Record<string, unknown>) =>
+    sendRequest<{ task: ScheduledSendTask }>(`/api/apps/${id}/scheduled/${tid}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  schedDelete: (id: string, tid: string) => sendRequest<{ ok: boolean }>(`/api/apps/${id}/scheduled/${tid}`, { method: 'DELETE' }),
+  schedRun: (id: string, tid: string) =>
+    sendRequest<{ ok: boolean; detail: string }>(`/api/apps/${id}/scheduled/${tid}/run`, { method: 'POST' }),
+
+  unreadCheck: (id: string) =>
+    sendRequest<{ hasUnread: boolean; badges: number; error?: string }>(`/api/apps/${id}/unread/check`, {
+      method: 'POST',
+      headers: viewerHeader,
+    }),
+
+  // "● new messages" badge click: locate and open the topmost unread conversation in the list (v0.5.18).
+  unreadLocate: (id: string) =>
+    sendRequest<{ ok: boolean; name?: string; count?: number; reason?: string }>(`/api/apps/${id}/unread/locate`, {
+      method: 'POST',
+      headers: viewerHeader,
+    }),
+};
+
+export const api = {
+  ...sessionApi,
+  ...appsApi,
+  ...feedbackApi,
+  ...filesApi,
+  ...pilotApi,
+  ...aiApi,
+};

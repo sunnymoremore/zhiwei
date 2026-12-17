@@ -1,0 +1,80 @@
+# 知微加固 overlay：可选启用，默认部署完全不受影响。
+# 启用：docker compose -f docker-compose.yml -f docker-compose.secure.yml up -d
+#
+# 为什么需要它：默认部署把宿主 /var/run/docker.sock 直接交给面板进程，
+# 一旦面板被攻破，攻击者就拿到了宿主 root 级别的 Docker 控制权。
+# 本 overlay 在面板和 socket 之间加一道「API 网关」：
+#   1. 面板只能通过内部网络走代理访问 Docker API；
+#   2. 代理按白名单放行面板真正用到的端点，其余一律 403；
+#   3. 面板容器内的裸 socket 路径被 /dev/null 顶掉，物理上断开直连。
+# 生产环境建议把下方镜像固定到具体 digest，避免 latest 漂移（见 README「安全加固」）。
+
+services:
+
+  # 用 tecnativa/docker-socket-proxy 做 API 白名单网关。
+  socket-guard:
+    image: ${ZW_SOCKET_PROXY_IMAGE:-tecnativa/docker-socket-proxy:latest}
+    container_name: zw-socket-guard
+    restart: unless-stopped
+    # 网关自身也是攻击面：非特权端口(2375)无需 capability，清空 + 禁提权 + 只读根文件系统，
+    # 仅 /tmp 用 tmpfs 可写（代理无状态，不写盘）。纵深防御，与面板侧加固同向。
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      # 代理自身以只读方式拿宿主 socket；写操作走 API 权限控制
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      # ── 黑名单：面板永远不需要的能力，全部显式关闭 ─────────────────
+      # Swarm 全家桶（节点/服务/任务/密钥/配置/会话）一律禁止，避免横向扩张。
+      - SWARM=0
+      - SERVICES=0
+      - SECRETS=0
+      - PLUGINS=0
+      - NODES=0
+      - TASKS=0
+      - CONFIGS=0
+      - SESSION=0
+      # 镜像构建 / 容器提交成镜像 / 镜像分发 / 认证 / 系统级操作，全关。
+      - BUILD=0
+      - COMMIT=0
+      - DISTRIBUTION=0
+      - AUTH=0
+      - SYSTEM=0
+      # ── 白名单：面板日常运转实际会调用的端点 ──────────────────────
+      - CONTAINERS=1   # 应用容器全生命周期（create/start/stop/restart/remove/inspect/logs/stats/archive）
+      - EXEC=1         # exec 进容器：应用安装、文件管理、中文输入、设备 ID 重置都靠它
+      - IMAGES=1       # 应用镜像拉取与存在性检查
+      - VOLUMES=1      # 数据卷列举与孤儿卷清理
+      - INFO=1         # 诊断包里展示 Docker 版本与宿主资源概况
+      - NETWORKS=1     # 首次启动创建 zhiwei-instances 专用网络并接入面板
+      - POST=1         # 上面这些写操作全部依赖 POST 放行
+      # 只监听 IPv4：面板走 Docker 内部网络访问代理，用不到 IPv6。若宿主内核
+      # ipv6.disable=1，代理默认监听 [::]:2375 会报 Address family not supported 并反复重启。
+      - DISABLE_IPV6=1
+    networks:
+      - zw-guard      # 只在内部网络可达，不映射宿主端口、不对其他容器暴露
+    # 2375 端口仅存在于 zw-guard 网络内部，宿主上不可达
+
+  panel:
+    environment:
+      # dockerode 认这个变量：面板改走代理的 TCP 端口，不再碰裸 socket
+      - DOCKER_HOST=tcp://socket-guard:2375
+    volumes:
+      # overlay 合并规则：同一容器侧路径以本文件为准——
+      # 用 /dev/null 顶掉基础 compose 里的裸 socket 挂载，
+      # 面板进程把它当 Unix socket 打开必然失败，文件系统层面封死直连。
+      - /dev/null:/var/run/docker.sock
+    depends_on:
+      - socket-guard
+    networks:
+      - default       # 保留对外服务能力（默认端口 28888）
+      - zw-guard      # 经内部网络访问代理
+
+networks:
+  zw-guard:
+    internal: true    # 该网络不出宿主机，只供面板与 socket 代理互通

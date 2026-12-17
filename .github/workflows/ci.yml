@@ -1,0 +1,120 @@
+name: ci
+
+# GitHub Actions 回归检查：
+#   - Rust 后端（control-rs）：单测/集成测 + OpenAPI schema 漂移检查
+#   - 前端：类型检查 + 单测 + CSS token 检查 + 构建
+#   - Biome lint/format、shell 语法
+# gate（镜像门禁）默认只在手动触发时跑：需要拉 kasmvnc 基础镜像且耗时较长，日常回归由 check 覆盖。
+# Node 面板已于 2026-12 移除（Rust 为唯一后端），双跑对拍 parity job 随之删除，历史见 git。
+on:
+  workflow_dispatch:
+  # 手动触发：发布前跑一次完整回归即可；日常回归由本地检查覆盖。
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Web typecheck + unit tests + build
+        working-directory: app/ui
+        run: npm ci && npx tsc --noEmit && npm test && npm run check:css && npm run build
+      - name: Lint + format (Biome)
+        # 仓库根的 biome.jsonc 统一管前端源码；错误即失败，警告不阻塞（存量债务见配置里的说明）
+        run: npm ci && npx biome ci .
+      - name: Shell & Node script syntax
+        run: |
+          shopt -s nullglob   # 空 glob 展开为空，避免把字面量 *.sh 传给 bash -n 误报
+          for f in guest/*.sh guest/boot-tasks kit/*.sh kit/gate/*.sh; do bash -n "$f" || exit 1; done
+          for f in guest/*.mjs kit/*.mjs; do node --check "$f" || exit 1; done
+
+  rust:
+    # Rust 后端（control-rs）单测/集成测 + OpenAPI 漂移检查（面板唯一实现的守门 CI）。
+    name: Rust backend (control-rs) tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test
+        working-directory: app/control-rs
+        run: cargo test --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: OpenAPI drift check（Rust 生成源）
+        run: |
+          set -eux
+          (cd app/control-rs && cargo run -- --dump-openapi > ../ui/openapi.json)
+          (cd app/ui && npm ci && npm run check:schema)
+
+  gate:
+    # 镜像门禁：构建应用镜像 + 面板镜像并跑冒烟探针。耗时较长（拉基础镜像 + apt），
+    # 默认仅手动 Run workflow 时执行。
+    if: github.event_name == 'workflow_dispatch'
+    name: gate (amd64)
+    runs-on: ubuntu-latest
+    needs: check
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build instance + panel images (amd64)
+        run: |
+          set -eux
+          # lscr.io / docker.io 偶发 429 限流会瞬时打断基础镜像拉取；退避重试可恢复（与 release.yml 一致）。
+          ok=0
+          for attempt in 1 2 3 4; do
+            if docker buildx build --platform linux/amd64 -t zhiwei-ci/zhiwei-wechat:ci -f guest/Dockerfile ./guest --load; then ok=1; break; fi
+            echo "guest 构建第 $attempt 次失败（可能 lscr.io 429），退避重试"; sleep $((attempt * 30))
+          done
+          [ "$ok" = 1 ] || { echo "::error::guest 构建多次失败"; exit 1; }
+          (cd app/ui && npm ci && npm run build)
+          docker buildx build --platform linux/amd64 -t zhiwei-ci/zhiwei-panel:ci -f app/control-rs/Dockerfile \
+            --build-arg APP_VERSION=dev-${GITHUB_SHA} ./app --load
+      - name: Instance image probes
+        run: kit/gate/app-probes.sh zhiwei-ci/zhiwei-wechat:ci
+      - name: Panel end-to-end
+        run: kit/gate/panel-e2e.sh zhiwei-ci/zhiwei-panel:ci zhiwei-ci/zhiwei-wechat:ci
+
+  e2e:
+    # 浏览器级 UI 回归（Playwright）：构建面板镜像 → 起容器 → 跑登录/鉴权冒烟。
+    name: e2e (Playwright, amd64)
+    runs-on: ubuntu-latest
+    needs: check
+    timeout-minutes: 25
+    env:
+      PANEL_ADMIN_USER: admin
+      PANEL_ADMIN_PASSWORD: e2e-admin-secret-913
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build panel image (amd64, Rust + web-dist)
+        run: |
+          set -eux
+          (cd app/ui && npm ci && npm run build)
+          docker buildx build --platform linux/amd64 -t zw-e2e:local -f app/control-rs/Dockerfile --build-arg APP_VERSION=e2e ./app --load
+      - name: Run panel container + wait for health
+        run: |
+          set -eux
+          docker run -d --name zw-e2e -p 127.0.0.1:8080:8080 \
+            -e PANEL_ADMIN_USER="$PANEL_ADMIN_USER" -e PANEL_ADMIN_PASSWORD="$PANEL_ADMIN_PASSWORD" \
+            -e PANEL_DATA=/data/registry.json zw-e2e:local
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/api/public/version >/dev/null 2>&1; then echo "panel up"; break; fi
+            sleep 2
+            if [ "$i" = "30" ]; then docker logs zw-e2e; exit 1; fi
+          done
+      - name: Install Playwright chromium
+        run: npm ci && npx playwright install --with-deps chromium
+      - name: Playwright e2e
+        run: ZW_E2E_URL=http://127.0.0.1:8080 ZW_E2E_USER="$PANEL_ADMIN_USER" ZW_E2E_PASS="$PANEL_ADMIN_PASSWORD" npx playwright test
+      - name: Upload report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 5
+      - name: Dump panel logs on failure
+        if: failure()
+        run: docker logs zw-e2e || true

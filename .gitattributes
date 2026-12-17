@@ -1,0 +1,14 @@
+# Normalize line endings so diffs stay clean across macOS / Linux / Windows.
+* text=auto eol=lf
+
+# Shell entrypoints must keep LF even when checked out on Windows.
+*.sh text eol=lf
+
+# Binary assets: never rewrite line endings or attempt a text diff.
+*.png binary
+*.jpg binary
+*.svg text eol=lf
+*.lock binary
+
+# Generated API schema: exclude from linguist stats
+*.gen.ts linguist-generated=true

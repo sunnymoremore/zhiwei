@@ -1,0 +1,462 @@
+/* ===== 知微控制台布局：左侧常驻导航 + 右侧内容区（v0.5.x 界面重设计） =====
+   与旧版顶部 Tab + 长列表的区别：导航常驻可见、每个分区保留自己的说明，
+   应用改为可直接扫描的卡片网格；全部使用独立类名，不复用旧的 entry-table 骨架。 */
+/* 管理页单独加宽：普通设置页 560/940 的宽度会把双列挤成窄栏。 */
+.ws-page .admin-content {
+  max-width: 1120px;
+  padding-top: 16px;
+}
+/* 导航与「右侧内容容器」才是 grid 的两个直接子元素；各分区在容器内纵向排列。
+   子账号等非管理员没有导航，此时内容容器独占两列。 */
+.admin-content > .app-main {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.app-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.app-sections:first-child {
+  grid-column: 1 / -1;
+}
+.app-nav {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-group);
+  background: var(--surface);
+}
+.app-nav-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.app-nav-item:hover {
+  background: var(--neutral-tint);
+}
+.app-nav-item.is-current {
+  background: var(--accent-tint);
+}
+.app-nav-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.app-nav-hint {
+  color: var(--muted);
+  font-size: 11px;
+}
+.app-nav-dot {
+  position: absolute;
+  top: 12px;
+  right: 10px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn-dot);
+}
+.app-main {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.panel-card {
+  padding: 18px 20px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-group);
+  background: var(--surface);
+}
+.app-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.app-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-group);
+  background: var(--surface);
+  box-shadow: 0 2px 10px rgba(var(--shadow), 0.04);
+  transition:
+    border-color 0.15s ease,
+    transform 0.15s ease;
+}
+.app-card:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+.app-card-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.app-card-icon {
+  flex: 0 0 auto;
+  display: flex;
+}
+.app-card-identity {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.app-card-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.app-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.app-card-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.app-card-note.is-fail,
+.app-card-hint {
+  color: var(--danger);
+}
+.app-card-hint {
+  margin: 0;
+  font-size: 11px;
+}
+.app-card-progress {
+  margin-top: -2px;
+}
+.app-card-status {
+  display: flex;
+  align-items: center;
+}
+.app-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+}
+.app-card-actions .btn {
+  flex: 1 1 auto;
+}
+/* 窄屏：系统管理页改单列。断点与项目其余响应式规则（767/768px）保持一致 */
+@media (max-width: 767px) {
+  .admin-content > .app-main {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+}
+/* 系统管理 Tab 横排：窄屏 或 以触摸为主的设备。
+   单看宽度会漏掉横屏手机 / 平板 / 折叠屏展开（CSS 宽度常 >900px，仍会掉回竖排侧栏）；
+   补 (hover: none) and (pointer: coarse) 兜底。带鼠标的二合一笔记本是 pointer:fine，不会被误判。 */
+@media (max-width: 767px), (hover: none) and (pointer: coarse) {
+  /* iOS 风格分段控件：灰色轨道 + 独立滑块。用户反馈五项挤成一团，放大轨道内边距与
+     项间距、提高触控高度，并让选中态用主题色而不是一片白，层次更清楚。 */
+  .app-nav {
+    position: static;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 6px;
+    width: calc(100% - 24px);
+    max-width: none;
+    padding: 6px;
+    margin: 2px 12px 10px;
+    border-color: transparent;
+    background: var(--neutral-tint);
+    border-radius: 16px;
+    box-shadow: inset 0 0 0 1px var(--separator);
+  }
+  .app-nav-item {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 46px;
+    align-items: center;
+    justify-content: center;
+    padding: 9px 6px;
+    border-radius: 11px;
+    color: var(--muted);
+    box-shadow: none;
+  }
+  .app-nav-item.is-current {
+    background: var(--accent-tint);
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px var(--separator);
+  }
+  .app-nav-label {
+    font-size: 13px;
+    font-weight: 650;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+  .app-nav-dot {
+    top: 6px;
+    right: 5px;
+    width: 7px;
+    height: 7px;
+    box-shadow: 0 0 0 2px var(--surface);
+  }
+  .app-nav-hint {
+    display: none;
+  }
+  /* 包含分段控件的行（日志范围 24h/7d/30d/1y、问题分类、成员角色）：窄屏纵向堆叠并允许折行，
+     避免一排选项超出容器宽度。label 在上、选项占满整行。 */
+  .g-row:has(.seg-inline) {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding-block: 12px;
+  }
+  .seg-tabs.seg-inline {
+    flex-wrap: wrap;
+    width: 100%;
+    row-gap: 8px;
+  }
+  .seg-inline .seg-tab {
+    flex: 1 1 auto;
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+}
+
+/* 确认对话框（UIProvider）*/
+.confirm-body {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.confirm-typed {
+  margin-top: 12px;
+}
+.confirm-typed-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+/* GitHub 反馈直报：表单比普通设置项高，单独按列排布，避免标签与控件挤在一行 */
+.fb-form .g-row.fb-col {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 14px 0;
+}
+.fb-form .g-row.fb-col .g-label {
+  width: auto;
+  flex: none;
+}
+.fb-form textarea.input {
+  min-height: 110px;
+  resize: vertical;
+  line-height: 1.5;
+}
+.fb-preview {
+  max-height: 260px;
+  overflow: auto;
+  margin: 8px 0;
+  padding: 12px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-small);
+  background: var(--trough);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.fb-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  cursor: pointer;
+}
+.fb-consent input {
+  margin-top: 2px;
+  accent-color: var(--accent-fill);
+}
+
+/* —— 回复记录·专用模态框（v0.7.0）—— */
+/* v0.7.2：默认 modal 限高约满屏，记录面板内容一多就顶到屏幕上沿（视觉上「贴顶」）。
+   v0.7.3：改为固定高度 + 弹窗自身不滚动——之前 .modal 整体可滚 + 两栏内部各自滚，
+   嵌套滚动造成「滚不动/上下跳动」。现在头部工具栏固定，滚动只发生在两栏内部。 */
+.ai-hm-modal {
+  height: calc(100vh - 16vh);
+  /* biome-ignore lint/suspicious/noDuplicateProperties: 有意重复——上一行是 dvh 不受支持时的回退 */
+  height: calc(100dvh - 16vh);
+  max-height: none;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.ai-hm-modal > .ai-hm-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+.ai-hm-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ai-hm-head h2 {
+  margin: 0;
+}
+.ai-hm-toolbar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.ai-hm-toolbar .input {
+  flex: 1;
+  min-width: 140px;
+  max-width: 320px;
+}
+.ai-hm-filterbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-radius: var(--r-small);
+  padding: 5px 9px;
+}
+.ai-hm-body {
+  display: grid;
+  grid-template-columns: 260px 1fr;
+  gap: 12px;
+  align-items: start;
+  min-height: 240px;
+}
+/* 模态框内滚动：整体 .modal 已限高，这里让两栏各自内部滚动，头部工具栏固定 */
+.ai-hm-body {
+  max-height: calc(100dvh - 260px);
+  overflow: hidden;
+}
+.ai-hm-side,
+.ai-hm-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  overflow-y: auto;
+  max-height: 100%;
+  min-height: 0;
+  padding-right: 2px;
+  overscroll-behavior: contain; /* 滚到头不再链到弹窗整体（弹窗自身已不滚，双保险） */
+}
+/* 单条删除 / 会话清空按钮（v0.7.3） */
+.ai-hm-del {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+.ai-hm-del:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.ai-summary-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+/* [v0.7.10] Per-row "view details" affordance: makes the summary→details click-to-filter obvious */
+.ai-summary-view {
+  font-size: 12px;
+  color: var(--primary, var(--accent, #4f46e5));
+  opacity: 0.85;
+}
+.ai-summary-row.active .ai-summary-view {
+  opacity: 1;
+  font-weight: 600;
+}
+.btn-text.danger {
+  color: var(--danger);
+}
+.ai-hm-side {
+  border-right: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+  padding-right: 10px;
+}
+.ai-hm-side-title {
+  font-weight: 700;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: sticky;
+  top: 0;
+  background: var(--bg-card, inherit);
+  z-index: 1;
+}
+/* 窄屏（手机）：单列，汇总在明细上方，隐藏左右分栏。
+   v0.7.3：手机上恢复「弹窗整体滚动」——固定高度分栏滚动在小屏上反而不顺手。 */
+@media (max-width: 720px) {
+  /* 手机：让整块弹窗滚动。关键是 .ai-hm-body 不能留 max-height/overflow:hidden（那会把明细裁掉、且弹窗滚不到），
+     .ai-hm-main 也不该再自滚 —— 否则就是「滚不动/看不到下面的记录」。 */
+  .ai-hm-body {
+    grid-template-columns: 1fr;
+    max-height: none;
+    overflow: visible;
+  }
+  .ai-hm-modal {
+    height: auto;
+    max-height: calc(100vh - 12vh);
+    /* biome-ignore lint/suspicious/noDuplicateProperties: 有意重复——上一行是 dvh 不受支持时的回退 */
+    max-height: calc(100dvh - 12vh);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+  .ai-hm-side {
+    border-right: none;
+    padding-right: 2px;
+    max-height: 168px;
+    overflow-y: auto;
+  }
+  .ai-hm-main {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+/* 主页「我的应用」标题行：多个动作按钮横向排列 */
+.section-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}

@@ -1,0 +1,53 @@
+# 知微面板后端（Rust）· 预编译二进制运行时镜像。
+# 用途：本机 cargo zigbuild 交叉编译出 musl 静态二进制后，在 NAS 上只做轻量打包，
+#       完全避开在 NAS 拉 rust:1.85 基础镜像（国内直连 Docker Hub 极慢）。
+# 构建上下文需包含：
+#   zhiwei-control          —— x86_64-unknown-linux-musl 静态二进制
+#   web-dist/               —— 前端构建产物（全量切流后由 Rust 托管，与 Node 面板的 /app/web-dist 同源）
+# 构建示例（NAS 上）：
+#   docker build -f Dockerfile.prebuilt -t zhiwei-panel:prebuilt .
+# 说明：alpine:latest 在 NAS 已有本地缓存；healthcheck 用 busybox 内置 wget。
+#       唯一构建期外网是 apk add tzdata（时区修复需要，见 src/zwtime.rs；离线可临时删掉该行，
+#       调度仍按 ZW_SCHED_TZ 固定偏移正确工作，只是容器内 date 显示 UTC）。
+
+FROM alpine:3.19
+
+RUN apk add --no-cache tzdata
+
+WORKDIR /app
+RUN adduser -D -H -u 1000 zw && mkdir -p /data/logs && chown -R 1000:1000 /data
+COPY zhiwei-control /app/zhiwei-control
+RUN chmod 0555 /app/zhiwei-control
+# 前端构建：全量切流后 Rust 是唯一对外入口，须同时服务 /api 与静态 UI。
+COPY web-dist /app/web-dist
+RUN chown -R 1000:1000 /app/web-dist
+# tzdata：alpine:3.19 裸镜像无 /usr/share/zoneinfo，TZ=Asia/Shanghai 会被 busybox/chrono::Local
+# 静默忽略退回 UTC（12-14 部署回归实锤）。零外网做法：从任一含 tzdata 的旧镜像
+# `docker create` + `docker cp <ctr>:/usr/share/zoneinfo zoneinfo/` 放进构建上下文。
+COPY zoneinfo /usr/share/zoneinfo
+ENV TZ=Asia/Shanghai
+USER 1000:1000
+
+# 面板数据与会话口径：PANEL_DATA / ZW_SESSION_DAYS / APP_VERSION；
+# ZW_RS_BIND 决定监听端口（统一 8080，与生产 Dockerfile / compose 映射一致）。
+# ZW_UI_DIR：静态 UI 目录（默认 /app/web-dist）。
+ENV PANEL_DATA=/data/registry.json \
+    ZW_SESSION_DAYS=30 \
+    ZW_RS_BIND=0.0.0.0:8080 \
+    ZW_UI_DIR=/app/web-dist \
+    TZ=Asia/Shanghai \
+    ZW_SCHED_TZ=+08:00 \
+    RUST_LOG=info
+EXPOSE 8080
+
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION} \
+    ZW_VERSION=${APP_VERSION}
+LABEL org.opencontainers.image.title="知微 面板后端（Rust·预编译）" \
+      org.opencontainers.image.description="Rust/axum 静态二进制 + alpine 运行时（灰度/应急通道）" \
+      org.opencontainers.image.version="${APP_VERSION}"
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1:8080/api/public/version || exit 1
+
+CMD ["/app/zhiwei-control"]

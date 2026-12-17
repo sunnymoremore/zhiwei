@@ -1,0 +1,251 @@
+name: release
+
+# GitHub Actions 发版：构建并推送面板与应用镜像到 GHCR（ghcr.io/sunnymoremore/zhiwei-{panel,wechat}）。
+# 触发：仅手动 Run workflow（可勾选 build_instance）。发版亦可由维护者本地出包（见 CONTRIBUTING/README）。
+# 架构拆分为并行 job：
+#   - amd64：ubuntu-latest，构建 + 冒烟 + 探针，直接推 :V（amd64）与 :V-amd64；x64 用户即时可用。
+#   - arm64：原生 ubuntu-24.04-arm runner（无 QEMU，快），推 :V-arm64。runner 不可用时该 job 失败，
+#            但 amd64 的 :V 已发布，现网 x64 不受影响（解耦）。
+#   - manifest：把 :V-amd64 + :V-arm64 合并为多架构 :V 与 :latest。
+# GHCR 登录用仓库 Secret GHCR_TOKEN（write:packages）。BUILD_HTTP_PROXY 仅作用于构建期。
+on:
+  workflow_dispatch:
+    inputs:
+      build_instance:
+        description: '同时构建并推送应用镜像 zhiwei-wechat（含冒烟探针）'
+        required: false
+        default: false
+        type: boolean
+
+env:
+  REGISTRY: ghcr.io
+  OWNER: sunnymoremore
+  BUILD_HTTP_PROXY: ${{ secrets.BUILD_HTTP_PROXY || '' }}
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      istag: ${{ steps.ver.outputs.istag }}
+      build_instance: ${{ steps.ver.outputs.build_instance }}
+    steps:
+      - name: Resolve version
+        id: ver
+        run: |
+          set -eu
+          REF="${GITHUB_REF:-}"
+          case "$REF" in
+            refs/tags/v*) V="${REF#refs/tags/v}" ;;
+            *) V="dev-${GITHUB_SHA::7}" ;;
+          esac
+          case "$REF" in refs/tags/*) ISTAG=1 ;; *) ISTAG=0 ;; esac
+          # 手动触发时 build_instance 决定是否构建应用镜像；tag 推送恒构建。
+          BI="${{ inputs.build_instance }}"
+          [ "$ISTAG" = 1 ] && BI=true
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "istag=$ISTAG" >> "$GITHUB_OUTPUT"
+          echo "build_instance=$BI" >> "$GITHUB_OUTPUT"
+
+  amd64:
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      V: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # 默认 runner 仅 ~14GB 磁盘；腾出空间给 guest 构建（apt 大包集 + 层）。
+      - name: Free disk space
+        run: |
+          set -eux
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/chromium || true
+          sudo docker image prune -af || true
+          df -h /
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GHCR_TOKEN }}" | docker login "$REGISTRY" -u "$OWNER" --password-stdin
+
+      # ── panel amd64：构建（Rust + web-dist）+ 冒烟 + 推送（:V 与 :V-amd64）──
+      - name: Build panel image (amd64)
+        run: |
+          set -eux
+          (cd app/ui && npm ci && npm run build)
+          ok=0
+          for attempt in 1 2 3; do
+            if docker buildx build --platform linux/amd64 \
+                 -t "$REGISTRY/$OWNER/zhiwei-panel:$V" \
+                 --build-arg "APP_VERSION=$V" \
+                 -f app/control-rs/Dockerfile ./app --load; then
+              ok=1; break
+            fi
+            sleep $((attempt * 20))
+          done
+          [ "$ok" = 1 ] || { echo "::error::panel amd64 构建失败"; exit 1; }
+          # 冒烟：镜像必须能真正启动并响应健康端点。
+          docker rm -f zw-panel-smoke >/dev/null 2>&1 || true
+          docker run -d --name zw-panel-smoke "$REGISTRY/$OWNER/zhiwei-panel:$V" >/dev/null
+          sleep 8
+          docker logs zw-panel-smoke 2>&1 | tail -20 || true
+          state=$(docker inspect -f '{{.State.Status}}/{{.State.ExitCode}}' zw-panel-smoke)
+          healthy=no
+          if docker exec zw-panel-smoke wget -q -O /dev/null http://127.0.0.1:8080/api/public/version 2>/dev/null; then healthy=yes; fi
+          docker rm -f zw-panel-smoke >/dev/null
+          case "$state" in
+            running/*) [ "$healthy" = yes ] && echo "panel smoke ok ($state)" || { echo "::error::panel 启动但健康端点无响应"; exit 1; };;
+            *) echo "::error::panel 镜像启动即退出（$state）"; exit 1;;
+          esac
+          docker push "$REGISTRY/$OWNER/zhiwei-panel:$V"
+          docker tag "$REGISTRY/$OWNER/zhiwei-panel:$V" "$REGISTRY/$OWNER/zhiwei-panel:$V-amd64"
+          docker push "$REGISTRY/$OWNER/zhiwei-panel:$V-amd64"
+
+      # ── guest amd64：构建 + 探针（CEF/崩溃/微信模式）+ 推送（:V 与 :V-amd64）──
+      - name: Build guest image for probes (amd64)
+        if: ${{ needs.resolve.outputs.build_instance == 'true' }}
+        run: |
+          set -eux
+          # lscr.io 偶发 429 限流会瞬时打断基础镜像拉取；退避重试可恢复（与 arm64 一致）。
+          ok=0
+          for attempt in 1 2 3 4; do
+            if docker buildx build --platform linux/amd64 -t zw-probe:ci \
+                 --build-arg "APP_VERSION=$V" \
+                 --build-arg "http_proxy=${BUILD_HTTP_PROXY}" \
+                 --build-arg "https_proxy=${BUILD_HTTP_PROXY}" \
+                 -f guest/Dockerfile ./guest --load; then ok=1; break; fi
+            echo "guest amd64 第 $attempt 次失败（可能 lscr.io 429），退避重试"; sleep $((attempt * 30))
+          done
+          [ "$ok" = 1 ] || { echo "::error::guest amd64 构建多次失败"; exit 1; }
+
+      - name: Smoke probes (CEF / 崩溃循环 / 微信模式)
+        if: ${{ needs.resolve.outputs.build_instance == 'true' }}
+        run: |
+          set -eu
+          fail() { echo "::error::$1"; docker logs probe 2>&1 | tail -40 || true; docker rm -f probe >/dev/null 2>&1 || true; exit 1; }
+          docker rm -f probe >/dev/null 2>&1 || true
+          docker run -d --name probe --security-opt seccomp=unconfined --shm-size=1g \
+            -e PUID=1000 -e PGID=1000 -e ZW_APP_TYPE=chromium zw-probe:ci
+          for i in $(seq 1 30); do docker exec probe sh -c '[ -S /tmp/.X11-unix/X1 ] || pgrep -x Xvnc >/dev/null 2>&1 || pgrep -x Xkasmvnc >/dev/null 2>&1' >/dev/null 2>&1 && break; sleep 2; done
+          docker exec probe bash -c '
+            for round in 1 2; do
+              DISPLAY=:1 timeout 8 chromium --no-sandbox --disable-gpu --user-data-dir=/tmp/probe-profile about:blank >/dev/null 2>&1 &
+              p=$!; sleep 7
+              kill -0 $p 2>/dev/null || exit 1
+              kill -9 $p 2>/dev/null; pkill -9 chromium 2>/dev/null; sleep 1
+            done' || fail "CEF 两次启动崩溃"
+          echo "① CEF 两次启动 ✓"
+          base=$(docker logs probe 2>&1 | wc -l)
+          sleep 30
+          exits=$(docker logs probe 2>&1 | tail -n +$((base + 1)) | grep -c '已退出' || true)
+          [ "$exits" -eq 0 ] || fail "autostart 崩溃循环：30s 内退出 $exits 次"
+          echo "② 零崩溃 ✓"
+          docker rm -f probe
+          docker run -d --name probe --security-opt seccomp=unconfined --shm-size=1g \
+            -e PUID=1000 -e PGID=1000 -e ZW_APP_TYPE=wechat zw-probe:ci
+          ok=0
+          for i in $(seq 1 30); do docker logs probe 2>&1 | grep -q "尚未安装" && ok=1 && break; sleep 3; done
+          [ "$ok" = "1" ] || fail "微信模式未到达等待安装"
+          echo "③ 微信模式 ✓"
+          docker rm -f probe
+
+      - name: Push guest image (amd64)
+        if: ${{ needs.resolve.outputs.build_instance == 'true' }}
+        run: |
+          set -eux
+          docker tag zw-probe:ci "$REGISTRY/$OWNER/zhiwei-wechat:$V"
+          docker push "$REGISTRY/$OWNER/zhiwei-wechat:$V"
+          docker tag zw-probe:ci "$REGISTRY/$OWNER/zhiwei-wechat:$V-amd64"
+          docker push "$REGISTRY/$OWNER/zhiwei-wechat:$V-amd64"
+
+  arm64:
+    needs: resolve
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    env:
+      V: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GHCR_TOKEN }}" | docker login "$REGISTRY" -u "$OWNER" --password-stdin
+
+      # 原生 arm64：Rust 面板镜像（control-rs + web-dist）原生构建，无需交叉工具链。
+      # 加退避重试：GHCR 偶发 429 限流会瞬时打断构建，重试可恢复。
+      - name: Build panel image (arm64, native)
+        run: |
+          set -eux
+          (cd app/ui && npm ci && npm run build)
+          ok=0
+          for attempt in 1 2 3 4; do
+            if docker buildx build --platform linux/arm64 \
+                 --cache-from type=gha,scope=arm64 --cache-to type=gha,scope=arm64,mode=max \
+                 -t "$REGISTRY/$OWNER/zhiwei-panel:$V-arm64" \
+                 --build-arg "APP_VERSION=$V" \
+                 -f app/control-rs/Dockerfile ./app --push; then ok=1; break; fi
+            echo "panel arm64 第 $attempt 次失败，退避重试"; sleep $((attempt * 30))
+          done
+          [ "$ok" = 1 ] || { echo "::error::panel arm64 构建多次失败"; exit 1; }
+
+      - name: Build guest image (arm64, native)
+        if: ${{ needs.resolve.outputs.build_instance == 'true' }}
+        run: |
+          set -eux
+          ok=0
+          for attempt in 1 2 3 4; do
+            if docker buildx build --platform linux/arm64 \
+                 --cache-from type=gha,scope=arm64 --cache-to type=gha,scope=arm64,mode=max \
+                 --build-arg "APP_VERSION=$V" \
+                 --build-arg "http_proxy=${BUILD_HTTP_PROXY}" \
+                 --build-arg "https_proxy=${BUILD_HTTP_PROXY}" \
+                 -t "$REGISTRY/$OWNER/zhiwei-wechat:$V-arm64" \
+                 -f guest/Dockerfile ./guest --push; then ok=1; break; fi
+            echo "guest arm64 第 $attempt 次失败（可能 lscr.io 429 限流），退避重试"; sleep $((attempt * 30))
+          done
+          [ "$ok" = 1 ] || { echo "::error::guest arm64 构建多次失败"; exit 1; }
+
+  manifest:
+    needs: [resolve, amd64, arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      V: ${{ needs.resolve.outputs.version }}
+    steps:
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GHCR_TOKEN }}" | docker login "$REGISTRY" -u "$OWNER" --password-stdin
+
+      # 把 amd64 + arm64 合并为多架构 :V（覆盖 amd64 job 先推的单架构 :V，x64 拉取仍命中 amd64 变体）。
+      - name: Merge panel manifest
+        run: |
+          set -eux
+          docker buildx imagetools create -t "$REGISTRY/$OWNER/zhiwei-panel:$V" \
+            "$REGISTRY/$OWNER/zhiwei-panel:$V-amd64" "$REGISTRY/$OWNER/zhiwei-panel:$V-arm64"
+      - name: Merge guest manifest
+        if: ${{ needs.resolve.outputs.build_instance == 'true' }}
+        run: |
+          set -eux
+          docker buildx imagetools create -t "$REGISTRY/$OWNER/zhiwei-wechat:$V" \
+            "$REGISTRY/$OWNER/zhiwei-wechat:$V-amd64" "$REGISTRY/$OWNER/zhiwei-wechat:$V-arm64"
+      - name: Tag latest (tag builds only)
+        if: ${{ needs.resolve.outputs.istag == '1' }}
+        run: |
+          set -eux
+          docker buildx imagetools create -t "$REGISTRY/$OWNER/zhiwei-panel:latest" "$REGISTRY/$OWNER/zhiwei-panel:$V"
+          docker buildx imagetools create -t "$REGISTRY/$OWNER/zhiwei-wechat:latest" "$REGISTRY/$OWNER/zhiwei-wechat:$V"
+      - name: Verify pushed manifests
+        run: |
+          set -eux
+          docker buildx imagetools inspect "$REGISTRY/$OWNER/zhiwei-panel:$V"

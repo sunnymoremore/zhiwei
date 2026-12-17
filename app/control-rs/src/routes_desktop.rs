@@ -1,0 +1,660 @@
+//! 桌面域路由（对齐 Node `http/routes/desktop.ts` 27 端点）：
+//! 文件中转/共享目录（流式上传下载）、pilot 控制锁、xdotool 输入、
+//! 图片粘贴/读取、剪贴板历史。
+use crate::apps::AppRecord;
+use crate::auth::CurrentUser;
+use crate::clipboard_history as clip;
+use crate::docker_input as dinput;
+use crate::docker_transfer as dtrans;
+use crate::error::{ApiError, ApiResult};
+use crate::pilot;
+use crate::state::AppState;
+use axum::{
+    body::Body,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+const UPLOAD_LIMIT_TRANSFER: u64 = 4 * 1024 * 1024 * 1024; // 4 GiB（对齐 context.UPLOAD_LIMIT_TRANSFER）
+
+type Q = Query<HashMap<String, String>>;
+
+fn app_type_of(inst: &AppRecord) -> String {
+    inst.kind().to_string()
+}
+
+/// authed + canAccess + 应用存在（对齐 desktop.ts 每个端点的钩子组合）。
+fn find_accessible(s: &AppState, current: &CurrentUser, id: &str) -> Result<AppRecord, ApiError> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    s.apps.find(id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))
+}
+
+fn busy_err(v: Value) -> ApiError {
+    ApiError::Raw(StatusCode::CONFLICT, v)
+}
+
+// ---------- 文件上传（流式，边收边打 tar） ----------
+async fn do_upload(
+    s: &AppState,
+    current: &CurrentUser,
+    id: &str,
+    headers: &HeaderMap,
+    name_q: &str,
+    dir: &str,
+    body: Body,
+) -> ApiResult<Json<Value>> {
+    let inst = find_accessible(s, current, id)?;
+    let name = name_q.trim().to_string();
+    if name.is_empty() {
+        return Err(ApiError::BadRequest("文件名为空".into()));
+    }
+    dtrans::assert_safe_name(&name).map_err(ApiError::BadRequest)?;
+    let total = headers
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| ApiError::BadRequest("缺少 Content-Length，无法流式接收".into()))?;
+    if total > UPLOAD_LIMIT_TRANSFER {
+        return Err(ApiError::Raw(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({ "error": format!("文件超过 {} 上限", dtrans::fmt_bytes(UPLOAD_LIMIT_TRANSFER)) }),
+        ));
+    }
+    // 边收边校验长度（TarError 语义由 wrap_file_stream 保留）
+    let stream = body.into_data_stream().map(|r| r.map_err(|e| format!("上传中断: {e}")));
+    dtrans::put_file_stream(&inst.container_name, dir, &name, total, stream)
+        .await
+        .map_err(|(code, msg)| ApiError::Raw(StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST), json!({ "error": msg })))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// POST /api/apps/{id}/import-file?name=
+pub async fn import_file(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Json<Value>> {
+    do_upload(&s, &current, &id, &headers, q.get("name").map(|s| s.as_str()).unwrap_or(""), dtrans::TRANSFER_DIR, body).await
+}
+
+/// POST /api/apps/{id}/shared-import?name=
+pub async fn shared_import(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+    headers: HeaderMap,
+    body: Body,
+) -> ApiResult<Json<Value>> {
+    if !dtrans::shared_dir_configured() {
+        return Err(ApiError::BadRequest(dtrans::SHARED_NOT_MOUNTED_MSG.into()));
+    }
+    do_upload(&s, &current, &id, &headers, q.get("name").map(|s| s.as_str()).unwrap_or(""), dtrans::SHARED_PATH, body).await
+}
+
+/// POST /api/apps/{id}/collect?name=（一键入库；共享未启用时拒绝）
+pub async fn collect(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    if !dtrans::shared_dir_configured() {
+        return Err(ApiError::BadRequest("共享库未启用（面板未配置 ZW_SHARED_DIR）".into()));
+    }
+    let inst = find_accessible(&s, &current, &id)?;
+    let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
+    dtrans::collect_file_to_shared(&inst.container_name, &name)
+        .await
+        .map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn parse_files(files: Vec<dtrans::TransferFile>) -> Value {
+    json!({ "files": files })
+}
+
+/// GET /api/apps/{id}/storage（失败优雅返回空列表）
+pub async fn storage(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let inst = find_accessible(&s, &current, &id)?;
+    match dtrans::list_instance_files(&inst.container_name).await {
+        Ok(files) => Ok(Json(parse_files(files))),
+        Err(_) => Ok(Json(json!({ "files": [] }))),
+    }
+}
+
+/// GET /api/apps/{id}/host-dir（宿主数据目录 + NAS 文件管理深链）
+pub async fn host_dir(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let path = dtrans::app_host_data_dir(&inst.volume_name).await;
+    let url = path.as_ref().and_then(|p| dtrans::host_file_app_url(p, &inst.id));
+    Ok(Json(json!({ "path": path, "url": url })))
+}
+
+/// GET /api/apps/{id}/shared（全局共享目录列表；未配置/失败优雅返回空）
+pub async fn shared_list(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let inst = find_accessible(&s, &current, &id)?;
+    if !dtrans::shared_dir_configured() {
+        return Ok(Json(json!({ "files": [], "enabled": false })));
+    }
+    match dtrans::list_shared_files(&inst.container_name).await {
+        Ok(files) => Ok(Json(json!({ "files": files, "enabled": true }))),
+        Err(_) => Ok(Json(json!({ "files": [], "enabled": false }))),
+    }
+}
+
+/// DELETE /api/apps/{id}/storage?name=
+pub async fn storage_delete(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
+    dtrans::delete_instance_file(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// 下载响应头（octet-stream + RFC 5987 文件名）。
+fn download_headers(name: &str, size: Option<u64>) -> [(String, String); 3] {
+    [
+        ("content-type".into(), "application/octet-stream".into()),
+        ("content-disposition".into(), format!("attachment; filename*=UTF-8''{}", dinput::uri_encode(name))),
+        (
+            "content-length".into(),
+            size.map(|s| s.to_string()).unwrap_or_default(),
+        ),
+    ]
+}
+
+fn stream_response(stream: std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, String>> + Send>>) -> Response {
+    let mapped = stream.map(|r| r.map_err(|e| {
+        tracing::info!(error = %e, "下载流中断");
+        std::io::Error::new(std::io::ErrorKind::Other, e)
+    }));
+    Body::from_stream(mapped).into_response()
+}
+
+/// GET /api/apps/{id}/export-file?name=
+pub async fn export_file(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+) -> Result<Response, ApiError> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
+    let dl = dtrans::download_from_instance(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
+    let mut resp = stream_response(dl.stream);
+    for (k, v) in download_headers(&name, Some(dl.size)) {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::try_from(k.as_str()).unwrap(),
+            axum::http::HeaderValue::try_from(v).unwrap(),
+        );
+    }
+    Ok(resp)
+}
+
+/// GET /api/apps/{id}/shared-file?name=
+pub async fn shared_file(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+) -> Result<Response, ApiError> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
+    let dl = dtrans::download_shared_file(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
+    let mut resp = stream_response(dl.stream);
+    for (k, v) in download_headers(&name, Some(dl.size)) {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::try_from(k.as_str()).unwrap(),
+            axum::http::HeaderValue::try_from(v).unwrap(),
+        );
+    }
+    Ok(resp)
+}
+
+/// DELETE /api/apps/{id}/shared-file?name=
+pub async fn shared_file_delete(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
+    dtrans::delete_shared_file(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// GET /api/apps/{id}/export-all（全部桌面文件 tar.gz 流式打包）
+pub async fn export_all(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let dl = dtrans::download_all_from_instance(&inst.container_name).await.map_err(ApiError::BadRequest)?;
+    let stamp = chrono::Utc::now().format("%Y-%m-%d");
+    let mut resp = stream_response(dl.stream);
+    let headers = [
+        ("content-type".to_string(), "application/gzip".to_string()),
+        ("content-disposition".to_string(), format!("attachment; filename*=UTF-8''{}", dinput::uri_encode(&format!("zhiwei-files-{stamp}.tar.gz")))),
+    ];
+    for (k, v) in headers {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::try_from(k.as_str()).unwrap(),
+            axum::http::HeaderValue::try_from(v).unwrap(),
+        );
+    }
+    Ok(resp)
+}
+
+// ---------- pilot 控制锁 ----------
+fn viewer_of(headers: &HeaderMap, q: &HashMap<String, String>) -> Option<String> {
+    pilot::viewer_from(headers, q)
+}
+
+/// POST /api/apps/{id}/pilot/beat {kind}
+pub async fn pilot_beat(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let kind = body.get("kind").and_then(|v| v.as_str()).unwrap_or("mouse");
+    let kind = if kind == "key" { "key" } else { "mouse" };
+    match pilot::beat(&user.id, &user.username, &id, viewer_of(&headers, &q).as_deref(), kind) {
+        Ok(v) => Ok(Json(v)),
+        Err((code, v)) => Err(ApiError::Raw(StatusCode::from_u16(code).unwrap_or(StatusCode::CONFLICT), v)),
+    }
+}
+
+/// GET /api/apps/{id}/pilot（前端对齐调用兼容双斜杠路径 /api/apps/{id}//pilot）
+pub async fn pilot_get(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    Ok(Json(pilot::pilot_view(&user.id, &id, viewer_of(&headers, &q).as_deref())))
+}
+
+/// POST /api/apps/{id}/pilot/grab（强夺）
+pub async fn pilot_grab(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    match pilot::grab(&user.id, &user.username, &id, viewer_of(&headers, &q).as_deref()) {
+        Ok(v) => Ok(Json(v)),
+        Err((code, v)) => Err(ApiError::Raw(StatusCode::from_u16(code).unwrap_or(StatusCode::CONFLICT), v)),
+    }
+}
+
+// ---------- 输入域（全部要求控制锁） ----------
+
+/// POST /api/apps/{id}/send-keys {text}
+pub async fn send_keys(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    if text.is_empty() || text.len() > 500 {
+        return Err(ApiError::BadRequest("文字为空或过长".into()));
+    }
+    let viewer = viewer_of(&headers, &q);
+    if let Some(busy) = pilot::take_desktop_control(&user.id, &user.username, &id, viewer.as_deref()) {
+        return Err(busy_err(busy));
+    }
+    pilot::touch_key_at(&id);
+    dinput::type_in_instance(&inst, text).await.map_err(|e| ApiError::Internal(e))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// POST /api/apps/{id}/ticket {key}
+pub async fn ticket(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    let key = body.get("key").and_then(|v| v.as_str()).unwrap_or("");
+    if key.is_empty() {
+        return Err(ApiError::BadRequest("按键名为空".into()));
+    }
+    let viewer = viewer_of(&headers, &q);
+    if let Some(busy) = pilot::take_desktop_control(&user.id, &user.username, &id, viewer.as_deref()) {
+        return Err(busy_err(busy));
+    }
+    crate::journal::append_instance(&inst.id, &format!("[key-act] 注入 {key}（远程键盘·用户操作）"));
+    dinput::key_in_instance(&inst, key).await.map_err(ApiError::Internal)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// POST /api/apps/{id}/push-text {text}（粘贴通道，上限 20 万字符 / 2MiB 体）
+pub async fn push_text(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    if text.is_empty() || text.len() > 200_000 {
+        return Err(ApiError::BadRequest("文字为空或过长".into()));
+    }
+    let viewer = viewer_of(&headers, &q);
+    if let Some(busy) = pilot::take_desktop_control(&user.id, &user.username, &id, viewer.as_deref()) {
+        return Err(busy_err(busy));
+    }
+    dinput::paste_text_in_instance(&inst, text).await.map_err(ApiError::Internal)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// POST /api/apps/{id}/push-image?type=image/png（本地图粘贴；旧镜像大 PNG → 413 png_too_big）
+pub async fn push_image(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+    body: Body,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    let viewer = viewer_of(&headers, &q);
+    if let Some(busy) = pilot::take_desktop_control(&user.id, &user.username, &id, viewer.as_deref()) {
+        return Err(busy_err(busy));
+    }
+    let mime = q.get("type").map(|s| s.to_lowercase()).unwrap_or_default();
+    let is_png = mime == "image/png";
+    let large_ok = is_png && dinput::instance_accepts_large_png(&inst.container_name).await;
+    // PNG 上限 1MB（旧镜像会卡死）；其他类型 64MiB
+    let limit: usize = if is_png && !large_ok { dinput::PASTE_IMAGE_PNG_MAX } else { 64 * 1024 * 1024 };
+    // 整体入内存（有硬上限，对齐 readBody）
+    let mut content: Vec<u8> = Vec::new();
+    let mut stream = std::pin::pin!(body.into_data_stream());
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| ApiError::BadRequest(format!("读取图片失败: {e}")))?;
+        if content.len() + chunk.len() > limit {
+            if is_png && !large_ok {
+                return Err(ApiError::Raw(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    json!({ "error": dinput::PASTE_IMAGE_PNG_TOO_BIG, "code": "png_too_big" }),
+                ));
+            }
+            return Err(ApiError::Raw(StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": "图片过大" })));
+        }
+        content.extend_from_slice(&chunk);
+    }
+    if content.is_empty() {
+        return Err(ApiError::BadRequest("空图片".into()));
+    }
+    match dinput::paste_image_in_instance(&inst, &mime, &content, large_ok).await {
+        Ok(()) => Ok(Json(json!({ "ok": true }))),
+        Err(e) if e.starts_with("PNG_TOO_BIG:") => Err(ApiError::Raw(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({ "error": dinput::PASTE_IMAGE_PNG_TOO_BIG, "code": "png_too_big" }),
+        )),
+        Err(e) if e.contains("容器剪贴板没有响应") => Err(ApiError::Raw(
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": e, "code": "clipboard_stuck" }),
+        )),
+        Err(e) => Err(ApiError::BadRequest(e)),
+    }
+}
+
+/// GET /api/apps/{id}/share-image（反向读剪贴板图片；只读不锁）
+pub async fn share_image(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let inst = find_accessible(&s, &current, &id)?;
+    match dinput::read_clipboard_image(&inst).await {
+        Ok(png) => Ok((
+            [
+                ("content-type", "image/png"),
+                ("cache-control", "no-store"),
+            ],
+            png,
+        )
+            .into_response()),
+        Err(e) if e.contains("没有图片") => Err(ApiError::Raw(StatusCode::UNPROCESSABLE_ENTITY, json!({ "error": e }))),
+        Err(e) => Err(ApiError::Internal(e)),
+    }
+}
+
+/// POST /api/apps/{id}/push-path {names | name, autoPaste, dir}
+pub async fn push_path(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    let mut names: Vec<String> = body
+        .get("names")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    if names.is_empty() {
+        if let Some(n) = body.get("name").and_then(|v| v.as_str()) {
+            names.push(n.to_string());
+        }
+    }
+    if names.is_empty() {
+        return Err(ApiError::BadRequest("文件名无效".into()));
+    }
+    let auto_paste = body.get("autoPaste").and_then(|v| v.as_bool()).unwrap_or(false);
+    let shared_dir = body.get("dir").and_then(|v| v.as_str()) == Some("shared");
+    let viewer = viewer_of(&headers, &q);
+    if let Some(busy) = pilot::take_desktop_control(&user.id, &user.username, &id, viewer.as_deref()) {
+        return Err(busy_err(busy));
+    }
+    let files = if shared_dir {
+        dtrans::list_shared_files(&inst.container_name).await
+    } else {
+        dtrans::list_instance_files(&inst.container_name).await
+    }
+    .map_err(ApiError::BadRequest)?;
+    let present: std::collections::HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    let valid: Vec<String> = names.into_iter().filter(|n| present.contains(n.as_str())).collect();
+    if valid.is_empty() {
+        return Err(ApiError::NotFound(if shared_dir { "文件不在共享目录" } else { "文件不在桌面中转目录" }.into()));
+    }
+    let dir = if shared_dir { dtrans::SHARED_PATH } else { dtrans::TRANSFER_DIR };
+    if auto_paste {
+        let r = dinput::send_files_to_instance(&inst, &valid, app_type_of(&inst).as_str(), dir)
+            .await
+            .map_err(ApiError::Internal)?;
+        return Ok(Json(json!({ "ok": true, "autoPasted": r.0, "activeClass": r.1, "names": valid })));
+    }
+    dinput::paste_file_path_in_instance(&inst, &valid, dir).await.map_err(ApiError::Internal)?;
+    Ok(Json(json!({ "ok": true, "autoPasted": false, "names": valid })))
+}
+
+/// POST /api/apps/{id}/open-url {url}（仅 chromium 应用）
+pub async fn open_url(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    if inst.kind() != "chromium" {
+        return Err(ApiError::BadRequest("请选择浏览器（Chromium）应用".into()));
+    }
+    let url = body.get("url").and_then(|v| v.as_str()).unwrap_or("");
+    if url.trim().is_empty() {
+        return Err(ApiError::BadRequest("链接为空".into()));
+    }
+    let viewer = viewer_of(&headers, &q);
+    if let Some(busy) = pilot::take_desktop_control(&user.id, &user.username, &id, viewer.as_deref()) {
+        return Err(busy_err(busy));
+    }
+    let cls = dinput::open_url_in_instance(&inst, url.trim()).await.map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({ "ok": true, "class": cls })))
+}
+
+// ---------- 剪贴板历史（shares/history） ----------
+fn find_app_exists(s: &AppState, current: &CurrentUser, id: &str) -> Result<(), ApiError> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    if s.apps.find(id).is_none() {
+        return Err(ApiError::NotFound("应用不存在".into()));
+    }
+    Ok(())
+}
+
+/// GET /api/apps/{id}/shares/history
+pub async fn shares_history_list(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    find_app_exists(&s, &current, &id)?;
+    Ok(Json(json!({
+        "items": clip::list_entries(),
+        "maxItems": clip::MAX_HISTORY_ITEMS,
+        "inlineLimit": clip::MEMORY_INLINE_LIMIT,
+    })))
+}
+
+/// POST /api/apps/{id}/shares/history {text}
+pub async fn shares_history_add(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    find_app_exists(&s, &current, &id)?;
+    let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    // AI 辅助的文本经剪贴板同步回来会被上报；发送时已登记，命中即跳过
+    if clip::is_synthetic_send(&id, text) {
+        return Ok(Json(json!({ "ok": true, "skipped": true })));
+    }
+    let item = clip::add_entry(text).map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({ "ok": true, "item": item })))
+}
+
+/// GET /api/apps/{id}/shares/history/{key}（大内容按需读盘）
+pub async fn shares_history_get(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path((id, key)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    find_app_exists(&s, &current, &id)?;
+    match clip::get_entry(&key) {
+        Some(text) => Ok(Json(json!({ "text": text }))),
+        None => Err(ApiError::NotFound("记录不存在或已被清理".into())),
+    }
+}
+
+/// DELETE /api/apps/{id}/shares/history/{key}
+pub async fn shares_history_delete(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path((id, key)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    find_app_exists(&s, &current, &id)?;
+    if !clip::delete_entry(&key) {
+        return Err(ApiError::NotFound("记录不存在".into()));
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// DELETE /api/apps/{id}/shares/history（清空）
+pub async fn shares_history_clear(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    find_app_exists(&s, &current, &id)?;
+    clip::clear_entries();
+    Ok(Json(json!({ "ok": true })))
+}

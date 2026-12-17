@@ -1,0 +1,151 @@
+/* 知微面板 —— 工作台控制台（描边平面卡片）
+ * 冷灰底上一块块细描边平面卡片；状态用彩色胶囊，主操作是青碧按钮。
+ * 设计约定见 DESIGN.md；令牌之外不写死颜色。 */
+:root {
+  --base: #f2f3f5; /* 页面底色（卡片之间的浅灰） */
+  --surface: #ffffff; /* 卡片、弹窗 */
+  --trough: #ececf0; /* 次要按钮、分段控件底、进度轨 */
+  --separator: #e5e5ea; /* 卡片描边与行间分隔线 */
+  --control-line: #8a8a8f; /* 输入框边界：白底 3.4:1，满足 WCAG 1.4.11 */
+  --shadow: 0 0 0; /* rgba(var(--shadow)/α) 用于悬停底 */
+
+  --text: #1c1c1e;
+  --muted: #65656b; /* 次文字：白底 5.8:1、灰底 5.2:1 */
+  --accent: #0f766e; /* 青碧强调文字（WCAG AA） */
+  --accent-fill: #0f766e; /* 主按钮底，白字 5.4:1 */
+  --accent-fill-press: #115e59;
+  --accent-tint: #d8f3ee; /* 选中 / 强调胶囊底 */
+  --wx-green: #07c160; /* 状态点、进度条（标记，不做文字） */
+  --wx-green-dark: #06a352;
+  --green-rgb: 7 193 96;
+
+  --danger: #c4271f;
+  --danger-fill: #c4271f;
+  --danger-tint: #ffecea;
+  --danger-rgb: 196 39 31;
+  --info: #2456c4;
+  --info-dot: #3478f6;
+  --info-tint: #e8f0fe;
+  --warn: #8a5800;
+  --warn-dot: #ff9f0a;
+  --warn-tint: #fff4e0;
+  --neutral-tint: #f0f0f2;
+
+  --r-group: 12px; /* 卡片、分组 */
+  --r-card: 10px; /* 提示条、小卡片 */
+  --r-blob: 10px;
+  --r-small: 8px; /* 输入框 */
+  --r-pill: 999px; /* 按钮、徽标、分段控件 */
+  --lift: 0 0 0 1px var(--separator); /* 卡片的描边质感（悬停态同款） */
+  --pop: 0 10px 30px rgba(0 0 0 / 0.14), 0 2px 6px rgba(0 0 0 / 0.08); /* 菜单 / 弹窗浮层 */
+
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Segoe UI",
+    Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  color-scheme: light;
+}
+
+/* ---------- 深色：石墨控制台 ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --base: #000000;
+  --surface: #1c1c1e;
+  --trough: #2c2c2e;
+  --separator: #38383a;
+  --control-line: #7c7c82;
+  --text: #f2f2f7;
+  --muted: #98989f;
+  --accent: #5eead4;
+  --accent-fill: #0d9488;
+  --accent-fill-press: #0f766e;
+  --accent-tint: rgba(129 140 248 / 0.18);
+  --wx-green: #30d158;
+  --danger: #ff6961;
+  --danger-fill: #c4271f;
+  --danger-tint: rgba(255 105 97 / 0.16);
+  --info: #64a8ff;
+  --info-tint: rgba(100 168 255 / 0.16);
+  --warn: #ffc04d;
+  --warn-tint: rgba(255 192 77 / 0.16);
+  --neutral-tint: #2c2c2e;
+  --lift: 0 0 0 1px var(--separator);
+  --pop: 0 10px 30px rgba(0 0 0 / 0.6), 0 0 0 1px #38383a;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    color-scheme: dark;
+    --base: #000000;
+    --surface: #1c1c1e;
+    --trough: #2c2c2e;
+    --separator: #38383a;
+    --control-line: #7c7c82;
+    --text: #f2f2f7;
+    --muted: #98989f;
+    --accent: #5eead4;
+    --accent-fill: #0d9488;
+    --accent-fill-press: #0f766e;
+    --accent-tint: rgba(129 140 248 / 0.18);
+    --wx-green: #30d158;
+    --danger: #ff6961;
+    --danger-fill: #c4271f;
+    --danger-tint: rgba(255 105 97 / 0.16);
+    --info: #64a8ff;
+    --info-tint: rgba(100 168 255 / 0.16);
+    --warn: #ffc04d;
+    --warn-tint: rgba(255 192 77 / 0.16);
+    --neutral-tint: #2c2c2e;
+    --lift: 0 0 0 1px var(--separator);
+    --pop: 0 10px 30px rgba(0 0 0 / 0.6), 0 0 0 1px #38383a;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family: var(--font-ui);
+  background: var(--base);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+input,
+button,
+select,
+textarea {
+  font-family: inherit;
+}
+
+/* 浏览器自带的表面也要归入设计系统：选区、光标、原生控件、滚动条 */
+::selection {
+  background: rgba(var(--green-rgb) / 0.24);
+}
+:root {
+  caret-color: var(--accent);
+  accent-color: var(--accent-fill);
+  scrollbar-color: rgba(var(--shadow) / 0.28) transparent;
+}
+body {
+  font-variant-numeric: tabular-nums;
+}
+
+.center-screen {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  padding-top: max(24px, env(safe-area-inset-top));
+  padding-bottom: max(24px, env(safe-area-inset-bottom));
+}

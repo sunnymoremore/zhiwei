@@ -1,0 +1,193 @@
+//! `/remote` 单链接接管（移植 Node `http/context.ts` 的 currentViewers/supersededViewers +
+//! bindViewerSocket/takenOverBy）。
+//!
+//! 同一应用同一时间只在一处显示桌面：新页面(viewer)打开时，把旧 viewer 标记为 superseded 并
+//! abort 其隧道任务（销毁其 socket），避免两条 VNC 链接并存把 Xvnc 挤到卡死；被接管的旧页面
+//! 之后重连一律回 409（提示"在这里继续使用"），防止它反过来踢掉当前正在看的页面。
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::task::AbortHandle;
+
+const SUPERSEDED_KEEP: usize = 32;
+
+#[derive(Clone)]
+pub struct ReplacedBy {
+    pub by: String,
+    #[allow(dead_code)]
+    pub at: u64,
+}
+
+struct Current {
+    id: String,
+    #[allow(dead_code)]
+    username: String,
+    handle: AbortHandle,
+}
+
+#[derive(Default)]
+struct Registry {
+    current: HashMap<String, Current>, // instId -> 当前显示桌面者
+    superseded: HashMap<String, HashMap<String, ReplacedBy>>, // instId -> viewerId -> 被谁顶替
+}
+
+fn reg() -> &'static Mutex<Registry> {
+    static R: std::sync::OnceLock<Mutex<Registry>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+/// viewer id 合法性（对齐 VIEWER_ID_RE /^[A-Za-z0-9_-]{8,64}$/）。
+pub fn valid_viewer(v: &str) -> bool {
+    (8..=64).contains(&v.len()) && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// 从 query 串里取 zhiwei_viewer 参数（对齐 desktopUrl 的 `zhiwei_viewer=`）。
+pub fn parse_viewer(query: Option<&str>) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        let mut kv = pair.splitn(2, '=');
+        if kv.next()? == "zhiwei_viewer" {
+            let val = kv.next().unwrap_or("");
+            if valid_viewer(val) {
+                return Some(val.to_string());
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// 该 viewer 是否已被别处接管（重连应被拒 409）。
+pub fn is_superseded(inst: &str, viewer: &str) -> Option<ReplacedBy> {
+    let r = reg().lock().unwrap();
+    r.superseded.get(inst).and_then(|m| m.get(viewer)).cloned()
+}
+
+/// 把 viewer 设为当前显示者；返回被顶替的旧 viewer (id, handle)（同 id 重连返回 None）。
+/// 调用方需对返回的 handle 执行 abort()。
+pub fn bind(inst: &str, viewer: &str, username: &str, by_label: &str, handle: AbortHandle) -> Option<(String, AbortHandle)> {
+    let mut r = reg().lock().unwrap();
+    let cur = r.current.get(inst);
+    if let Some(c) = cur {
+        if c.id == viewer {
+            // 同一页面重连：仅刷新 handle，不产生接管。
+            r.current.insert(inst.into(), Current { id: viewer.into(), username: username.into(), handle });
+            return None;
+        }
+        let old_id = c.id.clone();
+        let old_handle = c.handle.clone();
+        let m = r.superseded.entry(inst.into()).or_default();
+        m.insert(old_id.clone(), ReplacedBy { by: by_label.into(), at: now_ms() });
+        if m.len() > SUPERSEDED_KEEP {
+            // 记不住太多就整体收敛（丢最旧无妨：被遗忘的页面重连只会再踢一次）。
+            let keep: Vec<String> = m.keys().take(SUPERSEDED_KEEP).cloned().collect();
+            m.retain(|k, _| keep.contains(k));
+        }
+        r.current.insert(inst.into(), Current { id: viewer.into(), username: username.into(), handle });
+        return Some((old_id, old_handle));
+    }
+    r.current.insert(inst.into(), Current { id: viewer.into(), username: username.into(), handle });
+    None
+}
+
+/// 隧道任务结束时释放：仅当自己仍是当前显示者才摘除（避免误删已接管的新页面）。
+pub fn release(inst: &str, viewer: &str) {
+    let mut r = reg().lock().unwrap();
+    if r.current.get(inst).map(|c| c.id == viewer).unwrap_or(false) {
+        r.current.remove(inst);
+    }
+}
+
+/// 该应用当前是否有人在看桌面（近似 Node isUserActive：自动开链接时避免抢占正在操作用户的焦点）。
+pub fn has_viewer(inst: &str) -> bool {
+    reg().lock().unwrap().current.contains_key(inst)
+}
+
+/// 是否存在任一活跃桌面 viewer（watchdog 内存软阈值"无活跃会话才重启"的判定；对齐 Node soft）。
+pub fn any_active_viewer() -> bool {
+    !reg().lock().unwrap().current.is_empty()
+}
+
+/// 向 lock_probe 注册本模块全局 std Mutex 探针。
+pub fn register_probes() {
+    crate::lock_probe::register("remote_viewers.reg", || reg().try_lock().is_err());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_handle() -> AbortHandle {
+        // 立刻退出的任务，只为拿到一个 AbortHandle。
+        tokio::spawn(async {}).abort_handle()
+    }
+
+    #[test]
+    fn viewer_valid_and_parse() {
+        assert!(valid_viewer("abcdefgh")); // 8 位合法
+        assert!(!valid_viewer("short")); // <8
+        assert!(!valid_viewer("has space1")); // 非法字符
+        assert_eq!(parse_viewer(Some("resize=remote&zhiwei_viewer=abcd1234")), Some("abcd1234".into()));
+        assert_eq!(parse_viewer(Some("zhiwei_viewer=short")), None);
+        assert_eq!(parse_viewer(Some("resize=remote")), None);
+        assert_eq!(parse_viewer(None), None);
+    }
+
+    #[tokio::test]
+    async fn any_active_viewer_reflects_current_map() {
+        // 串行测试环境：先清掉其它用例可能残留的登记，保证起点为空。
+        for inst in ["vt-inst-a", "vt-inst-b"] {
+            release(inst, "viewer-any");
+        }
+        assert!(!any_active_viewer(), "无登记时应为 false");
+        bind("vt-inst-a", "viewer-any", "admin", "测试（web）", dummy_handle());
+        assert!(any_active_viewer(), "有 viewer 后应为 true");
+        release("vt-inst-a", "viewer-any");
+        assert!(!any_active_viewer(), "释放后应回到 false");
+    }
+
+    #[tokio::test]
+    async fn takeover_marks_superseded_and_returns_old() {
+        let inst = "testinst0001";
+        // 先清干净（其它测试可能污染全局，用唯一 inst id）
+        release(inst, "viewerAAA");
+        release(inst, "viewerBBB");
+        let h1 = dummy_handle();
+        // 首次绑定：无顶替
+        assert!(bind(inst, "viewerAAA", "admin", "Chrome", h1.clone()).is_none());
+        // 第二个 viewer 顶替第一个
+        let h2 = dummy_handle();
+        let old = bind(inst, "viewerBBB", "bob", "iPhone · Safari", h2.clone());
+        assert!(old.is_some());
+        let (old_id, _) = old.unwrap();
+        assert_eq!(old_id, "viewerAAA");
+        // 被顶替的 viewerAAA 重连应判定 superseded
+        assert!(is_superseded(inst, "viewerAAA").is_some());
+        assert!(is_superseded(inst, "viewerBBB").is_none());
+        // 同 id 重连不产生接管
+        assert!(bind(inst, "viewerBBB", "bob", "x", dummy_handle()).is_none());
+        release(inst, "viewerBBB");
+    }
+
+    #[tokio::test]
+    async fn release_only_when_current() {
+        let inst = "testinst0002";
+        release(inst, "v1");
+        release(inst, "v2");
+        bind(inst, "v1", "u", "x", dummy_handle());
+        // 非当前 viewer 的 release 不动 current
+        release(inst, "v2");
+        assert!(is_superseded(inst, "v1").is_none());
+        // v2 顶替 v1
+        bind(inst, "v2", "u", "y", dummy_handle());
+        // v1 的 release 不应移除当前 v2
+        release(inst, "v1");
+        assert!(is_superseded(inst, "v1").is_some());
+        release(inst, "v2");
+    }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "zhiwei",
+  "private": true,
+  "description": "知微面板仓库根：承载 app/ui 的代码规范与测试工具（Biome / Playwright），不参与构建。",
+  "scripts": {
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "test:e2e": "playwright test",
+    "test:e2e:report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.9",
+    "@playwright/test": "^1.65.2"
+  },
+  "license": "GPL-3.0-only"
+}

@@ -1,0 +1,131 @@
+# ---- Zhiwei project ignores ----
+# Order matters only for negation rules; everything else is group-by-purpose.
+# Keep patterns coarse (no per-file whitelisting) so new artifacts never leak.
+
+# Dependency trees and build outputs
+node_modules
+jspm_packages/
+web_modules/
+dist/
+out/
+.next/
+.nuxt/
+.vuepress/dist/
+**/.vitepress/dist/
+.docusaurus/
+coverage/
+*.lcov
+.nyc_output/
+build/Release
+.pnp.*
+
+# Package manager metadata / cache
+.yarn/cache
+.yarn/unplugged
+.yarn/build-state.yml
+.yarn/install-state.gz
+.pnpm-debug.log*
+.npm
+.eslintcache
+.stylelintcache
+.rpt2_cache/
+.rts2_cache_cjs/
+.rts2_cache_es/
+.rts2_cache_umd/
+.yarn-integrity
+.temp/
+.cache/
+.parcel-cache/
+**/.vitepress/cache/
+
+# Editor / OS junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode-test
+.idea/
+
+# Local env & secrets (never commit real credentials)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Logs and diagnostic output
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
+
+# Runtime state
+pids
+*.pid
+*.seed
+*.pid.lock
+.node_repl_history
+.tern-port
+
+# TypeScript incremental cache
+*.tsbuildinfo
+
+# Bundler toolchain
+.grunt/
+bower_components/
+.lock-wscript
+
+# Packed artifacts
+*.tgz
+.fusebox/
+.dynamodb/
+.serverless/
+
+# Coverage / instrumentation tooling
+lib-cov/
+*.nyc_output
+
+# ---- Zhiwei runtime data (sensitive, never commit) ----
+/data/            # WeChat runtime state: login, messages
+/zw-data/      # Panel account store: password hashes
+__pycache__/      # Guest python bytecode cache
+*.py[cod]
+app/ui/openapi.json
+/.claude
+/scratchpad
+.impeccable/review/
+
+
+# ---- Local working documents, never commit ----
+*差异化*.md
+*相似性*.md
+*相似度*.md
+*审计*.md
+*handover*.md
+*调研*.md
+*评估*.md
+guides/internal/
+guides/audit/
+
+# ---- Transient CI/test artifacts ----
+*.log.zip
+*actions*log*.zip
+*.tar.gz.bak
+*.sql.bak
+**/screenshot-*.png
+**/review-*.png
+/tmp-work/
+/tmp/
+
+# ---- Playwright e2e artifacts ----
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+
+# ---- Rust control-rs build artifacts ----
+app/control-rs/target/

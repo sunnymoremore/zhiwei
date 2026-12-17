@@ -1,0 +1,282 @@
+/* ===== First-run security setup wizard =====
+   Full-screen, focused flow shown while the account still uses the shipped default password.
+   Uses only design tokens so the CSS-token baseline check stays clean. */
+.setup-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg);
+  background-image: radial-gradient(circle at 20% 15%, var(--accent-tint), transparent 45%);
+}
+.setup-card {
+  width: min(520px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: var(--r-blob, 20px);
+  box-shadow: var(--lift);
+  padding: 28px;
+  animation: setup-in 0.35s var(--ease);
+}
+@keyframes setup-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.setup-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+.setup-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: var(--accent);
+  color: var(--surface);
+}
+.setup-brand b {
+  display: block;
+  font-size: 17px;
+  color: var(--text);
+}
+.setup-brand span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.setup-steps {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 26px;
+}
+.setup-step {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.setup-step:not(:last-child)::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--separator);
+  margin-left: 4px;
+}
+.setup-dot {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--separator);
+  font-size: 11px;
+}
+.setup-step.active {
+  color: var(--accent);
+  font-weight: 600;
+}
+.setup-step.active .setup-dot {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.setup-step.done .setup-dot {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--surface);
+}
+.setup-body h1 {
+  font-size: 22px;
+  margin: 0 0 12px;
+  color: var(--text);
+}
+.setup-body p {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--muted);
+  margin: 0 0 18px;
+}
+.setup-body p b {
+  color: var(--text);
+}
+.setup-risk {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border-radius: var(--r-card);
+  background: var(--base);
+  border: 1px solid var(--separator);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  margin-bottom: 22px;
+}
+.setup-risk svg {
+  flex: none;
+  color: var(--warn);
+  margin-top: 2px;
+}
+.setup-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+.setup-actions .btn {
+  flex: 1;
+}
+.setup-strength {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 2px;
+}
+.setup-strength-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--separator);
+  overflow: hidden;
+}
+.setup-strength-fill {
+  height: 100%;
+  border-radius: 3px;
+  transition:
+    width 0.2s var(--ease),
+    background 0.2s;
+}
+.setup-strength-fill.s1 {
+  background: var(--danger);
+}
+.setup-strength-fill.s2 {
+  background: var(--warn);
+}
+.setup-strength-fill.s3 {
+  background: var(--accent);
+}
+.setup-strength-fill.s4 {
+  background: var(--accent);
+}
+.setup-strength-label {
+  font-size: 12px;
+  min-width: 52px;
+  color: var(--muted);
+}
+.setup-strength-label.s3,
+.setup-strength-label.s4 {
+  color: var(--accent);
+  font-weight: 600;
+}
+.setup-ack {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+  margin-top: 16px;
+  cursor: pointer;
+}
+.setup-ack input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+.setup-error {
+  color: var(--danger);
+  font-size: 12px;
+  margin-top: 10px;
+}
+.setup-done {
+  text-align: center;
+  padding: 12px 0;
+}
+.setup-done-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--surface);
+  margin-bottom: 16px;
+}
+.setup-done .btn {
+  min-width: 180px;
+}
+@media (max-width: 560px) {
+  .setup-screen {
+    padding: 14px;
+    align-items: flex-start;
+  }
+  .setup-card {
+    padding: 20px;
+    margin-top: 8vh;
+  }
+  .setup-step span:not(.setup-dot) {
+    display: none;
+  }
+}
+
+/* Panel upgrade command card: self-host standard, no in-panel helper container. */
+.upgrade-cmd {
+  border: 1px solid var(--separator);
+  border-radius: var(--r-card);
+  background: var(--base);
+  padding: 12px 14px;
+  margin: 4px 0 12px;
+}
+.upgrade-cmd-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-bottom: 10px;
+}
+.upgrade-cmd-head b {
+  font-size: 14px;
+  color: var(--text);
+}
+.upgrade-cmd-head span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.upgrade-cmd-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.upgrade-cmd-line code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: var(--r-small);
+  padding: 8px 10px;
+}
+.btn-small {
+  padding: 7px 12px;
+  font-size: 12px;
+  flex: none;
+}

@@ -1,0 +1,153 @@
+# 知微 —— 面板为唯一服务；桌面应用由面板按需动态创建（docker run）。
+# 面板挂载 docker.sock 来创建/启动/删除应用容器，并反向代理到它们的远程桌面。
+# 镜像从自有 GHCR 拉取，无需本地构建。要改配置：复制 .env.example 为 .env 后修改。
+name: zhiwei
+services:
+  panel:
+    # 镜像源前缀走自有 GHCR（见 .env）；如需切换镜像站，改 .env 的 ZW_IMAGE_PREFIX。
+    image: ${ZW_IMAGE_PREFIX:-ghcr.io/sunnymoremore}/zhiwei-panel:${ZW_VERSION:-latest}
+    container_name: zhiwei-panel
+    # 优雅停机：给面板最多 30s 完成在途请求与子进程收尾再被 SIGKILL（配合应用侧优雅停机）。
+    stop_grace_period: 30s
+    # 便于按组件筛选/编排（docker ps --filter label=...）。
+    labels:
+      - com.zhiwei.component=panel
+      - com.zhiwei.role=gateway
+    # pull_policy 保持默认 missing：镜像已在本地即直接使用，仅缺失时才从 registry 拉。
+    # 同一份 compose 兼顾本地自构建与直接拉镜像两种用法。
+    # 需要升级到最新镜像：先 docker compose pull 再 docker compose up -d。
+    # Rust 单二进制直接做入口不是合格的 PID 1（不回收僵尸进程、不转发信号）：交给 docker-init 处理。
+    init: true
+    # 加固：禁止提权 + 限制进程数，防面板被攻破后 fork 炸弹/提权放大（docker.sock 挂载仍等同宿主 root，
+    # 根本防线是「应用增删仅限系统管理员、docker API 不暴露给前端」，这里只是纵深防御）。
+    security_opt:
+      - no-new-privileges:true
+    # 丢弃所有 Linux capability：面板以非 root(PUID=1000) 运行、经 docker.sock 文件走 Docker API、
+    # 监听 8080(>1024 特权端口)，本就不需要任何 capability；清空可缩小子容器被攻破后的能力面。
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    # 面板内存上限：正常远低于此值；异常内存泄漏时容器会被 OOM 杀掉并由 restart 策略拉起，
+    # 避免拖垮整台 NAS。应用容器的限额由面板按 ZW_INSTANCE_MEM_* 单独注入，互不影响。
+    mem_limit: 1g
+    # CPU 配额：面板正常只用零点几核，卡死时不至于吃满宿主；应用容器的 CPU 由面板按 ZW_INSTANCE_CPU_CORES 注入。
+    cpus: "1.0"
+    # 文件描述符 / 进程数硬上限：防句柄泄漏（长连接、exec 会话、临时文件）与 fork 炸弹放大。
+    # 保留 docker 默认nofile上限 1M 太多，收紧到 4096/8192 便于早期发现句柄耗尽。
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 8192
+      nproc:
+        soft: 256
+        hard: 512
+    # OOM 打分：面板不是"必保"进程，被杀时优先杀面板而不是同机的核心服务/应用容器。
+    oom_score_adj: 300
+    # 健康检查：仅探测本机 HTTP 入口（进程活着但事件循环卡死时 docker ps 能显示 unhealthy）。
+    # 面板已是 Rust 单二进制镜像（无 node），用镜像内必有的 wget（debian 装了 / alpine busybox 内置）。
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/api/public/version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+    # 环境变量按逻辑分组罗列；键序不影响功能（compose 把它当映射传递）。
+    environment:
+      # 进程入口
+      - PORT=8080
+      # 面板账号数据：registry.json（账号、应用元信息、密码哈希）
+      - PANEL_DATA=/data/registry.json
+      # 面板时区：TZ 供镜像内 tzdata 解释（date/日志友好）；ZW_SCHED_TZ 是代码层调度时钟
+      # （固定偏移，镜像缺 tzdata 也正确）。两者取值口径见 .env.example。
+      - TZ=${ZW_TZ:-Asia/Shanghai}
+      - ZW_SCHED_TZ=${ZW_SCHED_TZ:-+08:00}
+      # 面板首个系统管理员账号（仅首次启动、无账号文件时写入；务必改掉默认密码）
+      - PANEL_ADMIN_USER=${ZW_USER:-admin}
+      - PANEL_ADMIN_PASSWORD=${ZW_PASSWORD:-wechat}
+      # 反代防护：HTTPS 反代部署时把对外域名加进 .env（详见 .env.example）。
+      # 开箱放行 loopback 与 RFC1918 私有网段；局域网 / NAS 直连保持默认即可。
+      # ZW_AUTOCLOSE_DOC=1 才允许自动关闭"标题自带文档扩展名"的窗口；默认 0=永不对任何窗口做关闭动作
+      - ZW_AUTOCLOSE_DOC=${ZW_AUTOCLOSE_DOC:-0}
+      - ZW_ALLOWED_HOSTS=${ZW_ALLOWED_HOSTS:-}
+      # 若反向代理部署在别处（路由器或另一台 nginx），填入其地址，登录限速才按真实客户端 IP 计数（参考 .env.example）。
+      - ZW_TRUSTED_PROXIES=${ZW_TRUSTED_PROXIES:-}
+      # 会话时长：登录会话（天，默认 30）落盘持久化，面板重启/自更新不再踢人；调小更安全、调大更省事。
+      - ZW_SESSION_DAYS=${ZW_SESSION_DAYS:-30}
+
+      # 应用镜像：多架构（amd64/arm64 自动匹配）；前缀跟随 ZW_IMAGE_PREFIX，可用 ZW_WECHAT_IMAGE 单独覆盖（升级应用需重建容器，谨慎）。
+      - ZW_WECHAT_IMAGE=${ZW_WECHAT_IMAGE:-ghcr.io/sunnymoremore/zhiwei-wechat}:${ZW_VERSION:-latest}
+      # 版本检查源：auto=按镜像所在 registry 就近选（默认）；ghcr/dockerhub=只查指定源。
+      # 定制版指向自有 GHCR 时设 ghcr，避免官方 Docker Hub 新版本混进来误报"有新版"。
+      - ZW_VERSION_SOURCE=${ZW_VERSION_SOURCE:-auto}
+      # 拉取应用镜像的"无进度"超时（分钟，默认 5）。NAS 直连 docker.io 卡死时据此快速失败而非无限转圈。
+      - ZW_PULL_STALL_MIN=${ZW_PULL_STALL_MIN:-5}
+
+      # 应用容器降权运行（KasmVNC 基础镜像用它）
+      - PUID=${ZW_PUID:-1000}
+      - PGID=${ZW_PGID:-1000}
+      - TZ=${ZW_TZ:-Asia/Shanghai}
+      # 设备伪装：os-release 伪装成 deepin（默认开，=0 关恢复 Debian）。详见 .env.example。
+      - ZW_SPOOF_OS=${ZW_SPOOF_OS:-1}
+      # AT-SPI 控件树直读（默认开）。常驻暴露无障碍树是微信可检测的自动化信号；
+      # 若 ⋯→转发 等敏感动作被锁，设 ZW_A11Y_TREE=0 关闭，AI 自动回退截图链路。详见 .env.example。
+      - ZW_A11Y_TREE=${ZW_A11Y_TREE:-1}
+
+      # 应用硬件：GPU 硬件编码默认关闭（避免 WSL2/虚拟 GPU 下 Xvnc 内存暴涨）；
+      # 摄像头直通用逗号分隔的宿主视频设备（如 /dev/video0），留空自动探测或禁用（见下方 /hostdev 挂载）；
+      # 宿主内核禁用了 IPv6 时应用 nginx 起不来，面板自动检测，检测不到可设 1 强制。
+      - ZW_ENABLE_GPU=${ZW_ENABLE_GPU:-}
+      - ZW_VIDEO_DEVICES=${ZW_VIDEO_DEVICES:-}
+      - ZW_DISABLE_IPV6=${ZW_DISABLE_IPV6:-}
+
+      # 应用存储与网络：数据放到指定宿主目录（大容量盘 / 方便直接取微信收到的文件）；
+      # 默认自动建应用专用网络（zhiwei-instances）并把面板接上，与其它网络隔离，一般不用填。
+      - ZW_DATA_ROOT=${ZW_DATA_ROOT:-}
+      - ZW_DOCKER_NETWORK=${ZW_DOCKER_NETWORK:-}
+      - ZW_INSTANCE_NETWORK=${ZW_INSTANCE_NETWORK:-}
+
+      # 应用资源与 watchdog：内存上限（GiB，0=不限）、CPU 核数（默认空=不限）、双阈值（soft 柔和自愈 / hard 强制重启）+ 巡检间隔。
+      - ZW_INSTANCE_MEM_GB=${ZW_INSTANCE_MEM_GB:-}
+      - ZW_INSTANCE_CPU_CORES=${ZW_INSTANCE_CPU_CORES:-}
+      - ZW_INSTANCE_MEM_SOFT_MB=${ZW_INSTANCE_MEM_SOFT_MB:-1500}
+      - ZW_INSTANCE_MEM_HARD_MB=${ZW_INSTANCE_MEM_HARD_MB:-2500}
+      - ZW_WATCHDOG_INTERVAL_SEC=${ZW_WATCHDOG_INTERVAL_SEC:-300}
+      - ZW_WATCHDOG_HEALTH_FAILS=${ZW_WATCHDOG_HEALTH_FAILS:-0}
+      # 桌面连接 / 页面反复无应答（KasmVNC 卡死）时自动重启应用；设 0 只断开并记日志、不自动重启。
+      - ZW_STUCK_HEAL=${ZW_STUCK_HEAL:-1}
+
+      # 聊天消息自动备份（默认关闭；用法见 README「数据与备份」）。手动备份无需这些变量。
+      # MAX_LOAD：宿主 1 分钟负载/核数 超过该倍数时本轮备份顺延（0=不检查）；HOURS：只在这些小时运行（如 "1,2,3,4,5"）。
+      - ZW_CHAT_BACKUP_AUTO=${ZW_CHAT_BACKUP_AUTO:-}
+      - ZW_CHAT_BACKUP_CRON_MIN=${ZW_CHAT_BACKUP_CRON_MIN:-360}
+      - ZW_CHAT_BACKUP_KEEP=${ZW_CHAT_BACKUP_KEEP:-0}
+      - ZW_CHAT_BACKUP_MAX_LOAD=${ZW_CHAT_BACKUP_MAX_LOAD:-0}
+      - ZW_CHAT_BACKUP_HOURS=${ZW_CHAT_BACKUP_HOURS:-}
+      - ZW_CHAT_BACKUP_DIR=${ZW_CHAT_BACKUP_DIR:-/data/chat-backups}
+      # 未读通知与 AI 辅助：通知轮询间隔（秒）；AI 辅助设为 1 才允许后台自动发送，配置在面板「桌面设置 → AI 辅助」。
+      - ZW_UNREAD_NOTIFY=${ZW_UNREAD_NOTIFY:-}
+      - ZW_UNREAD_POLL_SEC=${ZW_UNREAD_POLL_SEC:-30}
+      - ZW_AUTO_REPLY=${ZW_AUTO_REPLY:-}
+
+    volumes:
+      # 面板账号数据（用户、应用元信息、密码哈希）
+      - ./zw-data:/data
+      # 面板经 docker 引擎创建/启动/删除微信应用容器、exec 触发下载、读取进度。
+      # 注意：docker.sock 等同宿主 root 权限，故应用增删仅限系统管理员，docker API 绝不暴露给前端。
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 摄像头自动探测（可选）：把宿主 /dev 只读挂进来，面板据此发现 /dev/videoN 并映射给应用。
+      # 不想自动探测就删掉此行，改用上面的 ZW_VIDEO_DEVICES 显式指定。
+      - /dev:/hostdev:ro
+
+    ports:
+      - "${ZW_PORT:-28888}:8080"   # 面板是唯一的对外 HTTP 入口
+
+    # 给容器日志设硬上限：json-file 驱动默认不限量，长跑或故障刷屏会写满磁盘。
+    # （应用容器的同类上限由面板创建时注入，无需在此配置。）
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "2"
+
+    restart: unless-stopped

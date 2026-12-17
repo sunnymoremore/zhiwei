@@ -1,0 +1,49 @@
+{
+  "name": "zhiwei-panel-web",
+  "private": true,
+  "description": "知微 Zhiwei 面板前端：桌面串流、文件/剪贴板、AI 设置与系统管理",
+  "license": "GPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sunnymoremore/zhiwei.git",
+    "directory": "app/ui"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "npm@11.13.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run icons && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "icons": "node scripts/gen-icons.mjs",
+    "check:css": "node scripts/check-css-tokens.mjs",
+    "gen:schema": "openapi-typescript openapi.json -o src/api-schema.gen.ts",
+    "check:schema": "npm run gen:schema && git diff --exit-code src/api-schema.gen.ts"
+  },
+  "dependencies": {
+    "openapi-fetch": "^0.14.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-easy-crop": "^6.0.2",
+    "react-router-dom": "^6.26.2"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6.2.4",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/svelte": "^5.4.2",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "jsdom": "^25.0.1",
+    "openapi-typescript": "^7.13.0",
+    "svelte": "^5.60.2",
+    "typescript": "^5.6.2",
+    "vite": "^7.3.8",
+    "vite-plugin-pwa": "^1.3.0",
+    "vitest": "^3.2.7"
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.9/schema.json",
+  // 代码规范（Biome）：lint + format。在仓库根执行 `npm run lint`；CI 的 check 作业会跑同一条命令。
+  // 范围：前端源码（后端已为 Rust，不在 Biome 管辖内）。不包含构建产物（dist/）、依赖与镜像内的脚本。
+  "files": {
+    "includes": [
+      "app/ui/src/**",
+      "app/ui/scripts/**",
+      "app/ui/vite.config.ts",
+      "!**/dist",
+      "!**/node_modules",
+      "!**/api-schema.gen.ts" // OpenAPI 生成文件，格式由生成器决定，手改会在重新生成时丢失
+    ]
+  },
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 140,
+    "lineEnding": "lf"
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "jsxQuoteStyle": "double",
+      "trailingCommas": "all",
+      "semicolons": "always",
+      "arrowParentheses": "always"
+    }
+  },
+  "assist": {
+    "actions": {
+      "source": {
+        // import 顺序不做强制（改动面太大且无收益）。未使用的 import 由 lint 规则 noUnusedImports 负责删除
+        "organizeImports": "off"
+      }
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      // ── 以下规则降级为 warn：都是「已知存量债务」，记录在技术评估的 P1 路线里，逐步清零后再升回 error ──
+      "a11y": {
+        // 可点击的 div / 缺键盘事件 / 非语义元素：约 58 处，属可访问性整改（P1）
+        "noStaticElementInteractions": "warn",
+        "useKeyWithClickEvents": "warn",
+        "useSemanticElements": "warn",
+        // 装饰性 SVG 图标不需要 <title>（可访问名称由父元素提供）
+        "noSvgWithoutTitle": "off",
+        // 登录 / 弹窗的首个输入框自动聚焦是有意的交互
+        "noAutofocus": "warn"
+      },
+      "suspicious": {
+        // any：服务端 400+ 处、前端 90+ 处，随路由 schema 化（P1）逐步消灭
+        "noExplicitAny": "warn",
+        "noArrayIndexKey": "warn",
+        // `(obj.k ??= v)` 这类「表达式内赋值」在本仓库是常用且安全的写法
+        "noAssignInExpressions": "warn"
+      },
+      "style": {
+        "noNonNullAssertion": "warn",
+        "noDescendingSpecificity": "warn"
+      },
+      "correctness": {
+        // React Hook 依赖数组：约 44 处有意不列全（只在挂载时跑一次的 effect、以 ref 读取最新值等），
+        // 原代码用 eslint-disable 逐处标注。待逐个复核后改为 biome-ignore 精确豁免，再把本规则升回 error。
+        "useExhaustiveDependencies": "warn"
+      },
+      "complexity": {
+        "noImportantStyles": "warn"
+      }
+    }
+  }
+}

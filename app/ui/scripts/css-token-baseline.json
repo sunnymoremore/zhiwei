@@ -1,0 +1,12 @@
+{
+  "total": 37,
+  "counts": {
+    "src/styles/10-base.css": 6,
+    "src/styles/20-components.css": 7,
+    "src/styles/30-shell.css": 3,
+    "src/styles/40-admin.css": 13,
+    "src/styles/50-desktop.css": 1,
+    "src/styles/55-desktop2.css": 6,
+    "src/styles/70-console.css": 1
+  }
+}

@@ -1,0 +1,26 @@
+# 知微面板镜像构建上下文 = app/，供 app/control-rs/Dockerfile 使用。
+# 约定：宿主先 `npm run build` 产出 app/ui/dist，Dockerfile 内现场 cargo build 后端、`COPY ui/dist` 前端产物。
+
+# 宿主机（尤其 macOS）的 node_modules 含平台相关原生二进制（@esbuild/darwin-* 等），
+# 一旦被 COPY 进 Linux 镜像，会覆盖镜像内干净安装的同名包，触发
+# “esbuild host version ≠ binary version”一类的构建/运行报错。必须全局排除。
+**/node_modules
+
+# 面板源构建（app/control-rs/Dockerfile）按约定先由宿主 `npm run build` 生成 app/ui/dist，
+# 再 `COPY ui/dist /app/web-dist`；因此 ui/dist 必须进入构建上下文。仅排除旧 Node 面板残留 control/dist。
+control/dist
+**/.tsbuildinfo
+**/*.tsbuildinfo
+
+# 编辑器/系统垃圾与运行期文件
+**/.DS_Store
+**/Thumbs.db
+**/*.log
+app/ui/openapi.json
+data
+zw-data
+
+# 版本控制元数据与仓库级配置（镜像内不需要）
+.git
+.gitignore
+.github

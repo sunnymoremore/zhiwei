@@ -1,0 +1,602 @@
+//! 镜像解析/拉取/清理（对齐 Node `instances/docker/image.ts` + `provision.ts` 镜像部分）。
+
+use super::docker_shared::*;
+use crate::journal;
+use bollard::query_parameters::{CreateImageOptions, InspectImageOptions, ListImagesOptions, PruneImagesOptions, RemoveImageOptions};
+use futures_util::StreamExt;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+// ---------- 镜像引用解析 ----------
+pub struct ImageRef {
+    pub registry: String,
+    pub repo: String,
+    pub tag: String,
+}
+
+pub fn parse_image_ref(image: &str) -> Option<ImageRef> {
+    let no_digest = image.split('@').next().unwrap_or(image);
+    let mut segs: Vec<&str> = no_digest.split('/').collect();
+    let mut registry = "docker.io".to_string();
+    if segs.len() > 1 && (segs[0].contains('.') || segs[0].contains(':')) {
+        registry = segs.remove(0).to_string();
+    }
+    let last = segs.last().copied().unwrap_or("").to_string();
+    let mut tag = "latest".to_string();
+    if let Some(ti) = last.rfind(':') {
+        if ti > 0 {
+            tag = last[ti + 1..].to_string();
+            let li = segs.len() - 1;
+            segs[li] = &last[..ti];
+        }
+    }
+    let repo = segs.join("/");
+    if repo.is_empty() { None } else { Some(ImageRef { registry, repo, tag }) }
+}
+
+fn fallback_latest_ref() -> Option<String> {
+    let img = wechat_image();
+    let no_digest = img.split('@').next().unwrap_or(&img).to_string();
+    // 找最后一个不在第一段的 :tag
+    let slash = no_digest.find('/').unwrap_or(0);
+    let idx = no_digest[slash..].rfind(':').map(|i| slash + i)?;
+    if idx + 1 >= no_digest.len() {
+        return None;
+    }
+    let tag = &no_digest[idx + 1..];
+    if tag == "latest" {
+        None
+    } else {
+        Some(format!("{}:latest", &no_digest[..idx]))
+    }
+}
+
+// ---------- 远程 manifest 探测（对齐 probeManifest：404=missing，其他=unreachable） ----------
+#[derive(Debug, Clone, PartialEq)]
+pub enum ManifestProbe {
+    Ok(String),       // digest
+    Missing,          // 注册表明确 404
+    Unreachable,      // 网络/超时/鉴权失败 = 未知
+}
+
+async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
+    let accept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json";
+    let mut host = ref_.registry.clone();
+    let mut token = String::new();
+    let client = reqwest::Client::new();
+    match ref_.registry.as_str() {
+        "docker.io" => {
+            host = "registry-1.docker.io".into();
+            let url = format!("https://auth.docker.io/token?service=registry.docker.io&scope=repository:{}:pull", ref_.repo);
+            match client.get(&url).timeout(Duration::from_secs(8)).send().await {
+                Ok(r) => {
+                    if let Ok(j) = r.json::<serde_json::Value>().await {
+                        token = j.get("token").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                    }
+                }
+                Err(_) => return ManifestProbe::Unreachable,
+            }
+        }
+        "ghcr.io" => {
+            let url = format!("https://ghcr.io/token?service=ghcr.io&scope=repository:{}:pull", ref_.repo);
+            match client.get(&url).timeout(Duration::from_secs(8)).send().await {
+                Ok(r) => {
+                    if let Ok(j) = r.json::<serde_json::Value>().await {
+                        token = j.get("token").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                    }
+                }
+                Err(_) => return ManifestProbe::Unreachable,
+            }
+        }
+        _ => {}
+    }
+    let url = format!("https://{}/v2/{}/manifests/{}", host, ref_.repo, ref_.tag);
+    let mut req = client.head(&url).timeout(Duration::from_secs(8)).header("accept", accept);
+    if !token.is_empty() {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    match req.send().await {
+        Ok(r) => {
+            if r.status() == 404 {
+                return ManifestProbe::Missing;
+            }
+            if !r.status().is_success() {
+                return ManifestProbe::Unreachable;
+            }
+            match r.headers().get("docker-content-digest").and_then(|d| d.to_str().ok()) {
+                Some(d) if !d.is_empty() => ManifestProbe::Ok(d.to_string()),
+                _ => ManifestProbe::Unreachable,
+            }
+        }
+        Err(_) => ManifestProbe::Unreachable,
+    }
+}
+
+// ---------- 版本回退（对齐 resolveInstanceImage） ----------
+static IMAGE_RESOLVED: RwLock<bool> = RwLock::new(false);
+
+pub async fn resolve_instance_image() {
+    if *IMAGE_RESOLVED.read().unwrap() {
+        return;
+    }
+    *IMAGE_RESOLVED.write().unwrap() = true;
+    let preferred = wechat_image();
+    let has_tag = preferred
+        .split('@').next().unwrap_or(&preferred)
+        .rfind(':')
+        .map(|i| !preferred[i + 1..].contains('/') && &preferred[i + 1..] != "latest")
+        .unwrap_or(false);
+    if !has_tag {
+        return;
+    }
+    if docker().inspect_image(&preferred, None::<InspectImageOptions>).await.is_ok() {
+        return;
+    }
+    let Some(ref_) = parse_image_ref(&preferred) else { return };
+    match probe_manifest(&ref_).await {
+        ManifestProbe::Ok(_) => {} // 版本在仓库存在 → ensureImage 会拉
+        ManifestProbe::Unreachable => {
+            journal::append_panel(
+                "WARN",
+                &format!("无法连接镜像仓库校验 {preferred}（网络受限？），仍按该版本拉取；若拉取失败会自动回退 :latest"),
+            );
+        }
+        ManifestProbe::Missing => {
+            let fb = preferred
+                .split('@').next().unwrap_or(&preferred).to_string();
+            if let Some(idx) = fb.rfind(':') {
+                let fallback = format!("{}:latest", &fb[..idx]);
+                journal::append_panel(
+                    "WARN",
+                    &format!("镜像仓库确认不存在 {preferred}（该版本的应用镜像可能未成功发布），回退使用 {fallback}"),
+                );
+                set_wechat_image(fallback);
+            }
+        }
+    }
+}
+
+// ---------- 拉取进度与卡死检测（对齐 pullState/imagePullProgress） ----------
+#[derive(Default, Clone)]
+pub struct PullProgress {
+    #[allow(dead_code)] // P6b-3c 引擎接入后消费
+    pub image: String,
+    #[allow(dead_code)] // 进度展示预留
+    pub started_at: i64,
+    pub downloaded_mb: i64,
+    pub total_mb: i64,
+}
+
+struct PullState {
+    image: String,
+    started_at: i64,
+    layers: HashMap<String, (u64, u64)>, // id → (current, total)
+}
+
+static PULL_STATE: RwLock<Option<Arc<Mutex<PullState>>>> = RwLock::new(None);
+
+pub fn image_pull_progress() -> Option<PullProgress> {
+    let outer = PULL_STATE.read().unwrap().clone()?;
+    let st = outer.lock().unwrap();
+    let mut cur = 0u64;
+    let mut total = 0u64;
+    for (c, t) in st.layers.values() {
+        cur += *c;
+        total += *t;
+    }
+    let mb = |b: u64| (b / 1048576) as i64;
+    Some(PullProgress { image: st.image.clone(), started_at: st.started_at, downloaded_mb: mb(cur), total_mb: mb(total) })
+}
+
+// ---------- 拉取（并发合并 + 无进度超时；对齐 pullImage/doPullImage） ----------
+static PULL_INFLIGHT: Mutex<Option<Arc<tokio::sync::Mutex<()>>>> = Mutex::new(None);
+
+pub async fn pull_image() -> Result<(), String> {
+    // 并发合并：只允许一个真实拉取，其余等它结束后返回
+    let lock = {
+        let mut guard = PULL_INFLIGHT.lock().unwrap();
+        let entry = guard.get_or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())));
+        entry.clone()
+    };
+    let _g = lock.lock().await;
+    do_pull_image().await
+}
+
+async fn do_pull_image() -> Result<(), String> {
+    let image = wechat_image();
+    let stall = Duration::from_millis(pull_stall_ms());
+    let state = Arc::new(Mutex::new(PullState {
+        image: image.clone(),
+        started_at: chrono::Utc::now().timestamp_millis(),
+        layers: HashMap::new(),
+    }));
+    *PULL_STATE.write().unwrap() = Some(state.clone());
+    let opts = CreateImageOptions { from_image: Some(image.clone()), ..Default::default() };
+    let mut stream = docker().create_image(Some(opts), None, None);
+    let mut last_progress = Instant::now();
+    let mut last_key: HashMap<String, String> = HashMap::new();
+    let mut result = Ok(());
+    while let Some(ev) = stream.next().await {
+        // 真实进度重置超时（状态或字节数变化才算）
+        match &ev {
+            Ok(info) => {
+                let id = info.id.clone().unwrap_or_default();
+                let key = format!(
+                    "{}|{}",
+                    info.status.clone().unwrap_or_default(),
+                    info.progress_detail.as_ref().and_then(|p| p.current).unwrap_or(0)
+                );
+                if last_key.get(&id).map(|k| k != &key).unwrap_or(true) {
+                    last_key.insert(id, key);
+                    last_progress = Instant::now();
+                }
+                let mut st = state.lock().unwrap();
+                if let Some(pd) = &info.progress_detail {
+                    if let Some(id) = &info.id {
+                        if info.status.as_deref() == Some("Downloading") && pd.total.unwrap_or(0) > 0 {
+                            st.layers.insert(id.clone(), (pd.current.unwrap_or(0) as u64, pd.total.unwrap_or(0) as u64));
+                        } else if st.layers.contains_key(id)
+                            && matches!(info.status.as_deref(), Some("Download complete") | Some("Verifying Checksum") | Some("Extracting") | Some("Pull complete"))
+                        {
+                            if let Some((_, t)) = st.layers.get(id).copied() {
+                                st.layers.insert(id.clone(), (t, t));
+                            }
+                        }
+                    }
+                }
+                drop(st);
+                if let Some(ed) = &info.error_detail {
+                    let msg = ed.message.clone().unwrap_or_default();
+                    if !msg.is_empty() {
+                        result = Err(msg);
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                result = Err(format!("{e}"));
+                break;
+            }
+        }
+        if last_progress.elapsed() >= stall {
+            result = Err(format!(
+                "拉取镜像 {} 分钟无进度，判定网络卡死并中止（建议配置国内镜像源或预拉取，详见 README）",
+                pull_stall_ms() / 60000
+            ));
+            break;
+        }
+    }
+    *PULL_STATE.write().unwrap() = None;
+    invalidate_remote_image_cache();
+    invalidate_latest_image_id_cache();
+    // stream 未自然结束也要耗尽/丢弃（abort 由 drop 完成）
+    result
+}
+
+// ---------- ensureImage（本地缺失时拉取 + :latest 兜底；对齐 provision.ensureImage） ----------
+pub async fn ensure_image(inst_id: Option<&str>) -> Result<(), String> {
+    resolve_instance_image().await;
+    let image = wechat_image();
+    if docker().inspect_image(&image, None::<InspectImageOptions>).await.is_ok() {
+        return Ok(());
+    }
+    journal::append_panel("INFO", &format!("本地无应用镜像 {image}，开始拉取（首次较慢；NAS 直连 docker.io 可能超时）…"));
+    if let Some(id) = inst_id {
+        journal::append_instance(id, &format!("本地没有应用镜像，开始拉取 {image}（约 1~2GB，首次较慢）"));
+    }
+    let t0 = Instant::now();
+    match pull_image().await {
+        Ok(()) => {
+            journal::append_panel("INFO", &format!("应用镜像拉取完成 {image}（耗时 {}s）", t0.elapsed().as_secs()));
+            if let Some(id) = inst_id {
+                journal::append_instance(id, &format!("应用镜像拉取完成（耗时 {}s）", t0.elapsed().as_secs()));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            journal::append_panel("ERROR", &format!("应用镜像拉取失败 {image}（耗时 {}s）：{e}", t0.elapsed().as_secs()));
+            let fb = fallback_latest_ref();
+            if let Some(fb) = fb {
+                if docker().inspect_image(&fb, None::<InspectImageOptions>).await.is_ok() {
+                    journal::append_panel(
+                        "WARN",
+                        &format!("改用本地已有的 {fb} 重建（注意：它可能是较旧的镜像；网络恢复后请重新「升级应用」拿到 {image}）"),
+                    );
+                    if let Some(id) = inst_id {
+                        journal::append_instance(id, &format!("拉取 {image} 失败，改用本地已有的 {fb}（可能较旧，网络恢复后可「升级应用」）"));
+                    }
+                    set_wechat_image(fb);
+                    return Ok(());
+                }
+            }
+            Err(provision_pull_error(&e, &image))
+        }
+    }
+}
+
+/// 拉取失败的人类可读分类（对齐 provisionError 的 pull 分支，返回完整 message）。
+pub fn provision_pull_error(raw: &str, image: &str) -> String {
+    let m = raw.to_lowercase();
+    let retry = "再点卡片上的「重试创建」";
+    if m.contains("no space left on device") {
+        return format!("拉取应用镜像失败（宿主磁盘空间不足）：{raw}。清理宿主磁盘，{retry}。");
+    }
+    if pull_stall_ms() > 0 && m.contains("无进度") {
+        return format!(
+            "拉取应用镜像失败（网络卡住了）：{raw}。面板经 Docker 直连镜像源，NAS 界面里的「加速」一般管不到。任选其一后{retry}：① 手动拉取 {image}；② 把 .env 的 ZW_IMAGE_PREFIX 换成能连上的源；③ 给 Docker 配镜像加速器。"
+        );
+    }
+    if m.contains("toomanyrequests") || m.contains("rate limit") {
+        return format!("拉取应用镜像失败（镜像源限流）：{raw}。等一段时间再{retry}，或把 .env 的 ZW_IMAGE_PREFIX 换成别的源。");
+    }
+    if m.contains("manifest unknown") || m.contains("not found") || m.contains("denied") || m.contains("unauthorized") || m.contains("no matching manifest") {
+        return format!("拉取应用镜像失败（镜像源上找不到这个镜像，或需要登录）：{raw}。核对 .env 的 ZW_IMAGE_PREFIX / ZW_VERSION，或换一个源后{retry}。");
+    }
+    format!("拉取应用镜像失败（连不上镜像源：网络受限或代理有问题）：{raw}。任选其一后{retry}：① 手动拉取 {image}；② 换 ZW_IMAGE_PREFIX 源；③ 配镜像加速器。")
+}
+
+// ---------- 清理旧镜像（对齐 pruneOldImages / pruneDanglingImages） ----------
+pub async fn prune_old_images() {
+    if std::env::var("ZW_KEEP_OLD_IMAGES").as_deref() == Ok("1") {
+        return;
+    }
+    let image = wechat_image();
+    // 1) 保留集：当前应用镜像 + 面板自身镜像 + 所有容器在用镜像
+    let mut keep = std::collections::HashSet::new();
+    if let Some(id) = latest_instance_image_id().await {
+        keep.insert(id);
+    }
+    if let Some(self_info) = super::docker_shared::inspect_self().await {
+        if let Some(img) = &self_info.image {
+            keep.insert(img.clone());
+        }
+    }
+    if let Ok(containers) = docker().list_containers(Some(bollard::query_parameters::ListContainersOptions { all: true, ..Default::default() })).await {
+        for c in containers {
+            if let Some(img) = c.image_id {
+                keep.insert(img);
+            }
+        }
+    }
+    // 2) 产品镜像仓库路径
+    let ref_ = parse_image_ref(&image);
+    let owner = ref_.as_ref().map(|r| r.repo.rsplit_once('/').map(|(o, _)| o).unwrap_or("sunnymoremore")).unwrap_or("sunnymoremore").to_string();
+    let panel_repo = std::env::var("ZW_PANEL_REPO").unwrap_or_else(|_| "zhiwei-panel".into());
+    let needles = [format!("{owner}/zhiwei-wechat"), format!("{owner}/{panel_repo}")];
+    // 3) 遍历本地镜像删除
+    let mut removed = 0u32;
+    if let Ok(images) = docker().list_images(Some(ListImagesOptions::default())).await {
+        for img in images {
+            let tags: Vec<String> = img.repo_tags.clone();
+            if !tags.iter().any(|t| needles.iter().any(|n| t.contains(n))) {
+                continue;
+            }
+            if keep.contains(&img.id) {
+                continue;
+            }
+            let id = img.id.clone();
+            if docker()
+                .remove_image(&id, Some(RemoveImageOptions { force: true, ..Default::default() }), None)
+                .await
+                .is_ok()
+            {
+                removed += 1;
+                journal::append_panel("INFO", &format!("清理旧版本镜像 {}", tags.join(", ")));
+            }
+        }
+    }
+    if removed > 0 {
+        journal::append_panel("INFO", &format!("已清理 {removed} 个旧版本镜像"));
+    }
+    prune_dangling_images().await;
+}
+
+async fn prune_dangling_images() {
+    let filters = HashMap::from([("dangling".to_string(), vec!["true".to_string()])]);
+    match docker().prune_images(Some(PruneImagesOptions { filters: Some(filters) })).await {
+        Ok(res) => {
+            if let Some(freed) = res.space_reclaimed {
+                if freed > 0 {
+                    journal::append_panel("INFO", &format!("已清理悬空镜像，释放 {:.2} GB", freed as f64 / 1024.0 / 1024.0 / 1024.0));
+                }
+            }
+        }
+        Err(e) => tracing::warn!("清理悬空镜像失败（忽略）: {e}"),
+    }
+}
+
+// ---------- 最新镜像 ID 缓存（10s TTL） ----------
+struct CacheEntry<T> {
+    at: Option<Instant>,
+    value: Option<T>,
+}
+static LATEST_IMAGE: Mutex<CacheEntry<String>> = Mutex::new(CacheEntry { at: None, value: None });
+
+pub fn invalidate_latest_image_id_cache() {
+    let mut g = LATEST_IMAGE.lock().unwrap();
+    g.at = None;
+    g.value = None;
+}
+
+pub async fn latest_instance_image_id() -> Option<String> {
+    const TTL: Duration = Duration::from_secs(10);
+    {
+        let g = LATEST_IMAGE.lock().unwrap();
+        if let Some(at) = g.at {
+            if at.elapsed() < TTL {
+                return g.value.clone();
+            }
+        }
+    }
+    let v = docker().inspect_image(&wechat_image(), None::<InspectImageOptions>).await.ok().map(|i| i.id.clone().unwrap_or_default()).filter(|s| !s.is_empty());
+    let mut g = LATEST_IMAGE.lock().unwrap();
+    g.at = Some(Instant::now());
+    g.value = v.clone();
+    v
+}
+
+/// 应用是否"镜像落后"：容器镜像 ≠ 最新本地镜像。
+pub async fn app_image_behind(container_name: &str, latest_id: Option<&str>) -> bool {
+    let Some(latest) = latest_id else { return false };
+    let Some(info) = inspect_container(container_name).await else { return false };
+    let Some(cur) = info.image.clone().filter(|s| !s.is_empty()) else { return false };
+    cur != latest
+}
+
+// ---------- 应用镜像版本（CI label / 短 id；5 分钟缓存） ----------
+static IMAGE_VERSIONS: OnceLock<Mutex<HashMap<String, CacheEntry<String>>>> = OnceLock::new();
+
+pub async fn instance_image_version(container_name: &str) -> Option<String> {
+    let info = inspect_container(container_name).await?;
+    let img_id = info.image.clone()?;
+    const TTL: Duration = Duration::from_secs(5 * 60);
+    let cache = IMAGE_VERSIONS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(e) = cache.lock().unwrap().get(&img_id) {
+        if let Some(at) = e.at {
+            if at.elapsed() < TTL {
+                return e.value.clone();
+            }
+        }
+    }
+    let v = read_image_version(&img_id).await;
+    cache.lock().unwrap().insert(img_id, CacheEntry { at: Some(Instant::now()), value: v.clone() });
+    v
+}
+
+async fn read_image_version(img_id: &str) -> Option<String> {
+    if let Ok(img) = docker().inspect_image(img_id, None::<InspectImageOptions>).await {
+        if let Some(label) = img
+            .config
+            .as_ref()
+            .and_then(|c| c.labels.as_ref())
+            .and_then(|l| l.get("org.opencontainers.image.version").cloned())
+        {
+            if !label.is_empty() {
+                return Some(label);
+            }
+        }
+    }
+    let short: String = img_id.trim_start_matches("sha256:").chars().take(12).collect();
+    if short.is_empty() { None } else { Some(short) }
+}
+
+// ---------- 远程新版本探测（30 分钟缓存 + 后台刷新；对齐 remoteInstanceImageNewer） ----------
+static REMOTE_CACHE: RwLock<(Option<bool>, Option<Instant>)> = RwLock::new((None, None));
+static REMOTE_INFLIGHT: Mutex<bool> = Mutex::new(false);
+
+pub fn invalidate_remote_image_cache() {
+    *REMOTE_CACHE.write().unwrap() = (None, None);
+}
+
+pub fn remote_instance_image_newer() -> Option<bool> {
+    const TTL: Duration = Duration::from_secs(30 * 60);
+    let needs_refresh = {
+        let cache = REMOTE_CACHE.read().unwrap();
+        !cache.1.map(|at| at.elapsed() < TTL).unwrap_or(false)
+    };
+    if needs_refresh {
+        let busy = {
+            let mut inflight = REMOTE_INFLIGHT.lock().unwrap();
+            if *inflight { true } else { *inflight = true; false }
+        };
+        if !busy {
+            tokio::spawn(async {
+                let v = check_remote_image_newer().await;
+                *REMOTE_CACHE.write().unwrap() = (v, Some(Instant::now()));
+                *REMOTE_INFLIGHT.lock().unwrap() = false;
+            });
+            // 首次后台探测期间返回 None（未知不催更）
+            return REMOTE_CACHE.read().unwrap().0;
+        }
+    }
+    REMOTE_CACHE.read().unwrap().0
+}
+
+async fn check_remote_image_newer() -> Option<bool> {
+    let image = wechat_image();
+    let ref_ = parse_image_ref(&image)?;
+    match docker().inspect_image(&image, None::<InspectImageOptions>).await {
+        Err(_) => {
+            // 本地没有：远程存在 → 有新版本可拉；不可达/确认缺失 → 未知
+            match probe_manifest(&ref_).await {
+                ManifestProbe::Ok(_) => Some(true),
+                _ => None,
+            }
+        }
+        Ok(local) => {
+            let digests = local.repo_digests.clone().unwrap_or_default();
+            if digests.is_empty() {
+                return None; // 本地自建镜像，无从比较
+            }
+            match probe_manifest(&ref_).await {
+                ManifestProbe::Ok(digest) => Some(!digests.iter().any(|d| d.ends_with(&format!("@{digest}")))),
+                _ => None,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // WECHAT_IMAGE 是进程级全局：两个 fallback_latest_ref_* 测试并行写同一全局会互相串扰
+    // （一个设 1.2.3、一个设 latest 交错时，前者读到 latest 得到 None → 假失败）。串行化它们。
+    static WECHAT_IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn parse_image_ref_basic() {
+        let r = parse_image_ref("sunnymoremore/zhiwei-wechat:1.2.3").unwrap();
+        assert_eq!(r.registry, "docker.io");
+        assert_eq!(r.repo, "sunnymoremore/zhiwei-wechat");
+        assert_eq!(r.tag, "1.2.3");
+    }
+
+    #[test]
+    fn parse_image_ref_registry_with_port() {
+        let r = parse_image_ref("reg.example.com:5000/team/app:v1").unwrap();
+        assert_eq!(r.registry, "reg.example.com:5000");
+        assert_eq!(r.repo, "team/app");
+        assert_eq!(r.tag, "v1");
+    }
+
+    #[test]
+    fn parse_image_ref_strips_digest_and_defaults_latest() {
+        let r = parse_image_ref("sunnymoremore/zhiwei-wechat@sha256:abc123").unwrap();
+        assert_eq!(r.repo, "sunnymoremore/zhiwei-wechat");
+        assert_eq!(r.tag, "latest");
+        let r2 = parse_image_ref("sunnymoremore/zhiwei-wechat").unwrap();
+        assert_eq!(r2.tag, "latest");
+    }
+
+    #[test]
+    fn parse_image_ref_single_segment() {
+        let r = parse_image_ref("ubuntu:24.04").unwrap();
+        assert_eq!(r.registry, "docker.io");
+        assert_eq!(r.repo, "ubuntu");
+        assert_eq!(r.tag, "24.04");
+    }
+
+    #[test]
+    fn parse_image_ref_empty() {
+        assert!(parse_image_ref("").is_none());
+    }
+
+    #[test]
+    fn fallback_latest_ref_with_version_tag() {
+        let _g = WECHAT_IMAGE_LOCK.lock().unwrap();
+        super::super::docker_shared::set_wechat_image("sunnymoremore/zhiwei-wechat:1.2.3".into());
+        assert_eq!(fallback_latest_ref(), Some("sunnymoremore/zhiwei-wechat:latest".to_string()));
+    }
+
+    #[test]
+    fn fallback_latest_ref_none_when_already_latest() {
+        let _g = WECHAT_IMAGE_LOCK.lock().unwrap();
+        super::super::docker_shared::set_wechat_image("sunnymoremore/zhiwei-wechat:latest".into());
+        assert_eq!(fallback_latest_ref(), None);
+    }
+}
+
+/// 冻结诊断探针（watchdog OS 线程 try_lock）：登记本模块全局 std 锁（停摆案补盲）。
+pub fn register_probes() { crate::lock_probe::register("docker_image.IMAGE_VERSIONS", || { IMAGE_VERSIONS.get().map(|m| m.try_lock().is_err()).unwrap_or(false) }); }

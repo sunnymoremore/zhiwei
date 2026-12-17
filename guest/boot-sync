@@ -1,0 +1,21 @@
+#!/usr/bin/with-contenv bash
+# s6 one-shot init hook (/custom-cont-init.d, runs as root on every boot).
+#
+# Always refresh the autostart script in the data volume from the image copy.
+# The baseimage's init-kasmvnc-config only seeds /config/.config/openbox/autostart
+# when it is absent. That means an app created with an older image keeps its
+# stale autostart forever — including fixes we later add, such as the
+# "minimized window auto-restore" watchdog. Overwriting on boot makes image
+# upgrades actually take effect for existing apps.
+OPENBOX_CFG=/config/.config/openbox
+mkdir -p "$OPENBOX_CFG"
+install -m 755 -o "${PUID:-1000}" -g "${PGID:-1000}" /defaults/autostart "$OPENBOX_CFG/autostart" 2>/dev/null \
+  || cp /defaults/autostart "$OPENBOX_CFG/autostart"
+
+# The Desktop exchange folder must belong to the unprivileged app user.
+# Older builds created it 755 root:root, which made WeChat (running as abc)
+# fail to save files there and blocked panel uploads. Correct ownership on
+# each boot to heal those legacy volumes.
+DESKTOP_DIR=/config/Desktop
+mkdir -p "$DESKTOP_DIR"
+chown "${PUID:-1000}:${PGID:-1000}" "$DESKTOP_DIR" 2>/dev/null || true

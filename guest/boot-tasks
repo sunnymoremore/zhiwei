@@ -1,0 +1,208 @@
+#!/bin/bash
+# 桌面会话的应用常驻脚本（由 KasmVNC base 的 openbox 在桌面就绪后以 app 用户执行）。
+#
+# 职责分层：
+#   1) 解析应用类型与启动参数（app-catalog.sh）
+#   2) 启动三个 X 看守：防最小化丢失、分辨率变化后把出界窗口拉回、壁纸跟随 resize
+#   3) 恢复用户的壁纸/字体/XSETTINGS 偏好
+#   4) 常驻拉起应用（关窗自动重开，更新后从新路径重启）
+# 应用类型从 /config/.zw-app 读取（由 02-boot-apps 启动钩子写入），缺失时回退微信。
+set -u
+
+# 容器内无 GPU，强制软件渲染
+export LIBGL_ALWAYS_SOFTWARE=1
+export DISPLAY="${DISPLAY:-:1}"
+
+# ---------- 应用类型解析 ----------
+load_app_profile() {
+  APP_TYPE=wechat
+  # shellcheck source=/dev/null
+  [ -f /config/.zw-app ] && . /config/.zw-app 2>/dev/null || true
+  APP_TYPE="${ZW_APP_TYPE:-wechat}"
+  # shellcheck source=/dev/null
+  . /zw/app-catalog.sh
+  zw_app_def "$APP_TYPE"
+}
+
+# ---------- X 看守 ----------
+
+# openbox 无任务栏：窗口被最小化就无处恢复，表现为黑屏。每 2s 把最小化窗口重新激活，相当于禁用最小化。
+# 只恢复真正 Iconic（最小化）的窗口。xprop WM_STATE 对受管窗口输出多行文本
+#   "window state: Normal|Iconic|Withdrawn"；对无 WM_STATE 的辅助/override-redirect 窗口输出
+#   "WM_STATE:  not found."。微信的隐藏辅助窗（Qt Selection Owner / WeChatAppEx / clipboard owner）
+# 都是 not found，旧逻辑把它们当"不可见窗口"每 2 秒 windowactivate 一次，向微信发异常焦点事件、
+# 触发"设备锁定"；另存为对话框弹出时主窗短暂变化更易命中。仅 Iconic 才动手，其余一律不碰。
+is_iconic() {
+  local w="$1"
+  xprop -id "$w" WM_STATE 2>/dev/null | grep -q 'window state: Iconic'
+}
+watch_minimized_windows() {
+  while sleep 2; do
+    local all visible w
+    all="$(xdotool search --name '.+' 2>/dev/null)" || continue
+    visible="$(xdotool search --onlyvisible --name '.+' 2>/dev/null)"
+    for w in ${all}; do
+      printf '%s\n' "${visible}" | grep -qx "${w}" && continue
+      is_iconic "$w" || continue
+      xdotool windowactivate "${w}" 2>/dev/null || true
+    done
+  done
+}
+
+# KasmVNC 的 resize-remote 只改分辨率，不挪已有窗口：电脑上居中的扫码框到手机上可能整块出界。
+# 分辨率变化时才动作；放得下就居中，放不下贴左上角，至少露出标题与左边。不跟用户自己摆的位置较劲。
+watch_offscreen_windows() {
+  local last='' res sw sh w geo X Y WIDTH HEIGHT nx ny
+  while sleep 2; do
+    res="$(xrandr 2>/dev/null | grep -o 'current [0-9]* x [0-9]*' | head -1)"
+    [ -n "$res" ] && [ "$res" != "$last" ] || continue
+    last="$res"
+    set -- $res
+    sw=$2 sh=$4
+    for w in $(xdotool search --onlyvisible --name '.+' 2>/dev/null); do
+      geo="$(xdotool getwindowgeometry --shell "$w" 2>/dev/null)" || continue
+      X=; Y=; WIDTH=; HEIGHT=
+      eval "$geo"
+      [ -n "$X" ] && [ -n "$WIDTH" ] || continue
+      [ "$X" -ge 0 ] && [ "$Y" -ge 0 ] && [ $((X + WIDTH)) -le "$sw" ] && [ $((Y + HEIGHT)) -le "$sh" ] && continue
+      nx=$(((sw - WIDTH) / 2)); ny=$(((sh - HEIGHT) / 2))
+      [ "$nx" -lt 0 ] && nx=0
+      [ "$ny" -lt 0 ] && ny=0
+      xdotool windowmove "$w" "$nx" "$ny" 2>/dev/null && echo "[autostart] 分辨率变为 ${sw}x${sh}，窗口 ${w} 出界，挪到 ${nx},${ny}"
+    done
+  done
+}
+
+start_watchers() {
+  watch_minimized_windows &
+  watch_offscreen_windows &
+}
+
+# 自定义应用若未配置启动命令，给出提示并退出（避免空等）
+guard_custom_launch() {
+  [ "$APP_TYPE" = custom ] && [ -z "${APP_LAUNCH:-}" ] && {
+    echo '[autostart] 自定义应用尚未配置启动命令，请在面板「数据卷」上传安装包并设定后重启应用'
+    exit 0
+  }
+  return 0
+}
+
+# Chromium 的延迟指标缓存会长期写进持久卷（曾膨胀到数百 GiB），每次启动前清理。
+cleanup_chromium_metrics() {
+  [ "$APP_TYPE" = chromium ] || return 0
+  local metrics_dir=/config/chromium/DeferredBrowserMetrics
+  [ -e "$metrics_dir" ] || return 0
+  echo "[autostart] 清理 Chromium 延迟指标缓存: ${metrics_dir}"
+  rm -rf "$metrics_dir" 2>/dev/null || true
+}
+
+# 微信内嵌浏览器崩溃时 crashpad 会堆积 .dmp 转储，崩溃风暴期间可吃满磁盘。转储只用于事后诊断，
+# 保留 1 天足够；过期即删（诊断所需信息由面板的诊断包解析器从新转储里读）。
+prune_wechat_crashdumps() {
+  [ -d /config/.xwechat/crashinfo ] || return 0
+  find /config/.xwechat/crashinfo -type f -mtime +1 -delete 2>/dev/null || true
+  find /config/.xwechat/crashinfo -mindepth 1 -type d -empty -delete 2>/dev/null || true
+}
+
+# ---------- 无障碍会话总线 ----------
+# AI 校验经 AT-SPI 读控件树（QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 已在镜像 ENV）。
+# 应用进程必须连上会话总线，Qt 的无障碍桥才会注册；docker exec 探针（/zw/tree-probe.py）
+# 不继承桌面会话环境，靠 /tmp/zw-session-bus-addr 记录的地址找总线。
+ensure_a11y_bus() {
+  local addr="${DBUS_SESSION_BUS_ADDRESS:-}"
+  if [ -z "$addr" ]; then
+    local sock
+    sock="$(ls -t /tmp/dbus-* 2>/dev/null | head -1)"
+    [ -n "$sock" ] && addr="unix:path=$sock"
+  fi
+  if [ -z "$addr" ] || ! dbus-send --bus="$addr" --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames >/dev/null 2>&1; then
+    addr="unix:path=$(dbus-daemon --session --fork --print-address 2>/dev/null | head -1 || true)"
+  fi
+  if [ -z "$addr" ] || [ "$addr" = "unix:path=" ]; then
+    echo '[autostart] 会话总线不可用，AI 控件树校验将回退截图链路'
+    return 0
+  fi
+  export DBUS_SESSION_BUS_ADDRESS="$addr"
+  printf '%s' "$addr" > /tmp/zw-session-bus-addr 2>/dev/null || true
+  echo "[autostart] 无障碍总线已就绪: $addr"
+}
+
+# ---------- 常驻拉起 ----------
+
+# 若面板配了 ZW_SHARED_DIR，容器内 /shared 已挂载；在桌面建一个 Shared 软链，
+# 让微信/QQ 的"另存为"对话框能直接选到共享区（不改微信默认保存路径，非侵入、可回退）。
+link_shared_to_desktop() {
+  [ -d /shared ] || return 0
+  mkdir -p /config/Desktop 2>/dev/null || true
+  ln -sfn /shared /config/Desktop/Shared 2>/dev/null || true
+}
+
+launch_once() {
+  # 只读数据桥（S1）：默认关闭。仅当「微信 + 开关文件 + 桥脚本 + AI 辅助已启用」四者齐全，
+  # 才把微信包成 python 子进程去读它的内存。缺任一条件一律直接启动微信。
+  # 关键教训：把微信的父进程换成 python3、并有外部进程持有 /proc/<pid>/mem，是微信风控
+  # 最典型的「设备农场/挂钩」特征，会在敏感操作（如图片另存为）时触发「设备已锁定」。
+  # 数据桥只在 AI 辅助真正需要本地库直读时才值得承担这个风险；AI 辅助关着就没必要挂。
+  if [ "$APP_TYPE" = wechat ] && [ -f /config/.zw-data-bridge-enabled ] && [ -f /zw/bridge-svc.py ] && [ "${ZW_AUTO_REPLY:-}" = "1" ]; then
+    echo '[autostart] 只读数据桥启用（AI 辅助开启中，需本地库直读）'
+    python3 /zw/bridge-svc.py --launch ${APP_LAUNCH}
+  else
+    if [ "$APP_TYPE" = wechat ] && [ -f /config/.zw-data-bridge-enabled ] && [ "${ZW_AUTO_REPLY:-}" != "1" ]; then
+      echo '[autostart] 数据桥开关文件在，但 AI 辅助未启用 → 跳过包装（避免可疑父进程触发微信设备锁定）'
+    fi
+    ${APP_LAUNCH}
+  fi
+}
+
+# 等待应用安装就绪（首次需要在面板点「下载并安装」）
+wait_app_ready() {
+  local notified=0
+  while [ -n "${APP_BIN:-}" ] && [ ! -x "${APP_BIN}" ]; do
+    if [ "$notified" -eq 0 ]; then
+      echo "[autostart] ${APP_NAME} 尚未安装，等待面板触发下载…（首次使用请在面板点「下载并安装」）"
+      notified=1
+    fi
+    sleep 2
+  done
+}
+
+# 常驻重启：更新过程中本体被临时挪走时等就位再继续；若应用短时间反复退出（疑似崩溃风暴），
+# 走指数退避（2→4→8→…→60s 封顶）而不是每 2 秒重开，避免刷爆磁盘与 CPU。
+relaunch_loop() {
+  local started now elapsed backoff
+  backoff=2
+  while true; do
+    if [ -n "${APP_BIN:-}" ] && [ ! -x "${APP_BIN}" ]; then
+      sleep 2
+      continue
+    fi
+    echo "[autostart] 启动 ${APP_NAME}: ${APP_LAUNCH}"
+    cleanup_chromium_metrics
+    started=$(date +%s)
+    launch_once
+    cleanup_chromium_metrics
+    now=$(date +%s); elapsed=$((now - started))
+    if [ "$elapsed" -lt 5 ]; then
+      echo "[autostart] ${APP_NAME} 仅存活 ${elapsed}s，疑似崩溃循环，退避 ${backoff}s"
+      sleep "$backoff"
+      [ "$backoff" -lt 60 ] && backoff=$((backoff * 2))
+    else
+      echo "[autostart] ${APP_NAME} 已退出（存活 ${elapsed}s），2 秒后重启"
+      backoff=2
+      sleep 2
+    fi
+  done
+}
+
+main() {
+  load_app_profile
+  link_shared_to_desktop
+  start_watchers
+  guard_custom_launch
+  prune_wechat_crashdumps
+  ensure_a11y_bus
+  wait_app_ready
+  relaunch_loop
+}
+
+main

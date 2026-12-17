@@ -1,0 +1,47 @@
+[package]
+name = "zhiwei-control"
+version = "1.0.0"
+edition = "2021"
+description = "知微 Zhiwei 面板后端（Rust / axum）"
+license = "GPL-3.0-only"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.10"
+rand = "0.8"
+hex = "0.4"
+bcrypt = "0.15"
+# SQLite 后端（S1 起为骨架，默认不启用；见 config.rs 的 ZW_STORE 与 src/store/）。
+# 必须钉 0.40.2：rusqlite 0.41+ 声明 rust_version=1.89，而本仓库构建镜像是 rust:1.85-slim-bookworm。
+# bundled = 自带 SQLite 合并源静态链入，运行时镜像（alpine / debian-slim）无需安装任何 sqlite 包。
+rusqlite = { version = "=0.40.2", features = ["bundled", "chrono"] }
+chrono = { version = "0.4", features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }
+thiserror = "2"
+bollard = { version = "0.22.0", default-features = false, features = ["ssl", "pipe", "http"] }
+futures-util = "0.3.34"
+bytes = "1"
+libc = "0.2.191"
+flate2 = "1.1.11"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio-stream = "0.1"
+encoding_rs = "0.8"
+base64 = "0.22"
+regex = "1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+httparse = "1"
+hyperlocal = "0.9"
+http-body-util = "0.1"
+utoipa = { git = "https://github.com/juhaku/utoipa", version = "6.0.0", features = ["uuid", "chrono"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
