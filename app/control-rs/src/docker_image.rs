@@ -35,6 +35,7 @@ pub fn parse_image_ref(image: &str) -> Option<ImageRef> {
     if repo.is_empty() { None } else { Some(ImageRef { registry, repo, tag }) }
 }
 
+#[allow(dead_code)] // 保留：resolve 的 Missing 分支仍走 :latest 语义；ensure 现用更宽的 pick_local_wechat_fallback
 fn fallback_latest_ref() -> Option<String> {
     let img = wechat_image();
     let no_digest = img.split('@').next().unwrap_or(&img).to_string();
@@ -50,6 +51,72 @@ fn fallback_latest_ref() -> Option<String> {
     } else {
         Some(format!("{}:latest", &no_digest[..idx]))
     }
+}
+
+/// 解析三段式 semver tag（`x.y.z`，纯数字）。非三段纯数字返回 None。
+fn is_semver3(tag: &str) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = tag.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let nums: Vec<u32> = parts.iter().map(|p| p.parse::<u32>().ok()).collect::<Option<Vec<u32>>>()?;
+    Some((nums[0], nums[1], nums[2]))
+}
+
+/// 回退选取（纯函数，可单测）：从本机 `list_images` 的 RepoTags 中挑一个可替代目标引用的 zhiwei-wechat 镜像。
+/// 严格按"仓库路径最后一段 == 目标仓库名（一般为 zhiwei-wechat）"过滤，避免误吃 zhiwei-panel 或用户其它镜像。
+/// 优先级：完全等于 target > tag==目标版本 > tag==latest > 最高 semver tag > 任意（稳定取首个）。
+/// 返回命中的完整 RepoTag（可直接交给 set_wechat_image）。
+pub fn pick_local_wechat_fallback(target: &str, repo_tags: &[String]) -> Option<String> {
+    let want_name = parse_image_ref(target)
+        .map(|r| r.repo.rsplit('/').next().unwrap_or("").to_string())
+        .unwrap_or_default();
+    let want_name = if want_name.is_empty() { "zhiwei-wechat".to_string() } else { want_name };
+    let target_tag = parse_image_ref(target).map(|r| r.tag).unwrap_or_default();
+
+    let cands: Vec<(String, String)> = repo_tags
+        .iter()
+        .cloned()
+        .filter_map(|t| {
+            let r = parse_image_ref(&t)?;
+            if r.repo.rsplit('/').next().unwrap_or("") == want_name.as_str() {
+                Some((t, r.tag))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if cands.is_empty() {
+        return None;
+    }
+    // 1) 完全等于目标引用
+    if let Some((t, _)) = cands.iter().find(|(t, _)| t == target) {
+        return Some(t.clone());
+    }
+    // 2) tag == 目标版本（任意镜像站前缀）
+    if !target_tag.is_empty() {
+        if let Some((t, _)) = cands.iter().find(|(_, tag)| *tag == target_tag) {
+            return Some(t.clone());
+        }
+    }
+    // 3) tag == latest
+    if let Some((t, _)) = cands.iter().find(|(_, tag)| tag == "latest") {
+        return Some(t.clone());
+    }
+    // 4) 最高 semver tag
+    let mut best: Option<((u32, u32, u32), String)> = None;
+    for (t, tag) in &cands {
+        if let Some(v) = is_semver3(tag) {
+            if best.as_ref().map(|(bv, _)| v > *bv).unwrap_or(true) {
+                best = Some((v, t.clone()));
+            }
+        }
+    }
+    if let Some((_, t)) = best {
+        return Some(t);
+    }
+    // 5) 任意
+    Some(cands.into_iter().next().unwrap().0)
 }
 
 // ---------- 远程 manifest 探测（对齐 probeManifest：404=missing，其他=unreachable） ----------
@@ -139,7 +206,9 @@ pub async fn resolve_instance_image() {
         ManifestProbe::Unreachable => {
             journal::append_panel(
                 "WARN",
-                &format!("无法连接镜像仓库校验 {preferred}（网络受限？），仍按该版本拉取；若拉取失败会自动回退 :latest"),
+                &format!(
+                    "无法连接镜像仓库校验 {preferred}（网络受限？），仍尝试按该版本拉取；若拉取失败，会自动改用本机已有的 zhiwei-wechat 镜像（任意镜像源/tag，可能较旧，网络恢复后可「升级应用」）"
+                ),
             );
         }
         ManifestProbe::Missing => {
@@ -274,7 +343,7 @@ async fn do_pull_image() -> Result<(), String> {
     result
 }
 
-// ---------- ensureImage（本地缺失时拉取 + :latest 兜底；对齐 provision.ensureImage） ----------
+// ---------- ensureImage（本地缺失时拉取 + 放宽的本地回退兜底；对齐 provision.ensureImage） ----------
 pub async fn ensure_image(inst_id: Option<&str>) -> Result<(), String> {
     resolve_instance_image().await;
     let image = wechat_image();
@@ -296,19 +365,23 @@ pub async fn ensure_image(inst_id: Option<&str>) -> Result<(), String> {
         }
         Err(e) => {
             journal::append_panel("ERROR", &format!("应用镜像拉取失败 {image}（耗时 {}s）：{e}", t0.elapsed().as_secs()));
-            let fb = fallback_latest_ref();
-            if let Some(fb) = fb {
-                if docker().inspect_image(&fb, None::<InspectImageOptions>).await.is_ok() {
-                    journal::append_panel(
-                        "WARN",
-                        &format!("改用本地已有的 {fb} 重建（注意：它可能是较旧的镜像；网络恢复后请重新「升级应用」拿到 {image}）"),
-                    );
-                    if let Some(id) = inst_id {
-                        journal::append_instance(id, &format!("拉取 {image} 失败，改用本地已有的 {fb}（可能较旧，网络恢复后可「升级应用」）"));
-                    }
-                    set_wechat_image(fb);
-                    return Ok(());
+            // 放宽回退：扫描本机全部镜像的 tag，只要仓库名（最后一段）是 zhiwei-wechat，
+            // 无论镜像站前缀 / tag，按优先级择一直接改用，不再强制要求用户手动 tag 成 ghcr 精确名。
+            let tags: Vec<String> = docker()
+                .list_images(Some(ListImagesOptions::default()))
+                .await
+                .map(|imgs| imgs.iter().flat_map(|i| i.repo_tags.clone()).collect())
+                .unwrap_or_default();
+            if let Some(fb) = pick_local_wechat_fallback(&image, &tags) {
+                journal::append_panel(
+                    "WARN",
+                    &format!("拉取 {image} 失败，改用本地已有的 {fb} 继续（可能较旧；网络恢复后可在卡片上「升级应用」拿回 {image}）"),
+                );
+                if let Some(id) = inst_id {
+                    journal::append_instance(id, &format!("拉取 {image} 失败，已改用本地已有的 {fb} 重建（可能较旧，网络恢复后可「升级应用」）"));
                 }
+                set_wechat_image(fb);
+                return Ok(());
             }
             Err(provision_pull_error(&e, &image))
         }
@@ -319,21 +392,25 @@ pub async fn ensure_image(inst_id: Option<&str>) -> Result<(), String> {
 pub fn provision_pull_error(raw: &str, image: &str) -> String {
     let m = raw.to_lowercase();
     let retry = "再点卡片上的「重试创建」";
+    // 统一附带的操作指引：面板所需的精确引用 + 一条可复制命令 + 报错查看位置。
+    let help = format!(
+        " 面板需要镜像：{image}；可复制执行：docker tag <本机已下载的镜像ID> {image}（若已手动 pull 成功则无需）。若没看到完整报错，请展开这张应用卡片的日志／面板「系统日志」查看。"
+    );
     if m.contains("no space left on device") {
-        return format!("拉取应用镜像失败（宿主磁盘空间不足）：{raw}。清理宿主磁盘，{retry}。");
+        return format!("拉取应用镜像失败（宿主磁盘空间不足）：{raw}。清理宿主磁盘，{retry}。{help}");
     }
     if pull_stall_ms() > 0 && m.contains("无进度") {
         return format!(
-            "拉取应用镜像失败（网络卡住了）：{raw}。面板经 Docker 直连镜像源，NAS 界面里的「加速」一般管不到。任选其一后{retry}：① 手动拉取 {image}；② 把 .env 的 ZW_IMAGE_PREFIX 换成能连上的源；③ 给 Docker 配镜像加速器。"
+            "拉取应用镜像失败（网络卡住了）：{raw}。面板经 Docker 直连镜像源，NAS 界面里的「加速」一般管不到。任选其一后{retry}：① 手动拉取 {image}；② 把 .env 的 ZW_IMAGE_PREFIX 换成能连上的源；③ 给 Docker 配镜像加速器。{help}"
         );
     }
     if m.contains("toomanyrequests") || m.contains("rate limit") {
-        return format!("拉取应用镜像失败（镜像源限流）：{raw}。等一段时间再{retry}，或把 .env 的 ZW_IMAGE_PREFIX 换成别的源。");
+        return format!("拉取应用镜像失败（镜像源限流）：{raw}。等一段时间再{retry}，或把 .env 的 ZW_IMAGE_PREFIX 换成别的源。{help}");
     }
     if m.contains("manifest unknown") || m.contains("not found") || m.contains("denied") || m.contains("unauthorized") || m.contains("no matching manifest") {
-        return format!("拉取应用镜像失败（镜像源上找不到这个镜像，或需要登录）：{raw}。核对 .env 的 ZW_IMAGE_PREFIX / ZW_VERSION，或换一个源后{retry}。");
+        return format!("拉取应用镜像失败（镜像源上找不到这个镜像，或需要登录）：{raw}。核对 .env 的 ZW_IMAGE_PREFIX / ZW_VERSION，或换一个源后{retry}。{help}");
     }
-    format!("拉取应用镜像失败（连不上镜像源：网络受限或代理有问题）：{raw}。任选其一后{retry}：① 手动拉取 {image}；② 换 ZW_IMAGE_PREFIX 源；③ 配镜像加速器。")
+    format!("拉取应用镜像失败（连不上镜像源：网络受限或代理有问题）：{raw}。任选其一后{retry}：① 手动拉取 {image}；② 换 ZW_IMAGE_PREFIX 源；③ 配镜像加速器。{help}")
 }
 
 // ---------- 清理旧镜像（对齐 pruneOldImages / pruneDanglingImages） ----------
@@ -595,6 +672,122 @@ mod tests {
         let _g = WECHAT_IMAGE_LOCK.lock().unwrap();
         super::super::docker_shared::set_wechat_image("sunnymoremore/zhiwei-wechat:latest".into());
         assert_eq!(fallback_latest_ref(), None);
+    }
+
+    // ---------- pick_local_wechat_fallback ----------
+
+    #[test]
+    fn fallback_exact_match_wins() {
+        let tags = vec![
+            "ghcr.io/sunnymoremore/zhiwei-wechat:latest".to_string(),
+            "ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0".to_string(),
+        ];
+        let t = "ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0";
+        assert_eq!(pick_local_wechat_fallback(t, &tags).as_deref(), Some(t));
+    }
+
+    #[test]
+    fn fallback_version_tag_any_prefix_before_latest() {
+        // 目标 :1.0.0 缺失，但有镜像站同名 :1.0.0 → 版本匹配优先于 latest
+        let tags = vec![
+            "docker.1ms.run/sunnymoremore/zhiwei-wechat:latest".to_string(),
+            "docker.1ms.run/sunnymoremore/zhiwei-wechat:1.0.0".to_string(),
+            "ghcr.io/sunnymoremore/zhiwei-panel:1.0.0".to_string(),
+        ];
+        assert_eq!(
+            pick_local_wechat_fallback("ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0", &tags).as_deref(),
+            Some("docker.1ms.run/sunnymoremore/zhiwei-wechat:1.0.0")
+        );
+    }
+
+    #[test]
+    fn fallback_latest_before_higher_semver() {
+        // 目标 :2.0.0 缺失 → 无版本匹配 → 优先 latest（而非 semver 更大的 1.2.0/9.9.9）
+        let tags = vec![
+            "zhiwei-wechat:9.9.9".to_string(),
+            "zhiwei-wechat:1.2.0".to_string(),
+            "zhiwei-wechat:latest".to_string(),
+        ];
+        assert_eq!(
+            pick_local_wechat_fallback("ghcr.io/sunnymoremore/zhiwei-wechat:2.0.0", &tags).as_deref(),
+            Some("zhiwei-wechat:latest")
+        );
+    }
+
+    #[test]
+    fn fallback_highest_semver_when_no_exact_no_latest() {
+        let tags = vec![
+            "zhiwei-wechat:1.2.0".to_string(),
+            "zhiwei-wechat:2.0.0".to_string(),
+            "zhiwei-wechat:1.10.0".to_string(),
+        ];
+        assert_eq!(
+            pick_local_wechat_fallback("ghcr.io/sunnymoremore/zhiwei-wechat:3.0.0", &tags).as_deref(),
+            Some("zhiwei-wechat:2.0.0")
+        );
+    }
+
+    #[test]
+    fn fallback_bare_name_when_only_latest_and_panel() {
+        // panel 不得被误吃；镜像站 latest 可用
+        let tags = vec![
+            "ghcr.io/sunnymoremore/zhiwei-panel:1.0.0".to_string(),
+            "reg.mirror.io/sunnymoremore/zhiwei-wechat:latest".to_string(),
+        ];
+        assert_eq!(
+            pick_local_wechat_fallback("ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0", &tags).as_deref(),
+            Some("reg.mirror.io/sunnymoremore/zhiwei-wechat:latest")
+        );
+    }
+
+    #[test]
+    fn fallback_none_when_only_other_images() {
+        let tags = vec![
+            "alpine:3.19".to_string(),
+            "ghcr.io/sunnymoremore/zhiwei-panel:1.0.0".to_string(),
+            "nginx:latest".to_string(),
+        ];
+        assert_eq!(pick_local_wechat_fallback("ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0", &tags), None);
+    }
+
+    #[test]
+    fn fallback_any_tag_when_no_semver_no_latest() {
+        // 无精确/版本/latest/semver，只有非 semver 自定义 tag → 兜底取它
+        let tags = vec![
+            "zhiwei-wechat:nightly".to_string(),
+            "zhiwei-wechat:v1beta".to_string(),
+        ];
+        assert_eq!(
+            pick_local_wechat_fallback("ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0", &tags).as_deref(),
+            Some("zhiwei-wechat:nightly")
+        );
+    }
+
+    #[test]
+    fn semver3_basic() {
+        assert_eq!(is_semver3("1.2.3"), Some((1, 2, 3)));
+        assert_eq!(is_semver3("1.2"), None);
+        assert_eq!(is_semver3("latest"), None);
+        assert_eq!(is_semver3("1.2.3.4"), None);
+    }
+
+    // ---------- provision_pull_error 文案 ----------
+
+    #[test]
+    fn pull_error_contains_exact_ref_and_tag_recipe() {
+        let img = "ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0";
+        for raw in [
+            "no space left on device",
+            "Get https://ghcr.io/v2/: dial tcp: i/o timeout",
+            "toomanyrequests: rate limited",
+            "manifest unknown",
+        ] {
+            let msg = provision_pull_error(raw, img);
+            assert!(msg.contains(img), "分支 `{raw}` 未包含精确引用: {msg}");
+            assert!(msg.contains("docker tag") && msg.contains(img), "分支 `{raw}` 未包含 docker tag 配方: {msg}");
+            assert!(msg.contains("日志"), "分支 `{raw}` 未提示查看日志: {msg}");
+            assert!(msg.contains("重试创建"), "分支 `{raw}` 丢失重试指引: {msg}");
+        }
     }
 }
 
