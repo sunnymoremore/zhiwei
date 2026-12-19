@@ -213,7 +213,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
       );
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(load, 1000);
-      toast(kind === 'install' ? '已开始下载微信' : '已开始更新', 'ok');
+      toast(kind === 'install' ? `已开始下载${appPreset(inst.kind).label}` : '已开始更新', 'ok');
     } catch (e: any) {
       toast(e.message || '操作失败', 'error');
     }
