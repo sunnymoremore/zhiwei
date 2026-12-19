@@ -398,7 +398,7 @@ Memory is the main constraint: budget 1 vCPU + 1.5 GiB per app; 2 cores / 2 GiB 
 
 | Symptom | What to do |
 |---|---|
-| New app fails | Usually the app image can't be pulled or docker.sock is unreachable; confirm the host can reach GHCR, check `docker logs zhiwei-panel` |
+| New app fails / "failed to pull app image" | Usually the host can't reach the image registry (direct access to GHCR often fails from mainland China networks). Check `docker logs zhiwei-panel` first; the panel now **automatically falls back to any locally-present `zhiwei-wechat` image** (any mirror/tag) so you usually no longer need to rename it. See "Registry unreachable (offline / behind-the-firewall NAS)" below |
 | Desktop stuck at "Connecting" | KasmVNC occasionally hangs; the panel detects and restarts the app (data kept); disable with `ZW_STUCK_HEAL=0` |
 | Desktop won't open / 502, log says "not on the same Docker network" | Apps join the dedicated `zhiwei-instances` network by default; click "Restart" on the app card; for special networks set `ZW_DOCKER_NETWORK=<network>` in `.env` |
 | Reverse-proxy login says "too many attempts" | The proxy must forward `X-Forwarded-For` (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`) |
@@ -409,6 +409,16 @@ Memory is the main constraint: budget 1 vCPU + 1.5 GiB per app; 2 cores / 2 GiB 
 | Architecture unsupported | WeChat only ships x86_64 / arm64 |
 
 Panel logs: `docker logs -f zhiwei-panel`; app logs: `docker logs -f zhiwei-app-<id>`, or export from the panel's System admin / app menu.
+
+## Registry unreachable (offline / behind-the-firewall NAS)
+
+Zhiwei is **self-hosted cloud desktop**: the panel (`zhiwei-panel`) and the app runtime image (`zhiwei-wechat`, shared by WeChat / QQ / Chromium) are pulled from GHCR by default. Direct access to `ghcr.io` often times out from mainland-China NAS networks, so a new app may fail with "failed to pull app image". **Since 1.0.0 (updated in place) the panel's fallback is relaxed**: after a pull fails it scans the host and, as long as any image whose repository name is `zhiwei-wechat` exists locally (GHCR prefix or exact tag not required), it picks one by priority — exact reference > same version > `latest` > highest version > any — and continues the create without you having to rename anything.
+
+- **Make sure the panel itself is current** (same `1.0.0` tag, updated in place): `docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.0.0`, then `docker compose up -d` in your own deploy directory to recreate the panel.
+- **Get the app image by any means**: ① `docker pull ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0`; ② fetch the same image via a reachable mirror / accelerator; ③ `docker save` / `docker load` it from another machine. Once any local image named `zhiwei-wechat` exists, the panel can fall back to it.
+- **For a guaranteed exact match (optional)**: `docker tag <your downloaded zhiwei-wechat image ID> ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0`, then "Retry create" on the app card.
+- You can also set `ZW_WECHAT_IMAGE` (a full reference incl. tag) or `ZW_IMAGE_PREFIX` in `.env` to point at a reachable source.
+- If it's the **panel image itself** that can't be pulled, pre-seed `zhiwei-panel` the same way. On arm64 hosts make sure you fetched the arm64 variant.
 
 ## Forgot the admin password (offline recovery)
 

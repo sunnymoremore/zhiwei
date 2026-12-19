@@ -402,7 +402,7 @@ AI 辅助、消息提醒等扩展能力仅对聊天类应用开放；浏览器�
 
 | 现象 | 处理 |
 |------|------|
-| 新建应用失败 | 多为拉不到应用镜像或连不上 docker.sock；确认宿主能访问 GHCR，看 `docker logs zhiwei-panel` |
+| 新建应用失败 / 拉取应用镜像失败 | 多为宿主连不上镜像仓库（国内直连 GHCR 常失败）。先看 `docker logs zhiwei-panel`；面板现在会**自动改用本机已下载的 `zhiwei-wechat` 镜像**（任意镜像源/tag）继续创建，一般无需再手动改名。详见下方「连不上镜像仓库（离线 / 国内 NAS）」 |
 | 桌面停在「连接中」 | KasmVNC 偶发卡死，面板会自动识别并重启应用（数据保留）；可用 `ZW_STUCK_HEAL=0` 关闭自动重启 |
 | 桌面打不开 / 502，日志提示「不在同一 Docker 网络」 | 应用默认接入专用网络 `zhiwei-instances`；在应用卡片点「重启」重建即可；特殊网络可在 `.env` 设 `ZW_DOCKER_NETWORK=<网络名>` |
 | 反代外网登录提示「登录失败次数过多」 | 反代需透传 `X-Forwarded-For`（nginx：`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`） |
@@ -413,6 +413,16 @@ AI 辅助、消息提醒等扩展能力仅对聊天类应用开放；浏览器�
 | 架构不支持 | 微信仅提供 x86_64 / arm64 |
 
 查看日志：`docker logs -f zhiwei-panel`；应用日志：`docker logs -f zhiwei-app-<id>`，或在面板「系统管理」/ 应用菜单里直接导出。
+
+## 连不上镜像仓库（离线 / 国内 NAS）
+
+知微是**自托管的云上桌面**：面板（`zhiwei-panel`）与桌面应用镜像（`zhiwei-wechat`，微信 / QQ / Chromium 共用运行时）默认从 GHCR 拉取。国内 NAS 直连 `ghcr.io` 常超时或失败，新建应用时若面板拉不到应用镜像，就会提示「拉取应用镜像失败」。**从 1.0.0（覆盖更新）起面板已放宽回退**：拉取失败后会自动扫描本机，只要存在仓库名为 `zhiwei-wechat` 的镜像（不要求 GHCR 前缀、不要求 tag 完全一致），就按 精确引用 > 同版本号 > `latest` > 最高版本 > 任意 的顺序择一直接创建，无需再手动改名。
+
+- **先确保面板本身是最新版**（覆盖发布，tag 仍是 `1.0.0`）：`docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.0.0` 后在你自己的部署目录 `docker compose up -d` 重建面板。
+- **拿到应用镜像的任一途径**：① 直连 GHCR：`docker pull ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0`；② 用可达的镜像站 / 加速器把同一镜像拉到本机；③ 从其它机器 `docker save` / `docker load` 导入。只要本机有仓库名 `zhiwei-wechat` 的镜像，面板即可自动回退使用。
+- **想最稳妥命中精确引用**（可选）：`docker tag <你已下载到的 zhiwei-wechat 镜像ID> ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0`，然后在应用卡片点「重试创建」。
+- 也可在 `.env` 设 `ZW_WECHAT_IMAGE`（完整引用，含 tag）或 `ZW_IMAGE_PREFIX` 指向你能连通的镜像源。
+- 若提示拉不到的是**面板自身镜像**，说明 `zhiwei-panel` 也要按上面任一途径预置到本机。arm64 机器请确保拉到的是 arm64 版。
 
 ## 忘记管理员密码（离线找回）
 
