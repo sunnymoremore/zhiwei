@@ -127,11 +127,13 @@ pub enum ManifestProbe {
     Unreachable,      // 网络/超时/鉴权失败 = 未知
 }
 
-async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
-    let accept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json";
+const MANIFEST_ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json";
+
+/// 取 registry 访问所需的 (可访问 host, 匿名 pull token)。docker.io / ghcr.io 先换匿名 token；
+/// 其它 registry（镜像站等）直连。网络失败返回 Err(Unreachable)。probe 与 fetch 共用，行为一致。
+async fn registry_auth(client: &reqwest::Client, ref_: &ImageRef) -> Result<(String, String), ManifestProbe> {
     let mut host = ref_.registry.clone();
     let mut token = String::new();
-    let client = reqwest::Client::new();
     match ref_.registry.as_str() {
         "docker.io" => {
             host = "registry-1.docker.io".into();
@@ -142,7 +144,7 @@ async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
                         token = j.get("token").and_then(|t| t.as_str()).unwrap_or("").to_string();
                     }
                 }
-                Err(_) => return ManifestProbe::Unreachable,
+                Err(_) => return Err(ManifestProbe::Unreachable),
             }
         }
         "ghcr.io" => {
@@ -153,13 +155,22 @@ async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
                         token = j.get("token").and_then(|t| t.as_str()).unwrap_or("").to_string();
                     }
                 }
-                Err(_) => return ManifestProbe::Unreachable,
+                Err(_) => return Err(ManifestProbe::Unreachable),
             }
         }
         _ => {}
     }
+    Ok((host, token))
+}
+
+async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
+    let client = reqwest::Client::new();
+    let (host, token) = match registry_auth(&client, ref_).await {
+        Ok(v) => v,
+        Err(p) => return p,
+    };
     let url = format!("https://{}/v2/{}/manifests/{}", host, ref_.repo, ref_.tag);
-    let mut req = client.head(&url).timeout(Duration::from_secs(8)).header("accept", accept);
+    let mut req = client.head(&url).timeout(Duration::from_secs(8)).header("accept", MANIFEST_ACCEPT);
     if !token.is_empty() {
         req = req.header("authorization", format!("Bearer {token}"));
     }
@@ -178,6 +189,54 @@ async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
         }
         Err(_) => ManifestProbe::Unreachable,
     }
+}
+
+/// GET 指定 tag 的 manifest，返回顶层 digest +（多架构 index 时）各平台子 manifest 的 digest。
+/// 用于「是否有新版本」判定：本地 repo_digests 常记录平台子 manifest digest，而 HEAD 只拿得到
+/// 顶层 index digest，二者直接比较会永远不等 → 假阳性。取回子 digest 后按「命中任一」判定即修正。
+async fn fetch_manifest_digests(ref_: &ImageRef) -> Result<(String, Vec<String>), ManifestProbe> {
+    let client = reqwest::Client::new();
+    let (host, token) = registry_auth(&client, ref_).await?;
+    let url = format!("https://{}/v2/{}/manifests/{}", host, ref_.repo, ref_.tag);
+    let mut req = client.get(&url).timeout(Duration::from_secs(8)).header("accept", MANIFEST_ACCEPT);
+    if !token.is_empty() {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let r = match req.send().await {
+        Ok(r) => r,
+        Err(_) => return Err(ManifestProbe::Unreachable),
+    };
+    if r.status() == 404 {
+        return Err(ManifestProbe::Missing);
+    }
+    if !r.status().is_success() {
+        return Err(ManifestProbe::Unreachable);
+    }
+    let top = match r.headers().get("docker-content-digest").and_then(|d| d.to_str().ok()) {
+        Some(d) if !d.is_empty() => d.to_string(),
+        _ => return Err(ManifestProbe::Unreachable),
+    };
+    let mut children = Vec::new();
+    if let Ok(body) = r.json::<serde_json::Value>().await {
+        if let Some(arr) = body.get("manifests").and_then(|m| m.as_array()) {
+            for m in arr {
+                if let Some(d) = m.get("digest").and_then(|x| x.as_str()) {
+                    if !d.is_empty() {
+                        children.push(d.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok((top, children))
+}
+
+/// 纯函数（可单测）：本地 repo_digests 是否命中该 tag 当前的 digest 集合
+/// （顶层 index digest 或任一平台子 manifest digest）。命中即视为已是最新。
+fn tag_digests_match_local(top: &str, children: &[String], local: &[String]) -> bool {
+    let mut needles: Vec<String> = children.iter().map(|c| format!("@{c}")).collect();
+    needles.push(format!("@{top}"));
+    local.iter().any(|ld| needles.iter().any(|n| ld.ends_with(n)))
 }
 
 // ---------- 版本回退（对齐 resolveInstanceImage） ----------
@@ -596,8 +655,8 @@ async fn check_remote_image_newer() -> Option<bool> {
     match docker().inspect_image(&image, None::<InspectImageOptions>).await {
         Err(_) => {
             // 本地没有：远程存在 → 有新版本可拉；不可达/确认缺失 → 未知
-            match probe_manifest(&ref_).await {
-                ManifestProbe::Ok(_) => Some(true),
+            match fetch_manifest_digests(&ref_).await {
+                Ok(_) => Some(true),
                 _ => None,
             }
         }
@@ -606,8 +665,9 @@ async fn check_remote_image_newer() -> Option<bool> {
             if digests.is_empty() {
                 return None; // 本地自建镜像，无从比较
             }
-            match probe_manifest(&ref_).await {
-                ManifestProbe::Ok(digest) => Some(!digests.iter().any(|d| d.ends_with(&format!("@{digest}")))),
+            // 命中顶层 index digest 或任一平台子 manifest digest 即视为最新，避免假阳性
+            match fetch_manifest_digests(&ref_).await {
+                Ok((top, children)) => Some(!tag_digests_match_local(&top, &children, &digests)),
                 _ => None,
             }
         }
@@ -658,6 +718,42 @@ mod tests {
     #[test]
     fn parse_image_ref_empty() {
         assert!(parse_image_ref("").is_none());
+    }
+
+    #[test]
+    fn tag_digest_match_local_hits_child_manifest() {
+        // 本地记录平台子 manifest digest，仓库 tag 顶层是 index digest：旧逻辑会假阳性判为"有新版本"。
+        // 新逻辑命中子 digest → 视为最新（返回 true）。
+        let top = "sha256:indexaaa";
+        let children = vec!["sha256:amd64bbb".to_string(), "sha256:arm64ccc".to_string()];
+        let local = vec!["ghcr.io/sunnymoremore/zhiwei-wechat@sha256:arm64ccc".to_string()];
+        assert!(tag_digests_match_local(top, &children, &local));
+    }
+
+    #[test]
+    fn tag_digest_match_local_hits_top_index() {
+        let top = "sha256:indexaaa";
+        let children = vec!["sha256:amd64bbb".to_string()];
+        let local = vec!["...zhiwei-wechat@sha256:indexaaa".to_string()];
+        assert!(tag_digests_match_local(top, &children, &local));
+    }
+
+    #[test]
+    fn tag_digest_match_local_flags_genuinely_old_image() {
+        // 本地是旧 tag 推上来的 digest，既非现顶层也非现子 manifest → 判为有新版本（返回 false）。
+        let top = "sha256:newindex";
+        let children = vec!["sha256:newamd64".to_string(), "sha256:newarm64".to_string()];
+        let local = vec!["...zhiwei-wechat@sha256:oldchild".to_string()];
+        assert!(!tag_digests_match_local(top, &children, &local));
+    }
+
+    #[test]
+    fn tag_digest_match_local_single_manifest() {
+        // 单架构：无子 manifest，仅比顶层。
+        let top = "sha256:single";
+        let children: Vec<String> = vec![];
+        assert!(tag_digests_match_local(top, &children, &vec!["repo@sha256:single".to_string()]));
+        assert!(!tag_digests_match_local(top, &children, &vec!["repo@sha256:other".to_string()]));
     }
 
     #[test]
