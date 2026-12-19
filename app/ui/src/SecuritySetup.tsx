@@ -1,6 +1,5 @@
-// First-run security wizard. Shown right after sign-in while the account still uses the
-// shipped default password. Differentiated from a plain banner/modal: a focused, full-screen
-// three-step flow with a live strength meter and explicit risk acknowledgement.
+// 首次运行安全向导。在账号仍使用镜像内置默认密码、登录后立即展示。
+// 与普通横幅/弹窗区分：聚焦式全屏三步流程，含实时强度反馈与明确的风险确认。
 import { useState } from 'react';
 import { api } from './client';
 import { useAuth } from './session';
@@ -9,7 +8,7 @@ import { IcShield, IcCheck, IcAlert } from './glyphs';
 
 type Step = 0 | 1 | 2;
 
-/** Score 0..4 from password shape. Pure helper so it can be unit-tested. */
+/** 依密码形态给出 0..4 分。纯函数，便于单测。 */
 export function passwordStrength(pw: string): { score: number; label: string } {
   if (!pw) return { score: 0, label: '' };
   let score = 0;
@@ -17,11 +16,11 @@ export function passwordStrength(pw: string): { score: number; label: string } {
   if (pw.length >= 12) score++;
   if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score++;
   if (/\d/.test(pw) && /[^A-Za-z0-9]/.test(pw)) score++;
-  const labels = ['Too short', 'Weak', 'Fair', 'Good', 'Strong'];
+  const labels = ['太短', '弱', '中', '良', '强'];
   return { score, label: labels[score] };
 }
 
-const STEPS = ['Welcome', 'Set password', 'Done'];
+const STEPS = ['欢迎', '设置密码', '完成'];
 
 export function SecuritySetup() {
   const { user, logout } = useAuth();
@@ -41,11 +40,11 @@ export function SecuritySetup() {
     setError('');
     try {
       await api.changePassword(current, next);
-      // Password updated; briefly show the finished state, then reload the whole page so session info (mustChangePassword) refreshes.
+      // 密码已更新：短暂展示完成态，随后整页刷新以刷新会话信息（mustChangePassword）。
       setStep(2);
       setTimeout(() => window.location.reload(), 1100);
     } catch (e: any) {
-      setError(e?.message || 'Could not update the password');
+      setError(e?.message || '密码更新失败，请重试');
     } finally {
       setBusy(false);
     }
@@ -60,11 +59,11 @@ export function SecuritySetup() {
           </span>
           <div>
             <b>知微 · Zhiwei</b>
-            <span>First-run security setup</span>
+            <span>首次运行安全设置</span>
           </div>
         </div>
 
-        <div className="setup-steps" role="group" aria-label="Setup progress">
+        <div className="setup-steps" role="group" aria-label="设置进度">
           {STEPS.map((label, i) => (
             <div key={label} className={'setup-step' + (i === step ? ' active' : '') + (i < step ? ' done' : '')}>
               <span className="setup-dot">{i < step ? <IcCheck size={14} /> : i + 1}</span>
@@ -75,21 +74,20 @@ export function SecuritySetup() {
 
         {step === 0 && (
           <div className="setup-body">
-            <h1>Welcome, {user?.username}</h1>
+            <h1>你好，{user?.username}</h1>
             <p>
-              This panel currently uses the <b>default password</b> shipped with the image. Anyone who knows it can sign in and reach the
-              apps running here — including your chat accounts.
+              当前面板仍使用镜像内置的<b>默认密码</b>。任何知道它的人都能登录并访问这里运行的应用 —— 包括你的聊天账号。
             </p>
             <div className="setup-risk">
               <IcAlert size={18} />
-              <span>Set a private password now to protect your sessions before you start using the panel.</span>
+              <span>请立即设置一个私有密码，保护你的登录会话后再开始使用面板。</span>
             </div>
             <div className="setup-actions">
               <button type="button" className="btn btn-primary" onClick={() => setStep(1)}>
-                Set my password
+                设置我的密码
               </button>
               <button type="button" className="btn" onClick={() => void logout()}>
-                Sign out
+                退出登录
               </button>
             </div>
           </div>
@@ -97,28 +95,28 @@ export function SecuritySetup() {
 
         {step === 1 && (
           <div className="setup-body">
-            <h1>Create a new password</h1>
-            <PasswordInput placeholder="Current password" autoComplete="current-password" value={current} onChange={setCurrent} />
-            <PasswordInput placeholder="New password (8+ characters)" autoComplete="new-password" value={next} onChange={setNext} />
+            <h1>创建新密码</h1>
+            <PasswordInput placeholder="当前密码" autoComplete="current-password" value={current} onChange={setCurrent} />
+            <PasswordInput placeholder="新密码（至少 8 位）" autoComplete="new-password" value={next} onChange={setNext} />
             <div className="setup-strength" aria-live="polite">
               <div className="setup-strength-track">
                 <div className={'setup-strength-fill s' + strength.score} style={{ width: `${(strength.score / 4) * 100}%` }} />
               </div>
               <span className={'setup-strength-label s' + strength.score}>{strength.label || '—'}</span>
             </div>
-            <PasswordInput placeholder="Confirm new password" autoComplete="new-password" value={confirm} onChange={setConfirm} />
-            {confirm.length > 0 && !match && <div className="setup-error">Passwords do not match</div>}
+            <PasswordInput placeholder="再次输入新密码" autoComplete="new-password" value={confirm} onChange={setConfirm} />
+            {confirm.length > 0 && !match && <div className="setup-error">两次输入的密码不一致</div>}
             <label className="setup-ack">
               <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} />
-              <span>I understand the default password must be replaced to keep my account safe.</span>
+              <span>我已知晓：必须替换默认密码才能保障账号安全。</span>
             </label>
             {error && <div className="setup-error">{error}</div>}
             <div className="setup-actions">
               <button type="button" className="btn" onClick={() => setStep(0)}>
-                Back
+                返回
               </button>
               <button type="button" className="btn btn-primary" disabled={!canAdvance || busy || !current} onClick={() => void submit()}>
-                {busy ? 'Saving…' : 'Save and continue'}
+                {busy ? '保存中…' : '保存并继续'}
               </button>
             </div>
           </div>
@@ -129,10 +127,10 @@ export function SecuritySetup() {
             <span className="setup-done-icon">
               <IcCheck size={40} />
             </span>
-            <h1>You're all set</h1>
-            <p>Your password has been updated. Redirecting to your workspace…</p>
+            <h1>已设置完成</h1>
+            <p>你的密码已更新，正在跳转到工作台…</p>
             <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
-              Continue
+              继续
             </button>
           </div>
         )}
