@@ -99,14 +99,23 @@ services:
     # 需要升级到最新镜像：先 docker compose pull 再 docker compose up -d。
     # Rust 单二进制直接做入口不是合格的 PID 1（不回收僵尸进程、不转发信号）：交给 docker-init 处理。
     init: true
-    # 加固：禁止提权 + 限制进程数，防面板被攻破后 fork 炸弹/提权放大（docker.sock 挂载仍等同宿主 root，
-    # 根本防线是「应用增删仅限系统管理员、docker API 不暴露给前端」，这里只是纵深防御）。
+    # 运行身份：root(uid 0)。面板必须读写挂载进来的 docker.sock 才能创建/管理应用容器。
+    # Linux 上该 socket 通常 root:docker（各发行版 GID 不一），macOS Docker Desktop 上是 root:root、
+    # 且无 docker 组映射——镜像默认非 root(uid 1000) 在 macOS 必然 EACCES，新用户开箱即失败。
+    # 这里显式用 root 覆盖镜像的 USER 1000:1000，跨平台通吃；如需回退非 root，设 .env 的 ZW_PANEL_USER。
+    # 鉴于 docker.sock 本身已等同宿主 root，非 root 运行并无实质安全收益，
+    # 根本防线是「应用增删仅限系统管理员、docker API 不暴露给前端」。
+    user: "${ZW_PANEL_USER:-0:0}"
+    # 加固：禁止提权 + 限制进程数，防面板被攻破后 fork 炸弹/提权放大（见上方信任边界说明）。
     security_opt:
       - no-new-privileges:true
-    # 丢弃所有 Linux capability：面板以非 root(PUID=1000) 运行、经 docker.sock 文件走 Docker API、
-    # 监听 8080(>1024 特权端口)，本就不需要任何 capability；清空可缩小子容器被攻破后的能力面。
+    # 丢弃大部分 Linux capability：面板经 docker.sock 走 Docker API、监听 8080，本身用不到它们。
+    # 例外 DAC_OVERRIDE：root 需跨 owner 读写挂载的数据目录 ./zw-data（owner 随宿主/平台而异，
+    # 不一定是 0），cap_drop ALL 会连带去掉它，故显式加回，否则 registry.json 可能只读。
     cap_drop:
       - ALL
+    cap_add:
+      - DAC_OVERRIDE
     pids_limit: 512
     # 面板内存上限：正常远低于此值；异常内存泄漏时容器会被 OOM 杀掉并由 restart 策略拉起，
     # 避免拖垮整台 NAS。应用容器的限额由面板按 ZW_INSTANCE_MEM_* 单独注入，互不影响。
