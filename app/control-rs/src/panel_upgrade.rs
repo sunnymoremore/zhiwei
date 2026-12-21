@@ -509,6 +509,21 @@ async fn launch_updater(explicit_target: Option<String>, allow_downgrade: bool) 
             history.stable_image = tag;
         }
     }
+    // 稳定版镜像本地缺失时预先拉取：确保升级失败能直接自动回滚到稳定版（而不是退回旧 snapshot）。
+    // best-effort：拉取失败不阻塞升级，回滚时仍会回退 old_image_id 保底。
+    if !history.stable_image.is_empty()
+        && !history.stable_image.starts_with("sha256:")
+        && d.inspect_image(
+            &history.stable_image,
+            None::<bollard::query_parameters::InspectImageOptions>,
+        ).await.is_err()
+    {
+        tracing::info!(image = %history.stable_image, "升级前预拉稳定版镜像（供失败回滚）");
+        crate::journal::append_panel("INFO", &format!("[升级] 预拉稳定版镜像 {}（供失败回滚）", history.stable_image));
+        if let Err(e) = pull_image_ref(&history.stable_image).await {
+            tracing::warn!(image = %history.stable_image, error = %e, "[updater] 预拉稳定版失败，失败时将回退升级前镜像");
+        }
+    }
     history.previous_version = current_version.clone();
     history.previous_image = current_ref.clone();
     history.data_snapshot = snapshot_data_before_upgrade().or(history.data_snapshot);
