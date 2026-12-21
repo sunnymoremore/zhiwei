@@ -94,7 +94,7 @@ fn quarantine_legacy(path: &Path) {
         return;
     }
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("zhiwei.sqlite");
-    let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
     let dest = path.with_file_name(format!("{name}.node-legacy-{ts}"));
     match std::fs::rename(path, &dest) {
         Ok(_) => {
@@ -290,9 +290,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 导入幂等：sqlite 里已有文档一律跳过，绝不拿 JSON 覆盖 sqlite 里的新数据。
-    /// 场景：sqlite 运行一段时间后（JSON 镜像可能因故偏旧），重启不得用旧 JSON 回灌。
+    /// 1.0.0 直接跨版本升到 1.2.0 的迁移演练：1.0.0 是纯 JSON 主存（6 个文件），
+    /// 1.1.0 起 SQLite 为默认主存。首启必须把 6 份 JSON 原样导入 SQLite，且不受
+    /// Node 时代同名遗留 zhiwei.sqlite 干扰；之后 SQLite 与 JSON 镜像双写，
+    /// 因此回退 1.0.0/1.0.1 再升级也不会丢数据。
     #[test]
+    fn direct_1_0_0_to_1_2_0_json_to_sqlite_migration() {
+        use rusqlite::Connection;
+        let dir = tmp_dir("jump100");
+        let samples = [
+            (DOC_REGISTRY, "registry.json", json!({"schema": "zhiwei-1", "users": [{"username": "admin"}], "apps": [{"id": "a1", "name": "微信"}]})),
+            (DOC_SCHEDULED, "scheduled-sends.json", json!({"a1": [{"id": "s1", "text": "早安"}]})),
+            (DOC_HISTORY, "auto-reply-history.json", json!({"a1": [{"msg": "hi"}]})),
+            (DOC_STYLE, "style-samples.json", json!({"a1": [{"style": "温和"}]})),
+            (DOC_SESSIONS, "auth-sessions.zw.json", json!({"tok": {"username": "admin"}})),
+            (DOC_CLIPBOARD, "clipboard-history.zw.json", json!({"items": [{"text": "hello"}]})),
+        ];
+        for (_, file, val) in &samples {
+            std::fs::write(dir.join(file), serde_json::to_string(val).unwrap()).unwrap();
+        }
+        // Node 时代遗留同名库（结构不同），必须被隔离而不是被误读
+        {
+            let conn = Connection::open(dir.join("zhiwei.sqlite")).unwrap();
+            conn.execute_batch("CREATE TABLE docs (name TEXT PRIMARY KEY, data TEXT NOT NULL);").unwrap();
+            conn.execute("INSERT INTO docs(name, data) VALUES('registry', '{\"stale\": true}')", []).unwrap();
+        }
+        let mut cfg = Config::with_data_dir(dir.clone());
+        cfg.store_backend = StoreBackend::Sqlite;
+        let s = open(&cfg).unwrap();
+        for (doc, _, expected) in &samples {
+            assert_eq!(s.load_doc(doc).unwrap().as_ref(), Some(expected), "文档 {doc} 必须完整迁移到 SQLite");
+        }
+        let c = Connection::open(dir.join("zhiwei.sqlite")).unwrap();
+        let ver: String = c.query_row("SELECT v FROM meta WHERE k = 'schema_version'", [], |r| r.get(0)).unwrap();
+        assert_eq!(ver, sqlite::SCHEMA_VERSION);
+        assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".node-legacy-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// 导入幂等（内容哈希水印）：
     ///  - JSON 文件未变时重启不得用旧 JSON 回灌 sqlite（运行期 sqlite 已推进）；
     ///  - JSON 变了必须重新导入——回滚场景（导入过 → 回退旧版本继续写 JSON → 再升级）

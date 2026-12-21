@@ -106,6 +106,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/feedback/issue", post(routes_feedback::issue))
         .route("/api/admin/openapi.json", get(routes_ops::openapi))
         .route("/api/admin/panel/upgrade", post(routes_ops::panel_upgrade))
+        .route("/api/admin/panel/rollback-stable", post(routes_ops::panel_rollback_stable))
         .route("/api/admin/panel/upgrade-result", get(routes_ops::panel_upgrade_result))
         .route("/api/admin/panel/auto-upgrade", get(routes_ops::panel_auto_upgrade_get).post(routes_ops::panel_auto_upgrade_set))
         .route("/api/admin/inspect", get(routes_ops::inspect))

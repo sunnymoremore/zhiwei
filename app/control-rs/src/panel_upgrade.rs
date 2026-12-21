@@ -119,6 +119,91 @@ struct UpdaterSpec {
     new_image: String,
     /// 旧镜像 ID（回滚用）。
     old_image_id: String,
+    /// 升级前最近一次正式版的镜像引用（snapshot 失败/回滚优先目标）。
+    stable_image: String,
+    /// 对应的正式版版本号。
+    stable_version: String,
+}
+
+/// 升级历史（随数据卷持久化）：记录升级前稳定版与数据快照，供 snapshot 回滚用。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct UpgradeHistory {
+    /// 最近一次已知正式版版本号（如 1.1.0）。
+    stable_version: String,
+    /// 对应镜像引用（tag 或 ID，优先 tag 以便本地缺失时可重新拉取）。
+    stable_image: String,
+    /// 本次升级前的版本号。
+    previous_version: String,
+    /// 本次升级前的镜像引用。
+    previous_image: String,
+    /// 升级前数据快照相对数据目录的路径（如 .zw-pre-upgrade/20261222-010000）。
+    data_snapshot: Option<String>,
+    updated_at_ms: u64,
+}
+
+fn upgrade_history_file() -> std::path::PathBuf {
+    upgrade_state_file().with_file_name("panel-upgrade-history.json")
+}
+
+fn read_history() -> UpgradeHistory {
+    std::fs::read_to_string(upgrade_history_file())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn write_history(h: &UpgradeHistory) {
+    let path = upgrade_history_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(json) = serde_json::to_string_pretty(h) {
+        if std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+            tracing::warn!("[updater] 写入升级历史失败（回滚信息可能缺失）");
+        }
+    }
+}
+
+/// 升级前给面板数据目录的 6 个 JSON 文档做轻量快照（保持最近 3 份）。
+/// 目的：跨版本迁移若引入破坏性变更，可人工从快照还原；正常回滚不自动还原快照，
+/// 因为 1.1.0 起 SQLite 主存 + JSON 镜像双写，当前数据本身就能被旧版读取。
+fn snapshot_data_before_upgrade() -> Option<String> {
+    let panel_data = std::env::var("PANEL_DATA").unwrap_or_else(|_| "/data/registry.json".into());
+    let data_dir = std::path::Path::new(&panel_data).parent()?;
+    let root = data_dir.join(".zw-pre-upgrade");
+    let _ = std::fs::create_dir_all(&root);
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let dest = root.join(&stamp);
+    let mut copied = 0usize;
+    for doc in crate::store::ALL_DOCS {
+        let Ok(src) = crate::store::json::JsonDocStore::file_for(data_dir, doc) else { continue };
+        if src.is_file() {
+            if std::fs::copy(&src, dest.join(src.file_name().unwrap_or_default())).is_ok() {
+                copied += 1;
+            }
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    // 轮转：只保留最近 3 份
+    let mut dirs: Vec<_> = std::fs::read_dir(&root)
+        .ok()
+        .map(|it| it.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect())
+        .unwrap_or_default();
+    dirs.sort();
+    while dirs.len() > 3 {
+        let old = dirs.remove(0);
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    crate::journal::append_panel("INFO", &format!("[升级] 已备份升级前 {copied} 个 JSON 文档到 .zw-pre-upgrade/{stamp}"));
+    Some(format!(".zw-pre-upgrade/{stamp}"))
+}
+
+/// 当前运行版是否为正式版（dev / snapshot / 无法解析均视为非稳定版）。
+fn is_stable_version(v: &str) -> bool {
+    crate::release::parse_version(v).map(|(_, pre)| pre.is_none()).unwrap_or(false)
 }
 
 /// env 数组 → map（保留最后一个同名值）。
@@ -243,6 +328,21 @@ async fn pull_image_ref(image_ref: &str) -> Result<(), String> {
 /// `target`：可选的显式目标 tag（如 `1.2.0-snapshot`）——用于发布预览 / 快照迭代：
 /// 绕过「更新检查的 latest」（正式版运行时看不到 prerelease tag），版本保护仍生效。
 pub async fn trigger(target: Option<String>) -> Result<UpgradeStart, String> {
+    trigger_inner(target, false).await
+}
+
+/// 手动回滚到升级前最近一次稳定版（snapshot 出问题时用）：允许降级，跳过版本保护。
+/// 仅系统管理员可调用（由路由层保证）。
+pub async fn trigger_rollback_stable() -> Result<UpgradeStart, String> {
+    let h = read_history();
+    if !is_stable_version(&h.stable_version) {
+        return Err("未记录升级前的稳定版本，请使用「指定版本升级」手动选择正式版镜像".into());
+    }
+    let ver = h.stable_version.trim_start_matches('v').to_string();
+    trigger_inner(Some(ver), true).await
+}
+
+async fn trigger_inner(target: Option<String>, allow_downgrade: bool) -> Result<UpgradeStart, String> {
     if UPDATE_IN_FLIGHT.load(Ordering::SeqCst) {
         return Err("面板升级已在进行中，请稍候".into());
     }
@@ -254,7 +354,7 @@ pub async fn trigger(target: Option<String>) -> Result<UpgradeStart, String> {
         UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
     });
 
-    match launch_updater(target).await {
+    match launch_updater(target, allow_downgrade).await {
         Ok(start) => Ok(start),
         Err(e) => {
             UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
@@ -263,7 +363,7 @@ pub async fn trigger(target: Option<String>) -> Result<UpgradeStart, String> {
     }
 }
 
-async fn launch_updater(explicit_target: Option<String>) -> Result<UpgradeStart, String> {
+async fn launch_updater(explicit_target: Option<String>, allow_downgrade: bool) -> Result<UpgradeStart, String> {
     let Some(d) = docker_opt() else {
         return Err("docker.sock 不可用，无法升级面板".into());
     };
@@ -346,9 +446,25 @@ async fn launch_updater(explicit_target: Option<String>) -> Result<UpgradeStart,
             if tag.contains('/') { None } else { Some(tag.to_string()) }
         })
         .unwrap_or_default();
-    guard_not_downgrade(&crate::release::panel_version(), &target_tag)?;
-    tracing::info!(image = %target, "面板自升级：镜像已拉取，派生 updater 容器重建面板");
-    crate::journal::append_panel("INFO", &format!("面板自升级：{target} 已拉取，派生 updater 容器重建面板（数据 / 登录保留）"));
+    if !allow_downgrade {
+        guard_not_downgrade(&crate::release::panel_version(), &target_tag)?;
+    } else {
+        crate::journal::append_panel("INFO", &format!("面板手动回滚：{target}（允许降级，跳过版本保护）"));
+    }
+    // 记录升级前稳定版与数据快照：snapshot 失败自动回滚 / 手动回滚都据此回到稳定版本。
+    let current_version = crate::release::panel_version();
+    let mut history = read_history();
+    if is_stable_version(&current_version) {
+        history.stable_version = current_version.clone();
+        history.stable_image = current_ref.clone();
+    }
+    history.previous_version = current_version.clone();
+    history.previous_image = current_ref.clone();
+    history.data_snapshot = snapshot_data_before_upgrade().or(history.data_snapshot);
+    history.updated_at_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    write_history(&history);
+    tracing::info!(image = %target, stable = %history.stable_version, "面板自升级：镜像已拉取，派生 updater 容器重建面板");
+    crate::journal::append_panel("INFO", &format!("面板自升级：{target} 已拉取，派生 updater 容器重建面板（回滚稳定版：{}，数据 / 登录保留）", history.stable_version));
 
     // 抓 docker.sock 的 bind（宿主路径因平台而异），原样透传给 helper。
     let all_binds = inspect.host_config.as_ref().and_then(|h| h.binds.clone()).unwrap_or_default();
@@ -380,6 +496,8 @@ async fn launch_updater(explicit_target: Option<String>) -> Result<UpgradeStart,
         panel_name: panel_name.clone(),
         new_image: target.clone(),
         old_image_id: old_image_id.clone(),
+        stable_image: history.stable_image.clone(),
+        stable_version: history.stable_version.clone(),
     };
     let spec_json = serde_json::to_string(&spec).map_err(|e| format!("序列化升级规格失败：{e}"))?;
 
@@ -825,34 +943,55 @@ pub async fn run_updater() {
             message: format!("面板已升级到 {version_tag}"),
         });
     } else {
-        // 升级失败：回滚旧镜像并落盘失败结果（前端重启后可提示）。
+        // 升级失败：优先回滚到升级前最近一次稳定版（snapshot 场景），失败再回退升级前镜像。
+        // 预构建的旧规格走秒级恢复；稳定版镜像本地缺失时 recreate_body 会 inspect 失败并自动退到下一候选。
+        let mut candidates: Vec<(String, Option<ContainerCreateBody>)> = Vec::new();
+        if !is_stable_version(&version_tag)
+            && !spec.stable_image.is_empty()
+            && spec.stable_image != spec.old_image_id
+        {
+            candidates.push((spec.stable_image.clone(), None));
+        }
         if !spec.old_image_id.is_empty() {
-            // 优先用预构建的旧规格（秒级恢复）；没有时运行时构建一次。
-            let res = match old_body {
+            candidates.push((spec.old_image_id.clone(), old_body));
+        }
+        let mut recovered = None;
+        let mut last_err = String::new();
+        for (img_ref, prebuilt) in candidates {
+            let res = match prebuilt {
                 Some(b) => apply_body(d, &inspect, b, &spec.panel_name).await,
-                None => match recreate_body(d, &inspect, &spec.old_image_id, &old_baked).await {
+                None => match recreate_body(d, &inspect, &img_ref, &old_baked).await {
                     Ok(b) => apply_body(d, &inspect, b, &spec.panel_name).await,
                     Err(e) => Err(e),
                 },
             };
-            match res {                Ok(_) => {
-                    tracing::error!("[updater] 已回滚到旧版本面板（升级失败）");
-                    write_result_state(&UpgradeResultState {
-                        version: version_tag.clone(),
-                        status: "rolled_back".into(),
-                        at_ms: now_ms,
-                        message: format!("升级到 {version_tag} 失败，已自动回滚到原版本"),
-                    });
-                }
+            match res {
+                Ok(_) => { recovered = Some(img_ref); break; }
                 Err(e) => {
-                    tracing::error!(error = %e, "[updater] 回滚失败，请手动 docker compose up -d 恢复");
-                    write_result_state(&UpgradeResultState {
-                        version: version_tag.clone(),
-                        status: "failed".into(),
-                        at_ms: now_ms,
-                        message: format!("升级到 {version_tag} 且回滚失败，请手动 docker compose up -d 恢复"),
-                    });
+                    tracing::warn!(image = %img_ref, error = %e, "[updater] 回滚候选失败，尝试下一个");
+                    last_err = e;
                 }
+            }
+        }
+        match recovered {
+            Some(img_ref) => {
+                tracing::error!(image = %img_ref, "[updater] 已回滚到原版本面板（升级失败）");
+                crate::journal::append_panel("INFO", &format!("[升级] 失败已自动回滚到 {img_ref}"));
+                write_result_state(&UpgradeResultState {
+                    version: version_tag.clone(),
+                    status: "rolled_back".into(),
+                    at_ms: now_ms,
+                    message: format!("升级到 {version_tag} 失败，已自动回滚到原版本"),
+                });
+            }
+            None => {
+                tracing::error!(error = %last_err, "[updater] 回滚失败，请手动 docker compose up -d 恢复");
+                write_result_state(&UpgradeResultState {
+                    version: version_tag.clone(),
+                    status: "failed".into(),
+                    at_ms: now_ms,
+                    message: format!("升级到 {version_tag} 且回滚失败，请手动 docker compose up -d 恢复"),
+                });
             }
         }
     }
@@ -1109,6 +1248,16 @@ mod tests {
     }
 
     #[test]
+    fn stable_version_detection_for_rollback() {
+        assert!(is_stable_version("1.1.0"));
+        assert!(is_stable_version("1.2.0"));
+        assert!(!is_stable_version("1.2.0-snapshot"));
+        assert!(!is_stable_version("1.2.0-snapshot.3"));
+        assert!(!is_stable_version("dev"));
+        assert!(!is_stable_version("latest"));
+    }
+
+    #[test]
     fn auto_upgrade_requires_stable_current_and_target() {
         assert!(auto_eligible("1.1.0", "1.2.0"));
         assert!(!auto_eligible("1.2.0-snapshot", "1.2.0"));
@@ -1174,11 +1323,14 @@ mod tests {
             panel_name: "zhiwei-panel".into(),
             new_image: "ghcr.io/sunnymoremore/zhiwei-panel:1.0.1".into(),
             old_image_id: "sha256:abc".into(),
+            stable_image: "ghcr.io/sunnymoremore/zhiwei-panel:1.0.0".into(),
+            stable_version: "1.0.0".into(),
         };
         let json = serde_json::to_string(&spec).unwrap();
         let back: UpdaterSpec = serde_json::from_str(&json).unwrap();
         assert_eq!(back.panel_name, spec.panel_name);
         assert_eq!(back.new_image, spec.new_image);
         assert_eq!(back.old_image_id, spec.old_image_id);
+        assert_eq!(back.stable_version, "1.0.0");
     }
 }

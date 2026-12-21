@@ -74,6 +74,17 @@ pub async fn panel_upgrade(
         .map_err(ApiError::BadRequest)
 }
 
+/// POST /api/admin/panel/rollback-stable —— 回滚到升级前最近一次稳定版（snapshot 出问题时用，允许降级）。
+pub async fn panel_rollback_stable(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+) -> ApiResult<Json<crate::panel_upgrade::UpgradeStart>> {
+    crate::panel_upgrade::trigger_rollback_stable()
+        .await
+        .map(Json)
+        .map_err(ApiError::BadRequest)
+}
+
 /// GET /api/admin/panel/upgrade-result —— 最近一次升级结果（面板重启后前端据此提示）。
 pub async fn panel_upgrade_result(
     State(_s): State<Arc<AppState>>,

@@ -24,6 +24,7 @@
     1. 关于页「指定版本升级」输入确切 tag，或 `POST /api/admin/panel/upgrade` body `{"target": "1.2.0-snapshot.2"}`——后端按 `<repository>:<确切 tag>` 精确拉取并重建面板（不回退 `:latest`）；
     2. 把部署目录 `docker-compose.yml` 的 `panel` 镜像 pin 到确切 tag，再执行 `docker compose pull panel && docker compose up -d --no-deps panel`（或 `docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.0-snapshot.2`）。
   - 版本保护（拒绝降级 / 重复升级）对快照同样生效：`1.2.0 → 1.2.0-snapshot` 会被拒绝（降级），`1.2.0-snapshot.1 → 1.2.0-snapshot.2` 放行。
+- **snapshot 回滚保障**：每次升级前记录「最近一次正式版镜像」到 `panel-upgrade-history.json`，并把 6 个 JSON 文档快照到 `.zw-pre-upgrade/`（保留最近 3 份）；snapshot 升级失败时优先自动回滚到该稳定版（不可用再回退升级前镜像）；运行时也可点关于页「回滚到稳定版」或调 `POST /api/admin/panel/rollback-stable` 手动降级。1.0.0 直跳 1.2.0 的 JSON→SQLite 迁移与回滚数据保障见 [docs/upgrade-data-migration.md](docs/upgrade-data-migration.md)。
 - **GitHub Release**：正式版发正式 Release；snapshot 可发 `prerelease` 标记的 Release（或只推镜像不发 Release，按需）。
 - **镜像构建**：snapshot 镜像 `APP_VERSION=1.2.0-snapshot.2` 由构建参数注入，多架构清单只合并到 `x.y.z-snapshot[.N]`，**绝不合并进 `latest` / `x.y.z`**。
 

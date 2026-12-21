@@ -114,10 +114,10 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
           if (pollRef.current) window.clearInterval(pollRef.current);
           pollRef.current = null;
           setPhase('done');
-          setPhaseNote(`面板已升级到 ${v.current} 并重新就绪`);
+          setPhaseNote(`面板已切换到 ${v.current} 并重新就绪`);
           // 刷新版本信息
           api.getVersion().then(setInfo).catch(() => {});
-          toast(`升级完成：面板已更新到 ${v.current}`, 'ok');
+          toast(`已完成：面板当前为 ${v.current}`, 'ok');
           return;
         }
         // 版本端点可达但不是目标版本——可能仍在旧容器，继续等
@@ -178,6 +178,32 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
       setPhase('failed');
       setPhaseNote(e.message || '升级启动失败');
       toast(e.message || '升级启动失败', 'error');
+    }
+  };
+
+  /** 回滚到升级前最近稳定版（仅当当前跑 snapshot 时显示）：允许降级，由后端读取升级历史。 */
+  const startRollbackStable = async () => {
+    const ok = await confirm({
+      title: '回滚到升级前的稳定版？',
+      body: '将按升级前记录的正式版镜像重建面板（允许降级，数据与登录保留；1.1.0 起 SQLite 主存 + JSON 镜像双写，无需还原数据）。期间面板会中断约十几秒并自动重启，页面会等待其恢复。',
+      confirmText: '开始回滚',
+    });
+    if (!ok) return;
+    setPhase('starting');
+    setTargetVersion('');
+    setPhaseNote('正在拉取升级前稳定版镜像并派生升级容器…');
+    try {
+      const r = await api.panelRollbackStable();
+      if (!r.ok) throw new Error(r.message || '回滚启动失败');
+      setPhase('restarting');
+      setPhaseNote('稳定版镜像已就绪，面板即将重建重启…');
+      toast('回滚已开始，正在等待面板重启…', 'info');
+      const idx = r.target.lastIndexOf(':');
+      waitForRestart(idx >= 0 ? r.target.slice(idx + 1) : r.target);
+    } catch (e: any) {
+      setPhase('failed');
+      setPhaseNote(e.message || '回滚启动失败');
+      toast(e.message || '回滚启动失败', 'error');
     }
   };
 
@@ -272,6 +298,11 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
                 />
                 <span>自动升级</span>
               </label>
+              {isAdmin && !upgrading && info?.current?.includes('snapshot') && (
+                <button type="button" className="btn btn-small" onClick={() => void startRollbackStable()}>
+                  回滚到稳定版
+                </button>
+              )}
               <button type="button" className="g-link upgrade-manual-toggle" onClick={() => setShowManual((v) => !v)}>
                 {showManual ? '收起手动命令' : '手动命令'}
               </button>

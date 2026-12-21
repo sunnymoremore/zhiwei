@@ -11,6 +11,7 @@
   - 镜像可推 `x.y.z-snapshot[.N]` tag，**可反复覆盖**；semver 语义 `x.y.z-snapshot < x.y.z`，同 base 快照按序号递增。
   - **检查更新 / 自动升级只认正式版**：无条件排除所有预发布 tag，运行在 snapshot 时同样不发现任何 snapshot；自动升级额外要求当前版与目标版均为正式版，未指定目标的一键升级不回退 `:latest`。
   - **snapshot 只能通过手动确切版本更新**：关于页「指定版本升级」或 `POST /api/admin/panel/upgrade` body `{"target": "x.y.z-snapshot.2"}` 按确切 tag 精确拉取镜像；也可在 compose 中 pin 确切 tag 后 `docker compose pull panel && docker compose up -d --no-deps panel`。版本保护（拒绝降级 / 重复升级）对快照同样生效。
+  - **snapshot 回滚保障与跨版本数据迁移**：升级前记录最近正式版镜像 + 6 个 JSON 文档快照（保留 3 份）；snapshot 升级失败优先自动回滚到稳定版，另有关于页「回滚到稳定版」/ `POST /api/admin/panel/rollback-stable` 显式降级入口。1.0.0 直跳 1.2.0 自动完成 JSON→SQLite 迁移（Node 遗留库隔离、哈希水印防回滚增量丢失），详见 `docs/upgrade-data-migration.md`。
 - **文件库深化：通用在线预览与文本编辑**：
   - 文件列表的预览（眼睛）按钮移到行首，且从"仅图片"扩展为图片 / 文本 / PDF / 音视频统一在线预览（fetch + Blob URL 实现，cookie 鉴权不受 octet-stream 下载头影响，后端零改动）；文本类支持在线编辑并保存（原名重新上传覆盖，复用既有上传端点）。
   - 私有目录与跨应用共享区的文件行均支持预览 / 编辑；预览设上限（文本 1MB、PDF 50MB、音视频 200MB），超限或二进制文件提示下载查看。

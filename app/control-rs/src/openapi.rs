@@ -235,6 +235,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/build", &["get"]),
     ("/api/admin/updates/latest", &["post"]),
     ("/api/admin/panel/upgrade", &["post"]),
+    ("/api/admin/panel/rollback-stable", &["post"]),
     ("/api/admin/panel/upgrade-result", &["get"]),
     ("/api/admin/panel/auto-upgrade", &["get", "post"]),
     ("/api/apps/{id}/im/status", &["get"]),

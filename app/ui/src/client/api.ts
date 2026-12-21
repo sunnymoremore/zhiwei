@@ -58,6 +58,7 @@ const sessionApi = {
       method: 'POST',
       ...(target ? { body: JSON.stringify({ target }) } : {}),
     }),
+  panelRollbackStable: () => sendRequest<UpgradeStart>('/api/admin/panel/rollback-stable', { method: 'POST' }),
   panelUpgradeResult: () => sendRequest<UpgradeResultState | null>('/api/admin/panel/upgrade-result'),
   autoUpgradeGet: () => sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade'),
   autoUpgradeSet: (enabled: boolean) =>
