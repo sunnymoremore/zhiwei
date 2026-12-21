@@ -34,7 +34,7 @@
 ## 3. 升级前与回滚保障
 
 ### 3.1 升级前自动记录（每次自升级都会执行）
-- **稳定版镜像记录**：`panel-upgrade-history.json`（随数据卷持久化）。当前运行正式版时更新 `stable_version` / `stable_image`；当前已是 snapshot 时沿用上一次记录的稳定版。同时记录 `previous_version` / `previous_image`。
+- **稳定版镜像记录**：`panel-upgrade-history.json`（随数据卷持久化）。当前运行正式版时更新 `stable_version` / `stable_image`；当前已是 snapshot 时沿用上一次记录的稳定版；若历史为空（存量 snapshot 实例），自动从本地镜像清单或远端 tag 补录最高正式版。本地缺失该稳定版镜像时升级前 best-effort 预拉，保证失败自动回滚能直接回到稳定版。同时记录 `previous_version` / `previous_image`。
 - **数据快照**：把 6 个 JSON 文档复制到 `<数据目录>/.zw-pre-upgrade/<时间戳>/`，保留最近 3 份。正常回滚**不自动还原快照**（避免丢掉 snapshot 期间的新数据）；只有在确认新版本做过破坏性数据迁移时，才需要人工从快照还原。
 
 ### 3.2 失败自动回滚
