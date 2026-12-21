@@ -206,6 +206,38 @@ fn is_stable_version(v: &str) -> bool {
     crate::release::parse_version(v).map(|(_, pre)| pre.is_none()).unwrap_or(false)
 }
 
+/// 从本地镜像清单找同仓库最高正式版 tag（离线可用；升级失败时网络可能不通）。
+async fn discover_local_stable(d: &bollard::Docker, repository: &str) -> Option<(String, String)> {
+    let prefix = format!("{repository}:");
+    let images = d
+        .list_images(None::<bollard::query_parameters::ListImagesOptions>)
+        .await
+        .ok()?;
+    let mut best: Option<(crate::release::SemverTuple, String, String)> = None;
+    for img in images {
+        for tag in img.repo_tags {
+            let Some(ver) = tag.strip_prefix(&prefix) else { continue };
+            let Some((base, None)) = crate::release::parse_version(ver) else { continue };
+            if best.as_ref().map_or(true, |(b, _, _)| base > *b) {
+                best = Some((base, ver.trim_start_matches('v').to_string(), tag.clone()));
+            }
+        }
+    }
+    best.map(|(_, ver, tag)| (ver, tag))
+}
+
+/// 补录稳定版：本地镜像优先，其次远端正式版 tag（供存量 snapshot 实例首次启用回滚能力）。
+async fn discover_stable_version(d: &bollard::Docker, repository: &str) -> Option<(String, String)> {
+    if let Some(hit) = discover_local_stable(d, repository).await {
+        return Some(hit);
+    }
+    let ver = crate::release::check_for_update().await.latest?;
+    if !is_stable_version(&ver) {
+        return None;
+    }
+    Some((ver.clone(), format!("{repository}:{ver}")))
+}
+
 /// env 数组 → map（保留最后一个同名值）。
 fn env_map(entries: Option<&Vec<String>>) -> HashMap<String, String> {
     let mut m = HashMap::new();
@@ -334,9 +366,22 @@ pub async fn trigger(target: Option<String>) -> Result<UpgradeStart, String> {
 /// 手动回滚到升级前最近一次稳定版（snapshot 出问题时用）：允许降级，跳过版本保护。
 /// 仅系统管理员可调用（由路由层保证）。
 pub async fn trigger_rollback_stable() -> Result<UpgradeStart, String> {
-    let h = read_history();
+    let mut h = read_history();
     if !is_stable_version(&h.stable_version) {
-        return Err("未记录升级前的稳定版本，请使用「指定版本升级」手动选择正式版镜像".into());
+        // 存量 snapshot 实例（升级前尚无历史记录）：从本地镜像 / 远端 tag 补录最高正式版
+        let d = docker_opt().ok_or("docker.sock 不可用，无法回滚".to_string())?;
+        let inspect = d.inspect_container(&panel_container(), None).await.ok();
+        let current_ref = inspect
+            .as_ref()
+            .and_then(|i| i.config.as_ref())
+            .and_then(|c| c.image.clone())
+            .unwrap_or_default();
+        let repository = repository_of(&current_ref);
+        let (ver, tag) = discover_stable_version(&d, &repository).await
+            .ok_or_else(|| "未发现可用的稳定版镜像，请使用「指定版本升级」手动选择正式版 tag".to_string())?;
+        h.stable_version = ver;
+        h.stable_image = tag;
+        write_history(&h);
     }
     let ver = h.stable_version.trim_start_matches('v').to_string();
     trigger_inner(Some(ver), true).await
@@ -457,6 +502,12 @@ async fn launch_updater(explicit_target: Option<String>, allow_downgrade: bool) 
     if is_stable_version(&current_version) {
         history.stable_version = current_version.clone();
         history.stable_image = current_ref.clone();
+    } else if !is_stable_version(&history.stable_version) {
+        // 存量 snapshot 实例首次升级：补录稳定版，供本次失败自动回滚与后续手动回滚使用
+        if let Some((ver, tag)) = discover_stable_version(&d, &repository).await {
+            history.stable_version = ver;
+            history.stable_image = tag;
+        }
     }
     history.previous_version = current_version.clone();
     history.previous_image = current_ref.clone();
