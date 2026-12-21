@@ -2,10 +2,12 @@
 
 本项目以首个公开版本开始记录变更；此前的内部迭代不再逐条列出。
 
-## [未发布]
+## [1.0.1] - 2026-12-21
 
 **修复**
 
+- 面板镜像内置 root 运行：两个 Dockerfile 移除写死的 `USER 1000:1000`，继承基础镜像默认 root。此前非 root 在 macOS Docker Desktop（socket 为 `root:root` 且无 docker 组映射）上必然 EACCES，新用户开箱即失败；此前已在 compose 加 `user: 0:0` 覆盖，现镜像层同步修正，双保险。需回退非 root 的用户可用 compose 的 `ZW_PANEL_USER`。
+- Docker 连接支持 `DOCKER_HOST`：后端此前写死 `connect_with_unix("/var/run/docker.sock")`，不读 `DOCKER_HOST`，导致 `docker-compose.secure.yml` 的 socket-proxy 加固 overlay 实际失效。现支持 `unix://` / `tcp://` / `http(s)://`，未设置时仍回退默认 socket（行为不变），secure overlay 恢复生效。
 - 定时发送重复发出：消息已确认上屏后发送循环仍跑第二轮（重新粘贴 + 回车），同一条内容发两次；已补成功即退出并加回归锁测试。
 - 「输入框有未发送草稿」误判中止：控件树未聚焦时导航标题被当成草稿，导致定时发送 / 自动回复莫名中止；草稿判定改为仅在输入框真正聚焦时生效。
 - 面板调度时区错误：镜像缺少 tzdata 时 `TZ` 被忽略，定时发送、夜间重启、免打扰、备份窗口整体偏移 8 小时。新增 `ZW_SCHED_TZ`（固定偏移，默认 `+08:00`，不依赖系统时区库）并在镜像内安装 tzdata 双保险。**注意**：修复后面板日志时间戳由 UTC 变为本地时间。

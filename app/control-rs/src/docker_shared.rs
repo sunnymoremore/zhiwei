@@ -196,26 +196,74 @@ const DOCKER_API_VERSION: &bollard::ClientVersion = &bollard::ClientVersion {
     minor_version: 51,
 };
 
-/// 必得的 Docker 连接。**绝不 panic**：无 docker.sock（本机开发/影子实例）时回退到一个
-/// 必然失败的 http 连接，后续所有操作返回 Err，由调用方已有的 `is_ok()/ok()/match` 优雅处理。
+/// 默认 Docker 地址：与历史行为一致，未设 DOCKER_HOST 时直连挂进来的 socket。
+const DEFAULT_DOCKER_HOST: &str = "unix:///var/run/docker.sock";
+
+/// Docker 连接地址解析结果（纯数据，便于单测，不依赖环境变量或真实连接）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DockerEndpoint {
+    /// Unix socket（含 `unix://` 前缀或裸路径）。
+    Unix(String),
+    /// TCP/HTTP（socket-proxy overlay 走这里，如 `tcp://socket-guard:2375`）。
+    Http(String),
+}
+
+/// 把 DOCKER_HOST 取值解析为连接端点。规则对齐 Docker CLI / bollard：
+/// - 空 / `unix://` / 裸路径 → Unix（裸路径按 unix 处理，兼容历史直接填 `/var/run/docker.sock`）；
+/// - `tcp://` / `http://` → Http；`https://` 去掉前缀后同样交给 http（overlay 用不到 TLS，内部网明文）；
+/// - 其它带 scheme 的按 Http 处理（bollard 的 connect_with_http 会自行剥离 scheme）。
+fn parse_docker_host(host: &str) -> DockerEndpoint {
+    let h = host.trim();
+    if h.is_empty() {
+        return DockerEndpoint::Unix("/var/run/docker.sock".into());
+    }
+    if let Some(rest) = h.strip_prefix("unix://") {
+        return DockerEndpoint::Unix(rest.to_string());
+    }
+    // 裸路径（不含 ://）按 unix socket 处理。
+    if !h.contains("://") {
+        return DockerEndpoint::Unix(h.to_string());
+    }
+    let rest = h
+        .strip_prefix("tcp://")
+        .or_else(|| h.strip_prefix("http://"))
+        .or_else(|| h.strip_prefix("https://"))
+        .unwrap_or(h);
+    DockerEndpoint::Http(rest.to_string())
+}
+
+/// 按端点构造 bollard 连接，统一保留 API 版本 1.51 与 30s 超时。
+/// 显式 30s 请求超时（对齐 Node dockerode）：任一 docker API 调用（含流式 exec/attach）
+/// 超过 30s 即返回 Err，绝不无限挂起——否则单 worker runtime 会被饿死、面板无响应。
+fn connect_docker(host: &str) -> Result<Docker, bollard::errors::Error> {
+    match parse_docker_host(host) {
+        DockerEndpoint::Unix(path) => Docker::connect_with_unix(&path, 30, DOCKER_API_VERSION),
+        DockerEndpoint::Http(addr) => Docker::connect_with_http(&addr, 30, DOCKER_API_VERSION),
+    }
+}
+
+/// 当前生效的 Docker 地址：读 DOCKER_HOST，未设置时回退默认 socket。
+fn docker_host() -> String {
+    std::env::var("DOCKER_HOST").unwrap_or_else(|_| DEFAULT_DOCKER_HOST.to_string())
+}
+
+/// 必得的 Docker 连接。**绝不 panic**：无可用 Docker（本机开发/影子实例，或地址不可达）时
+/// 回退到一个必然失败的 http 连接，后续所有操作返回 Err，由调用方已有的 `is_ok()/ok()/match` 优雅处理。
 /// 需要真实 Docker 的端点应优先用 `docker_opt()` 做显式降级（返回 None 走 fail-closed）。
 pub fn docker() -> &'static Docker {
     DOCKER.get_or_init(|| {
-        // 显式 30s 请求超时（对齐 Node dockerode）：任一 docker API 调用（含流式 exec/attach）
-        // 超过 30s 即返回 Err，绝不无限挂起——否则单 worker runtime 会被饿死、面板无响应。
-        Docker::connect_with_unix("/var/run/docker.sock", 30, DOCKER_API_VERSION)
-            .unwrap_or_else(|_| {
-                // 优雅降级：指向本机一个无人监听的端口，任何操作立即 ECONNREFUSED → Err。
-                Docker::connect_with_http("http://127.0.0.1:1", 1, DOCKER_API_VERSION)
-                    .expect("bollard http 客户端构造失败（内部错误，非环境问题）")
-            })
+        connect_docker(&docker_host()).unwrap_or_else(|_| {
+            // 优雅降级：指向本机一个无人监听的端口，任何操作立即 ECONNREFUSED → Err。
+            Docker::connect_with_http("http://127.0.0.1:1", 1, DOCKER_API_VERSION)
+                .expect("bollard http 客户端构造失败（内部错误，非环境问题）")
+        })
     })
 }
 
-/// 可选的 Docker 连接：无 socket 环境返回 None（调用方优雅降级，不 panic）。
+/// 可选的 Docker 连接：无可用 Docker 环境返回 None（调用方优雅降级，不 panic）。
 /// 每次尝试真实连接——若 `docker()` 已缓存了降级 http 客户端，这里会用真连接覆盖。
 pub fn docker_opt() -> Option<&'static Docker> {
-    if let Ok(d) = Docker::connect_with_unix("/var/run/docker.sock", 30, DOCKER_API_VERSION) {
+    if let Ok(d) = connect_docker(&docker_host()) {
         let _ = DOCKER.set(d);
         return DOCKER.get();
     }
@@ -903,5 +951,28 @@ mod mount_drift_tests {
         assert!(mount_drift_from_destinations(&without));
         // 空挂载 → true
         assert!(mount_drift_from_destinations(&[]));
+    }
+}
+
+#[cfg(test)]
+mod docker_host_tests {
+    use super::{parse_docker_host, DockerEndpoint};
+
+    #[test]
+    fn parse_docker_host_schemes() {
+        // 未设置/空 → 默认 socket
+        assert_eq!(parse_docker_host(""), DockerEndpoint::Unix("/var/run/docker.sock".into()));
+        assert_eq!(parse_docker_host("   "), DockerEndpoint::Unix("/var/run/docker.sock".into()));
+        // unix scheme
+        assert_eq!(parse_docker_host("unix:///var/run/docker.sock"), DockerEndpoint::Unix("/var/run/docker.sock".into()));
+        assert_eq!(parse_docker_host("unix:///custom/docker.sock"), DockerEndpoint::Unix("/custom/docker.sock".into()));
+        // 裸路径（历史直接填法）按 unix 处理
+        assert_eq!(parse_docker_host("/var/run/docker.sock"), DockerEndpoint::Unix("/var/run/docker.sock".into()));
+        // socket-proxy overlay 的 tcp://
+        assert_eq!(parse_docker_host("tcp://socket-guard:2375"), DockerEndpoint::Http("socket-guard:2375".into()));
+        assert_eq!(parse_docker_host("http://127.0.0.1:2375"), DockerEndpoint::Http("127.0.0.1:2375".into()));
+        assert_eq!(parse_docker_host("https://d.example:2376"), DockerEndpoint::Http("d.example:2376".into()));
+        // 前后空白
+        assert_eq!(parse_docker_host("  tcp://guard:2375  "), DockerEndpoint::Http("guard:2375".into()));
     }
 }

@@ -26,7 +26,10 @@ RUN chown -R 1000:1000 /app/web-dist
 # `docker create` + `docker cp <ctr>:/usr/share/zoneinfo zoneinfo/` 放进构建上下文。
 COPY zoneinfo /usr/share/zoneinfo
 ENV TZ=Asia/Shanghai
-USER 1000:1000
+# 运行身份：不写 USER，继承 alpine 默认的 root（与正式 Dockerfile 一致）。
+# 面板须读写挂载的 docker.sock；macOS Docker Desktop 的 socket 为 root:root 且无 docker 组映射，
+# 镜像写死 USER 1000:1000 会让新用户开箱 EACCES。docker.sock 已等同宿主 root，非 root 无实质收益；
+# 需要回退非 root 可用 compose 的 ZW_PANEL_USER（镜像内已预建 uid 1000 的 zw 用户）。
 
 # 面板数据与会话口径：PANEL_DATA / ZW_SESSION_DAYS / APP_VERSION；
 # ZW_RS_BIND 决定监听端口（统一 8080，与生产 Dockerfile / compose 映射一致）。

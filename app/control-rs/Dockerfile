@@ -27,7 +27,12 @@ COPY --from=builder /build/control-rs/target/release/zhiwei-control /app/zhiwei-
 # 前端静态产物（面板同源服务 /api 与 UI）。
 COPY ui/dist /app/web-dist
 RUN chown -R 1000:1000 /app/web-dist
-USER 1000:1000
+# 运行身份：不写 USER，继承基础镜像默认的 root。
+# 面板必须读写挂载进来的 docker.sock 才能创建/管理应用容器：Linux 上该 socket 多为 root:docker
+# （GID 因发行版而异），macOS Docker Desktop 上是 root:root 且无 docker 组映射——若镜像写死
+# USER 1000:1000，非 root 在 macOS 必然 EACCES，新用户开箱即失败。docker.sock 本身已等同宿主
+# root，非 root 运行无实质安全收益；真正的安全边界是「应用增删仅限系统管理员、docker API 不暴露前端」。
+# 需要回退非 root 的用户可用 compose 的 ZW_PANEL_USER（镜像内已预建 uid 1000 的 zw 用户）。
 
 # PANEL_DATA / ZW_SESSION_DAYS / APP_VERSION 与旧 Node 面板同口径；
 # ZW_RS_BIND 监听端口（生产标准 8080，与 compose 端口映射一致）；
