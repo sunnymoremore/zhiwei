@@ -581,15 +581,22 @@ fn panel_internal_port() -> u16 {
 
 /// 同网络内 HTTP 探活：请求新面板的 /api/public/version，200 才算真正起来。
 /// 仅靠容器 running 会把「进程活着但事件循环卡死」误判为成功（血泪教训），故加这一层。
-async fn http_probe(port: u16) -> bool {
-    // updater 与面板同 network_mode，若非 host 模式 127.0.0.1 指向 updater 自身而非面板——
-    // 这是 helper 容器内的探测，127.0.0.1 不通；改用容器名（同网络 DNS 可解析），失败再回退 localhost。
-    let host = std::env::var("ZW_PANEL_PROBE_HOST").unwrap_or_else(|_| panel_container());
+///
+/// 候选地址依次尝试（生产教训 1.1.0 首次真机升级回滚）：
+///  - ZW_PANEL_PROBE_HOST（显式覆盖，最高优先）
+///  - 容器私网 IP（首选：Host 白名单 is_allowed_host 对私网 IP 恒放行）
+///  - 容器名（同网络 DNS 可解析，但单标签 Host 会被 ZW_ALLOWED_HOSTS 门禁
+///    拒 400——is_internal_upstream_host 要求配 X-Forwarded-Host 才放行）
+///  - 127.0.0.1（helper 容器内指向 helper 自身，仅最后兜底）
+async fn http_probe(candidates: &[String], port: u16) -> bool {
     let client = match reqwest::Client::builder().timeout(Duration::from_secs(3)).build() {
         Ok(c) => c,
         Err(_) => return false,
     };
-    for host in [host.as_str(), "127.0.0.1"] {
+    for host in candidates {
+        if host.is_empty() {
+            continue;
+        }
         let u = format!("http://{host}:{port}/api/public/version");
         if let Ok(resp) = client.get(&u).send().await {
             if resp.status().is_success() {
@@ -600,16 +607,38 @@ async fn http_probe(port: u16) -> bool {
     false
 }
 
+/// 从容器 inspect 提取任一非空 IP 作探活地址（多网络时任取其一，私网均被白名单放行）。
+fn probe_ip_from(info: &ContainerInspectResponse) -> Option<String> {
+    info.network_settings
+        .as_ref()?
+        .networks
+        .as_ref()?
+        .values()
+        .find_map(|e| e.ip_address.as_deref())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
 /// 等待面板容器稳定运行：连续 STABLE_WINDOW_MS 处于 running / 非 restarting /
 ///（有 healthcheck 时）healthy / HTTP 探活 200。任一不满足则重置稳定计时。
 async fn wait_stable(d: &bollard::Docker, name: &str, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     let mut stable_since: Option<Instant> = None;
     let port = panel_internal_port();
+    let mut probe_ip = String::new();
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(2_000)).await;
+        // 探活候选：显式覆盖 > 容器 IP > 容器名 > 127.0.0.1（理由见 http_probe 注释）。
+        let mut candidates: Vec<String> = Vec::new();
+        match std::env::var("ZW_PANEL_PROBE_HOST") {
+            Ok(h) if !h.trim().is_empty() => candidates.push(h.trim().to_string()),
+            _ => {}
+        }
         let container_ok = match d.inspect_container(name, None).await {
             Ok(info) => {
+                if let Some(ip) = probe_ip_from(&info) {
+                    probe_ip = ip;
+                }
                 let st = match info.state.as_ref() {
                     Some(s) => s,
                     None => { stable_since = None; continue; }
@@ -624,7 +653,12 @@ async fn wait_stable(d: &bollard::Docker, name: &str, timeout: Duration) -> bool
             }
             Err(_) => false, // 重建间隙容器短暂不存在
         };
-        if container_ok && http_probe(port).await {
+        if !probe_ip.is_empty() {
+            candidates.push(probe_ip.clone());
+        }
+        candidates.push(panel_container());
+        candidates.push("127.0.0.1".to_string());
+        if container_ok && http_probe(&candidates, port).await {
             if stable_since.is_none() {
                 stable_since = Some(Instant::now());
             }
@@ -855,11 +889,13 @@ pub fn last_result() -> Option<UpgradeResultState> {
 /// 面板启动收尾：对比「上次记录版本」与「当前版本」，检测升级是否发生并落盘结果。
 /// 由 main.rs 在面板正常启动序列末尾调用（updater 进程不走这里）。
 /// - 首次运行（无记录）：只写入当前版本，不提示。
-/// - 版本变化：写结果 status=success，并记 journal，前端据此提示「已升级到 X」。
+/// - 版本变化：上次记录非回滚/失败 → 写 status=success 并记 journal，前端据此提示「已升级到 X」；
+///   上次记录是回滚/失败 → 本次启动是回滚的必然结果，改写为 rolled_back 记录（不误报成功）。
 pub fn record_boot_version() {
     let current = crate::release::panel_version();
     let path = upgrade_state_file();
-    let prev_version = read_result_state().map(|s| s.version).unwrap_or_default();
+    let prev = read_result_state();
+    let prev_version = prev.as_ref().map(|s| s.version.clone()).unwrap_or_default();
     let had_record = path.exists();
     if !had_record {
         write_result_state(&UpgradeResultState {
@@ -871,6 +907,26 @@ pub fn record_boot_version() {
         return;
     }
     if prev_version != current && !current.is_empty() {
+        // 上次记录是回滚/失败：本次启动版本与目标版本不同是回滚的必然结果，
+        // 绝不能写成 success（生产教训 1.1.0：回滚后启动把 rolled_back 覆盖成
+        // 「已升级到 1.0.1」，前端误报成功）。如实改写为回滚记录。
+        if matches!(
+            prev.as_ref().map(|s| s.status.as_str()),
+            Some("rolled_back") | Some("failed")
+        ) {
+            let st = UpgradeResultState {
+                version: current.clone(),
+                status: "rolled_back".into(),
+                at_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+                message: format!("升级到 {prev_version} 失败，已自动回滚到 {current}"),
+            };
+            write_result_state(&st);
+            crate::journal::append_panel("WARN", &format!("[panel-upgrade] 检测到升级回滚 {prev_version} → {current}，已恢复原版本运行"));
+            return;
+        }
         let st = UpgradeResultState {
             version: current.clone(),
             status: "success".into(),

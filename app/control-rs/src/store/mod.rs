@@ -122,20 +122,38 @@ fn quarantine_legacy(path: &Path) {
 
 /// sqlite 模式首次启动：逐域从 JSON 导入（sqlite 里还没有该文档时才导）。
 /// 幂等：已有文档一律跳过；JSON 缺失 / 为空 → 跳过；JSON 损坏 → 告警并跳过（保持文件为准，不吞数据）。
+/// 导入水印 meta 键前缀：`import:<doc>` 存上次导入的 JSON 文件内容哈希。
+/// 只用「文件内容没变」做跳过判据，而不是「sqlite 里已有文档」——
+/// 回滚场景（1.1.0 导入过 → 回退 1.0.1 继续写 JSON → 再次升级）sqlite 里
+/// 是旧快照，按「已存在就跳过」会把回滚期间的 JSON 增量永久丢掉。
+fn import_watermark_key(doc: &str) -> String {
+    format!("import:{doc}")
+}
+
+fn json_sha256(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(raw.as_bytes());
+    format!("{:x}", h.finalize())
+}
+
 fn import_from_json(s: &sqlite::SqliteDocStore, data_dir: &Path) {
     for doc in ALL_DOCS {
-        match s.load_doc(doc) {
-            Ok(Some(_)) => continue, // 已存在（上次运行已导入或已写入）
-            Ok(None) => {}
-            Err(e) => {
-                tracing::error!("[store] 读取 sqlite 文档 {doc} 失败，跳过导入：{e}");
-                continue;
-            }
-        }
         let Ok(path) = json::JsonDocStore::file_for(data_dir, doc) else { continue };
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
         if raw.trim().is_empty() {
             continue;
+        }
+        // 幂等：文件内容与上次导入一致（哈希相同）才跳过；内容变了就重新导入。
+        // 同一文档反复导入是覆盖写（save_doc），sqlite 主存与 JSON 镜像天然收敛。
+        let hash = json_sha256(&raw);
+        match s.get_meta(&import_watermark_key(doc)) {
+            Ok(Some(prev)) if prev == hash => continue,
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!("[store] 读取 {doc} 导入水印失败，跳过导入：{e}");
+                continue;
+            }
         }
         let v: Value = match serde_json::from_str(&raw) {
             Ok(v) => v,
@@ -145,7 +163,12 @@ fn import_from_json(s: &sqlite::SqliteDocStore, data_dir: &Path) {
             }
         };
         match s.save_doc(doc, v) {
-            Ok(_) => crate::journal::append_panel("INFO", &format!("[store] 已从 {} 导入 {doc} 到 SQLite", path.display())),
+            Ok(_) => {
+                if let Err(e) = s.set_meta(&import_watermark_key(doc), &hash) {
+                    tracing::error!("[store] 写入 {doc} 导入水印失败：{e}（下次启动会重新导入，幂等无害）");
+                }
+                crate::journal::append_panel("INFO", &format!("[store] 已从 {} 导入 {doc} 到 SQLite", path.display()))
+            }
             Err(e) => tracing::error!("[store] 导入 {doc} 到 SQLite 失败：{e}"),
         }
     }
@@ -270,18 +293,26 @@ mod tests {
     /// 导入幂等：sqlite 里已有文档一律跳过，绝不拿 JSON 覆盖 sqlite 里的新数据。
     /// 场景：sqlite 运行一段时间后（JSON 镜像可能因故偏旧），重启不得用旧 JSON 回灌。
     #[test]
-    fn import_is_idempotent_never_overwrites_existing_doc() {
+    /// 导入幂等（内容哈希水印）：
+    ///  - JSON 文件未变时重启不得用旧 JSON 回灌 sqlite（运行期 sqlite 已推进）；
+    ///  - JSON 变了必须重新导入——回滚场景（导入过 → 回退旧版本继续写 JSON → 再升级）
+    ///    sqlite 里是旧快照，按「文档已存在就跳过」会把回滚期间的 JSON 增量永久丢掉。
+    #[test]
+    fn import_watermark_reimports_only_when_json_changed() {
         let dir = tmp_dir("idempotent");
         std::fs::write(dir.join("registry.json"), r#"{"v":1}"#).unwrap();
         let mut cfg = Config::with_data_dir(dir.clone());
         cfg.store_backend = StoreBackend::Sqlite;
         let s = open(&cfg).unwrap();
         assert_eq!(s.load_doc(DOC_REGISTRY).unwrap().unwrap(), json!({"v":1}));
-        // sqlite 里推进到 v2（模拟运行期写入），JSON 文件停留在 v1
+        // sqlite 里推进到 v2（模拟运行期写入，JSON 文件未变）——重启不得回灌
         s.save_doc(DOC_REGISTRY, json!({"v":2})).unwrap();
-        std::fs::write(dir.join("registry.json"), r#"{"v":1}"#).unwrap();
         let s2 = open(&cfg).unwrap();
         assert_eq!(s2.load_doc(DOC_REGISTRY).unwrap().unwrap(), json!({"v":2}), "重启不得用旧 JSON 回灌 sqlite");
+        // 回滚场景：旧版本继续把 JSON 推进到 v3，再升级时必须重新导入
+        std::fs::write(dir.join("registry.json"), r#"{"v":3}"#).unwrap();
+        let s3 = open(&cfg).unwrap();
+        assert_eq!(s3.load_doc(DOC_REGISTRY).unwrap().unwrap(), json!({"v":3}), "JSON 变化后必须重新导入，防回滚期间增量丢失");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

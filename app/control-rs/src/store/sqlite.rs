@@ -75,9 +75,26 @@ impl SqliteDocStore {
     /// 读取 schema 版本（诊断/迁移用）。S1 骨架阶段未被业务调用，S2 迁移判断时启用。
     #[allow(dead_code)]
     pub fn schema_version(&self) -> ApiResult<Option<String>> {
+        self.get_meta("schema_version")
+    }
+
+    /// 读取 meta 表键值（无该键返回 None）。导入水印等内部状态用。
+    pub fn get_meta(&self, key: &str) -> ApiResult<Option<String>> {
         let conn = self.lock();
-        conn.query_row("SELECT v FROM meta WHERE k='schema_version'", [], |r| r.get::<_, String>(0))
+        conn.query_row("SELECT v FROM meta WHERE k=?1", [key], |r| r.get::<_, String>(0))
             .optional()
+    }
+
+    /// 写入 meta 表键值（upsert）。
+    pub fn set_meta(&self, key: &str, value: &str) -> ApiResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO meta(k, v) VALUES(?1, ?2)
+             ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+            rusqlite::params![key, value],
+        )
+        .map_err(|e| ApiError::Internal(format!("写入 meta {key} 失败: {e}")))?;
+        Ok(())
     }
 }
 
