@@ -15,19 +15,45 @@ pub fn panel_version() -> String {
         .to_string()
 }
 
-// ---------- semver 元组（对齐 core/semver.ts） ----------
+// ---------- semver 元组（对齐 core/semver.ts，扩展 prerelease） ----------
 pub type SemverTuple = (u32, u32, u32);
 
-/// 解析 "v1.2.3" / "1.2.3" 为元组；不完整 x.y.z 返回 None。
-fn to_triplet(raw: &str) -> Option<SemverTuple> {
+/// 全序版本：(base 三元组, prerelease 序号)。
+/// `1.2.3` -> ((1,2,3), None)；`1.2.3-snapshot` -> ((1,2,3), Some(0))；`1.2.3-snapshot.2` -> ((1,2,3), Some(2))。
+/// prerelease 只认 `-名字[.序号]` 形态，序号取最后一段数字（无则 0）；其余形态视为非版本号。
+pub(crate) fn parse_version(raw: &str) -> Option<(SemverTuple, Option<u32>)> {
     let t = raw.trim();
     let t = t.strip_prefix('v').unwrap_or(t);
-    let mut it = t.split('.');
+    let (base, pre) = match t.find('-') {
+        Some(i) => (&t[..i], Some(&t[i + 1..])),
+        None => (t, None),
+    };
+    let mut it = base.split('.');
     let a: u32 = it.next()?.parse().ok()?;
     let b: u32 = it.next()?.parse().ok()?;
     let c: u32 = it.next()?.parse().ok()?;
-    if it.next().is_some() { return None; } // 多余段（如 1.2.3.4 / 1.2.3-beta）
-    Some((a, b, c))
+    if it.next().is_some() { return None; } // 多余段（如 1.2.3.4）
+    let pre_num = pre.map(|p| {
+        p.rsplit('.')
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0)
+    });
+    Some(((a, b, c), pre_num))
+}
+
+/// 全序比较（semver 语义）：先比 base；base 相等时 正式版 > prerelease，
+/// 两个 prerelease 按序号比（snapshot.2 > snapshot.1 > snapshot）。
+/// 负 / 零 / 正。
+pub(crate) fn compare_full(a: &(SemverTuple, Option<u32>), b: &(SemverTuple, Option<u32>)) -> i32 {
+    let base = compare_versions(a.0, b.0);
+    if base != 0 { return base; }
+    match (a.1, b.1) {
+        (None, None) => 0,
+        (None, Some(_)) => 1,  // 正式版 > prerelease：1.2.0 > 1.2.0-snapshot
+        (Some(_), None) => -1,
+        (Some(x), Some(y)) => (x as i64 - y as i64).signum() as i32,
+    }
 }
 
 /// 比较两个元组：负 / 零 / 正。
@@ -37,17 +63,21 @@ fn compare_versions(a: SemverTuple, b: SemverTuple) -> i32 {
         + (a.2 as i64 - b.2 as i64).signum() as i32
 }
 
-/// tags 里最大的完整 x.y.z，忽略 latest / x / x.y 等。
-fn pick_best(tags: &[String]) -> Option<String> {
-    let mut best: Option<SemverTuple> = None;
+/// tags 里最大的正式版 tag；`include_prerelease`（当前运行版为 prerelease 时）放宽到含 prerelease。
+/// 返回**真实存在的 tag 字符串**（拉镜像要按它拼引用），不做格式化改写。
+fn pick_best(tags: &[String], include_prerelease: bool) -> Option<String> {
+    let mut best: Option<((SemverTuple, Option<u32>), String)> = None;
     for t in tags {
-        if let Some(v) = to_triplet(t) {
-            if best.map_or(true, |b| compare_versions(v, b) > 0) {
-                best = Some(v);
-            }
+        let Some(v) = parse_version(t) else { continue };
+        if v.1.is_some() && !include_prerelease {
+            continue; // 正式版视角：snapshot 等预发布 tag 永不成为「最新版本」
+        }
+        if best.as_ref().map_or(true, |(b, _)| compare_full(&v, b) > 0) {
+            // 输出统一裸版本号（拉镜像 / UI 展示都用它）；GHCR tag 本就是裸形式。
+            best = Some((v, t.trim().trim_start_matches('v').to_string()));
         }
     }
-    best.map(|(a, b, c)| format!("{a}.{b}.{c}"))
+    best.map(|(_, tag)| tag)
 }
 
 // ---------- ReleaseInfo（对齐 Node ReleaseInfo 接口） ----------
@@ -64,7 +94,7 @@ pub struct ReleaseInfo {
 }
 
 fn is_dev() -> bool {
-    to_triplet(&panel_version()).is_none()
+    parse_version(&panel_version()).is_none()
 }
 
 // 镜像命名空间与 registry：由 ZW_WECHAT_IMAGE 推导（面板与应用镜像同账号同源）。
@@ -242,13 +272,18 @@ pub async fn check_for_update() -> ReleaseInfo {
     if let Some(t) = &hub { if !t.is_empty() { tags.extend(t.clone()); sources.push("dockerhub"); } }
     if let Some(t) = &ghcr { if !t.is_empty() { tags.extend(t.clone()); sources.push("ghcr"); } }
 
-    let latest_bare = pick_best(&tags);
-    let cur_t = to_triplet(&current);
-    let latest_t = latest_bare.as_deref().and_then(to_triplet);
+    // 当前运行版是 prerelease（snapshot）时，候选放宽到含 prerelease——快照迭代期间
+    // 推送更高 snapshot 即可被发现；运行正式版时 prerelease 永不出现（不受快照干扰）。
+    let cur_full = parse_version(&current);
+    let include_pre = cur_full.as_ref().map(|c| c.1.is_some()).unwrap_or(false);
+    let latest_bare = pick_best(&tags, include_pre);
     let has_update = if dev {
-        latest_t.is_some()
+        latest_bare.is_some()
     } else {
-        matches!((latest_t, cur_t), (Some(l), Some(c)) if compare_versions(l, c) > 0)
+        match (latest_bare.as_deref().and_then(parse_version), cur_full) {
+            (Some(l), Some(c)) => compare_full(&l, &c) > 0,
+            _ => false,
+        }
     };
     let error = if tags.is_empty() {
         let src = if sources.is_empty() { "Docker Hub / GHCR".to_string() } else { sources.join("+") };
@@ -287,21 +322,47 @@ mod tests {
 
     #[test]
     fn semver_parse_and_compare() {
-        assert_eq!(to_triplet("v1.2.3"), Some((1, 2, 3)));
-        assert_eq!(to_triplet("1.2.3"), Some((1, 2, 3)));
-        assert_eq!(to_triplet("latest"), None);
-        assert_eq!(to_triplet("1.2"), None);
-        assert_eq!(to_triplet("1.2.3-beta"), None);
-        assert!(compare_versions((2, 0, 0), (1, 9, 9)) > 0);
-        assert!(compare_versions((1, 2, 2), (1, 2, 3)) < 0);
-        assert_eq!(compare_versions((1, 2, 3), (1, 2, 3)), 0);
+        assert_eq!(parse_version("v1.2.3").map(|(t, _)| t), Some((1, 2, 3)));
+        assert_eq!(parse_version("1.2.3").map(|(t, _)| t), Some((1, 2, 3)));
+        assert_eq!(parse_version("latest"), None);
+        assert_eq!(parse_version("1.2"), None);
+        // prerelease 解析
+        assert_eq!(parse_version("1.2.3-snapshot"), Some(((1, 2, 3), Some(0))));
+        assert_eq!(parse_version("1.2.3-snapshot.2"), Some(((1, 2, 3), Some(2))));
+        assert_eq!(parse_version("1.2.3-rc.1"), Some(((1, 2, 3), Some(1))));
+        assert_eq!(parse_version("1.2.3.4"), None);
+        // 全序比较：正式版 > 同 base prerelease；prerelease 按序号
+        let snap0 = parse_version("1.2.0-snapshot").unwrap();
+        let snap2 = parse_version("1.2.0-snapshot.2").unwrap();
+        let rel = parse_version("1.2.0").unwrap();
+        let old = parse_version("1.1.0").unwrap();
+        assert!(compare_full(&rel, &snap0) > 0);
+        assert!(compare_full(&snap2, &snap0) > 0);
+        assert!(compare_full(&snap0, &rel) < 0);
+        assert_eq!(compare_full(&rel, &rel), 0);
+        assert!(compare_full(&rel, &old) > 0);
     }
 
     #[test]
     fn pick_best_ignores_short_tags() {
         let tags = vec!["latest".to_string(), "1.2.0".to_string(), "v1.10.0".to_string(), "1.9.9".to_string(), "x".to_string()];
-        assert_eq!(pick_best(&tags), Some("1.10.0".to_string()));
-        assert_eq!(pick_best(&[]), None);
+        assert_eq!(pick_best(&tags, false), Some("1.10.0".to_string()));
+        assert_eq!(pick_best(&[], false), None);
+    }
+
+    #[test]
+    fn pick_best_prerelease_rules() {
+        // 正式版视角：snapshot tag 永不入选
+        let tags = vec!["1.1.0".to_string(), "1.2.0-snapshot".to_string(), "latest".to_string()];
+        assert_eq!(pick_best(&tags, false), Some("1.1.0".to_string()));
+        // prerelease 视角（跑 1.2.0-snapshot）：更高 snapshot 可见，且返回真实 tag
+        assert_eq!(pick_best(&tags, true), Some("1.2.0-snapshot".to_string()));
+        // 正式版发布后反超 snapshot
+        let tags2 = vec!["1.2.0-snapshot.3".to_string(), "1.2.0".to_string()];
+        assert_eq!(pick_best(&tags2, true), Some("1.2.0".to_string()));
+        // 同 base prerelease 序号取最大
+        let tags3 = vec!["1.2.0-snapshot".to_string(), "1.2.0-snapshot.5".to_string()];
+        assert_eq!(pick_best(&tags3, true), Some("1.2.0-snapshot.5".to_string()));
     }
 
     #[test]

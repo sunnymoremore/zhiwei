@@ -30,6 +30,8 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
   const [targetVersion, setTargetVersion] = useState('');
   const [autoUpgrade, setAutoUpgrade] = useState(false);
   const [showManual, setShowManual] = useState(false); // 手动命令兜底（展开）
+  const [showTarget, setShowTarget] = useState(false); // 指定版本升级（快照 / 预发布）
+  const [targetInput, setTargetInput] = useState('');
   const pollRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -79,7 +81,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
     try {
       const r = await api.checkUpdate();
       setInfo(r);
-      const rel = /^v?\d+\.\d+\.\d+$/.test(r.current);
+      const rel = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/.test(r.current);
       if (r.error) toast('检查失败：' + r.error, 'error');
       else if (r.hasUpdate) toast(`发现新版本 ${r.latest}`, 'ok');
       else if (!rel) toast(`最新发布 ${r.latest ?? '未知'}（当前为开发版）`, 'ok');
@@ -140,6 +142,33 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
     setPhaseNote('正在拉取新镜像并派生升级容器…');
     try {
       const r = await api.panelUpgrade();
+      if (!r.ok) throw new Error(r.message || '升级启动失败');
+      setPhase('restarting');
+      setPhaseNote('新镜像已就绪，面板即将重建重启…');
+      toast('升级已开始，正在等待面板重启…', 'info');
+      waitForRestart(target);
+    } catch (e: any) {
+      setPhase('failed');
+      setPhaseNote(e.message || '升级启动失败');
+      toast(e.message || '升级启动失败', 'error');
+    }
+  };
+
+  /** 指定版本升级（快照 / 预发布预览）：显式 tag 交后端，版本保护（不降级）仍在。 */
+  const startUpgradeTarget = async () => {
+    const target = targetInput.trim().replace(/^v/, '');
+    if (!target) return;
+    const ok = await confirm({
+      title: `升级面板到 ${target}？`,
+      body: '将从镜像仓库拉取该版本并自动重建面板（数据 / 登录保留，失败自动回滚）。期间面板会中断约十几秒并自动重启，页面会等待其恢复。',
+      confirmText: '开始升级',
+    });
+    if (!ok) return;
+    setPhase('starting');
+    setTargetVersion(target);
+    setPhaseNote(`正在拉取 ${target} 并派生升级容器…`);
+    try {
+      const r = await api.panelUpgrade(target);
       if (!r.ok) throw new Error(r.message || '升级启动失败');
       setPhase('restarting');
       setPhaseNote('新镜像已就绪，面板即将重建重启…');
@@ -271,6 +300,36 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
             <span className="g-label">{checking ? '检查中…' : '检查更新'}</span>
             <span className="g-value">{info ? (info.checkedAt ? `上次 ${fmtDate(info.checkedAt)}` : '尚未检查') : ''}</span>
           </button>
+        )}
+        {isAdmin && (
+          showTarget ? (
+            <div className="upgrade-target" role="group" aria-label="指定版本升级">
+              <input
+                type="text"
+                value={targetInput}
+                placeholder="如 1.2.0-snapshot.2"
+                disabled={upgrading}
+                onChange={(e) => setTargetInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && targetInput.trim() && !upgrading) void startUpgradeTarget(); }}
+              />
+              <button
+                type="button"
+                className="btn btn-small btn-primary"
+                disabled={upgrading || !targetInput.trim()}
+                onClick={() => void startUpgradeTarget()}
+              >
+                升级
+              </button>
+              <button type="button" className="g-link upgrade-manual-toggle" onClick={() => setShowTarget(false)}>
+                取消
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="g-row g-link" disabled={upgrading} onClick={() => setShowTarget(true)}>
+              <span className="g-label">指定版本升级</span>
+              <span className="g-value">快照 / 预发布预览</span>
+            </button>
+          )
         )}
       </div>
       {(updateNote || (isAdmin && (outdatedInst > 0 || remoteNewer)) || info?.error || info?.source) && (

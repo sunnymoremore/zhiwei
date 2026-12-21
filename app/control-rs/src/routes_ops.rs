@@ -56,13 +56,19 @@ pub async fn updates_latest(
 }
 
 /// POST /api/admin/panel/upgrade —— 一键升级面板（系统管理员）。
+/// 可选 body `{ "target": "x.y.z[-snapshot[.N]] }"：显式指定目标版本（快照 / 预发布预览）；
+/// 缺省走更新检查的 latest（正式版运行时只看得到正式版）。
 /// 拉新镜像 + 派生一次性 updater 容器，由后者停旧面板并用新镜像重建（数据 / 登录保留、失败自动回滚）。
 /// 立即返回；面板在数秒后自动重启，前端轮询 /api/public/version 等待新版本就绪。
 pub async fn panel_upgrade(
     State(_s): State<Arc<AppState>>,
     _admin: AdminUser,
+    body: Option<Json<Value>>,
 ) -> ApiResult<Json<crate::panel_upgrade::UpgradeStart>> {
-    crate::panel_upgrade::trigger()
+    let target = body.and_then(|Json(v)| {
+        v.get("target").and_then(|t| t.as_str()).map(String::from)
+    });
+    crate::panel_upgrade::trigger(target)
         .await
         .map(Json)
         .map_err(ApiError::BadRequest)

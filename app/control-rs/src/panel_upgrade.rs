@@ -62,24 +62,16 @@ fn is_version_key(k: &str) -> bool {
     matches!(k, "APP_VERSION" | "ZW_VERSION")
 }
 
-/// 解析 x.y.z 版本号为元组（与 release.rs 同口径）。
-fn to_triplet(raw: &str) -> Option<(u64, u64, u64)> {
-    let t = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
-    let mut it = t.split('.');
-    let a = it.next()?.parse().ok()?;
-    let b = it.next()?.parse().ok()?;
-    let c = it.next()?.parse().ok()?;
-    if it.next().is_some() { return None; }
-    Some((a, b, c))
-}
-
 /// 版本保护：目标版本不得 <= 当前版本（拒绝降级 / 重复升级）；开发版的 target 检查交给上游。
+/// 版本比较走 release::compare_full（semver 全序）：正式版 > 同 base prerelease，
+/// 因此 1.2.0-snapshot → 1.2.0 是升级、1.2.0 → 1.2.0-snapshot 是降级（拒绝）、
+/// 1.2.0-snapshot.1 → 1.2.0-snapshot.2 是升级。
 /// 返回 Err 描述原因；通过返回 Ok(())。
 fn guard_not_downgrade(current: &str, target: &str) -> Result<(), String> {
-    let (Some(c), Some(t)) = (to_triplet(current), to_triplet(target)) else {
-        return Ok(()); // 任一方非 x.y.z（dev / :latest）无法比较，放行
+    let (Some(c), Some(t)) = (crate::release::parse_version(current), crate::release::parse_version(target)) else {
+        return Ok(()); // 任一方无法解析（dev / :latest）无法比较，放行
     };
-    if t <= c {
+    if crate::release::compare_full(&t, &c) <= 0 {
         return Err(format!(
             "目标版本 {target} 不高于当前版本 {current}，已阻止升级（避免降级或重复升级）"
         ));
@@ -248,7 +240,9 @@ async fn pull_image_ref(image_ref: &str) -> Result<(), String> {
 
 /// 面板侧入口：拉新镜像 + 派生 updater 容器，立即返回。
 /// 仅系统管理员可调用（由路由层保证）。
-pub async fn trigger() -> Result<UpgradeStart, String> {
+/// `target`：可选的显式目标 tag（如 `1.2.0-snapshot`）——用于发布预览 / 快照迭代：
+/// 绕过「更新检查的 latest」（正式版运行时看不到 prerelease tag），版本保护仍生效。
+pub async fn trigger(target: Option<String>) -> Result<UpgradeStart, String> {
     if UPDATE_IN_FLIGHT.load(Ordering::SeqCst) {
         return Err("面板升级已在进行中，请稍候".into());
     }
@@ -260,7 +254,7 @@ pub async fn trigger() -> Result<UpgradeStart, String> {
         UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
     });
 
-    match launch_updater().await {
+    match launch_updater(target).await {
         Ok(start) => Ok(start),
         Err(e) => {
             UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
@@ -269,7 +263,7 @@ pub async fn trigger() -> Result<UpgradeStart, String> {
     }
 }
 
-async fn launch_updater() -> Result<UpgradeStart, String> {
+async fn launch_updater(explicit_target: Option<String>) -> Result<UpgradeStart, String> {
     let Some(d) = docker_opt() else {
         return Err("docker.sock 不可用，无法升级面板".into());
     };
@@ -295,17 +289,32 @@ async fn launch_updater() -> Result<UpgradeStart, String> {
     let old_image_id = inspect.image.clone().unwrap_or_default();
     let repository = repository_of(&current_ref);
 
+    // 显式指定目标（快照 / 预发布预览）：只拉该 tag，不回退 latest（拉不到就如实报错，
+    // 绝不悄悄换成别的版本）。tag 白名单字符校验 + 去 v 前缀。
+    let explicit = explicit_target.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|t| {
+        let t = t.trim_start_matches('v');
+        if t.is_empty()
+            || !t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        {
+            return Err(format!("非法的目标版本 tag：{t}"));
+        }
+        Ok(t.to_string())
+    }).transpose()?;
     // 优先拉更新检查宣告的具体版本（避免 :latest 在拉取瞬间漂移）；该 tag 拉不到再回退 :latest。
     let announced = crate::release::version_info().latest;
     let mut candidates: Vec<String> = Vec::new();
-    if let Some(ver) = announced {
-        if !ver.is_empty() {
-            candidates.push(format!("{}:{}", repository, ver.trim_start_matches('v')));
+    if let Some(t) = &explicit {
+        candidates.push(format!("{repository}:{t}"));
+    } else {
+        if let Some(ver) = announced {
+            if !ver.is_empty() {
+                candidates.push(format!("{}:{}", repository, ver.trim_start_matches('v')));
+            }
         }
-    }
-    let latest_ref = format!("{repository}:latest");
-    if candidates.first().map(|c| c != &latest_ref).unwrap_or(true) {
-        candidates.push(latest_ref);
+        let latest_ref = format!("{repository}:latest");
+        if candidates.first().map(|c| c != &latest_ref).unwrap_or(true) {
+            candidates.push(latest_ref);
+        }
     }
 
     let mut target = String::new();
@@ -906,9 +915,13 @@ pub fn last_result() -> Option<UpgradeResultState> {
 /// - 首次运行（无记录）：只写入当前版本，不提示。
 /// - 版本变化：上次记录非回滚/失败 → 写 status=success 并记 journal，前端据此提示「已升级到 X」；
 ///   上次记录是回滚/失败 → 本次启动是回滚的必然结果，改写为 rolled_back 记录（不误报成功）。
-/// 点分数字版本比较：a 是否严格大于 b（"1.1.0" > "1.0.1"；段数不齐按 0 补齐；
-/// 非数字段按 0，不 panic）。供回滚/成功的方向判断用。
+/// 版本 a 是否严格大于 b。优先走 release::compare_full（semver 全序，含 prerelease：
+/// "1.2.0" > "1.2.0-snapshot"、"snapshot.2" > "snapshot"）；任一方不可解析（dev 等）
+/// 退化为点分数字比较（段数不齐按 0 补齐，非数字段按 0，不 panic）。
 fn version_gt(a: &str, b: &str) -> bool {
+    if let (Some(va), Some(vb)) = (crate::release::parse_version(a), crate::release::parse_version(b)) {
+        return crate::release::compare_full(&va, &vb) > 0;
+    }
     let parse = |s: &str| -> Vec<u64> {
         s.split('.')
             .map(|p| p.trim().parse().unwrap_or(0))
@@ -1026,7 +1039,7 @@ pub fn start_auto_scheduler(state: std::sync::Arc<crate::state::AppState>) {
             let target = info.latest.clone().unwrap_or_default();
             tracing::info!(target = %target, "自动升级：检测到新版本，开始后台升级");
             crate::journal::append_panel("INFO", &format!("[panel-upgrade] 自动升级：检测到新版本 {target}，开始后台升级"));
-            match trigger().await {
+            match trigger(None).await {
                 Ok(_) => crate::journal::append_panel("INFO", "[panel-upgrade] 自动升级已派生 updater，面板即将重启"),
                 Err(e) => crate::journal::append_panel("WARN", &format!("[panel-upgrade] 自动升级触发失败：{e}")),
             }
@@ -1048,6 +1061,24 @@ mod tests {
         assert!(!version_gt("1.0.1", "1.0.1"));
         assert!(version_gt("2.0", "1.9.9"));
         assert!(!version_gt("", "0"));
+    }
+
+    /// prerelease 语义：正式版 > 同 base 快照；快照按序号比；guard 相应放行 / 拦截。
+    #[test]
+    fn version_compare_supports_prerelease() {
+        assert!(version_gt("1.2.0", "1.2.0-snapshot"));
+        assert!(version_gt("1.2.0-snapshot.2", "1.2.0-snapshot"));
+        assert!(version_gt("1.2.0-snapshot.3", "1.2.0-snapshot.2"));
+        assert!(!version_gt("1.2.0-snapshot", "1.2.0"));
+        assert!(!version_gt("1.2.0-snapshot.2", "1.2.0-snapshot.2"));
+        // guard：快照 → 正式版 放行；正式版 → 快照 拒绝（降级）；快照序号递增 放行
+        assert!(guard_not_downgrade("1.2.0-snapshot", "1.2.0").is_ok());
+        assert!(guard_not_downgrade("1.1.0", "1.2.0-snapshot").is_ok());
+        assert!(guard_not_downgrade("1.2.0", "1.2.0-snapshot").is_err());
+        assert!(guard_not_downgrade("1.2.0-snapshot.2", "1.2.0-snapshot.2").is_err());
+        assert!(guard_not_downgrade("1.2.0-snapshot.1", "1.2.0-snapshot.2").is_ok());
+        // 非法 tag / 无法解析：放行（交给上游）
+        assert!(guard_not_downgrade("1.2.0", "latest").is_ok());
     }
 
     #[test]

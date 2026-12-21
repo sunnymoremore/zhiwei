@@ -1,0 +1,41 @@
+# 发布流程（版本分支 + 快照模式）
+
+自 **1.2.0** 起，本项目采用「版本分支 + snapshot 预发布」发布模式。此前「同版本覆盖正式 tag」的方式废止——正式 tag 一经发布永不覆盖，迭代一律走 snapshot。
+
+## 版本分支模式
+
+每个版本对应一个 `release/x.y.z` 分支，生命周期如下：
+
+1. **切分支**：从 `main` 切出 `release/x.y.z`（x.y.z 为目标版本）。本版本的全部开发、打磨都在该分支上进行，`main` 保持上一个已发布状态不受扰动。
+2. **定稿**：在分支上更新 `VERSION`、`CHANGELOG.md`（并入已在 main 的功能条目）。
+3. **snapshot 迭代**（见下节）：开发期镜像反复推 `x.y.z-snapshot[.N]` tag，可随意覆盖。
+4. **正式发布**：打磨完毕后构建一次正式镜像，推 `x.y.z` + `latest` 多架构清单；`git tag vx.y.z` 指向分支头；发 GitHub Release。
+5. **合回 main**：`git checkout main && git merge --no-ff release/x.y.z`，推送。release 分支可保留作存档。
+6. **热修复**：已发布版本的修复从对应 release 分支（或 tag）切 `hotfix/*`，修复后同样走一遍 3-5。
+
+## snapshot（预发布）规则
+
+- **tag 形态**：`x.y.z-snapshot` 或带序号 `x.y.z-snapshot.N`（N 递增），**可反复覆盖推送**——这是 snapshot 的意义：迭代期不必污染任何正式 tag。
+- **semver 语义**：`x.y.z-snapshot < x.y.z`（预发布低于正式版）；同 base 快照按序号比（`snapshot.2 > snapshot.1`）。
+- **面板升级发现**：
+  - 运行**正式版**的面板：更新检查只看得到正式版，snapshot 完全不可见，自动升级不受快照干扰；
+  - 运行 **snapshot** 的面板：更新检查放宽到含 prerelease——推送更高的 `snapshot.N` 后，一键升级 / 自动升级即可跟进；同 base 正式版发布后自动升到正式版；
+  - **指定版本升级**：关于页「指定版本升级」入口（或 `POST /api/admin/panel/upgrade` body `{"target": "1.2.0-snapshot.2"}`）可显式指定任意更高 tag——用于从正式版首次引导到 snapshot。版本保护（拒绝降级 / 重复升级）对快照同样生效：`1.2.0 → 1.2.0-snapshot` 会被拒绝（降级），`1.2.0-snapshot.1 → 1.2.0-snapshot.2` 放行。
+- **GitHub Release**：正式版发正式 Release；snapshot 可发 `prerelease` 标记的 Release（或只推镜像不发 Release，按需）。
+- **镜像构建**：snapshot 镜像 `APP_VERSION=1.2.0-snapshot.2` 由构建参数注入，多架构清单只合并到 `x.y.z-snapshot[.N]`，**绝不合并进 `latest` / `x.y.z`**。
+
+## 命令速查（以 1.2.0 为例）
+
+```bash
+# 切分支
+git checkout main && git checkout -b release/1.2.0
+
+# snapshot 迭代（双架构构建 + 推送 x.y.z-snapshot.N，可覆盖）
+#   版本串在构建参数与 docker commit 的 ENV 中体现（见镜像构建脚本/流程）
+
+# 正式发布
+git tag v1.2.0 && git push origin v1.2.0
+
+# 合回 main
+git checkout main && git merge --no-ff release/1.2.0 && git push origin main
+```

@@ -53,7 +53,11 @@ const sessionApi = {
   checkUpdate: () => sendRequest<ReleaseInfo>('/api/admin/updates/latest', { method: 'POST' }),
 
   // One-click panel self-upgrade (external updater container; panel auto-restarts)
-  panelUpgrade: () => sendRequest<UpgradeStart>('/api/admin/panel/upgrade', { method: 'POST' }),
+  panelUpgrade: (target?: string) =>
+    sendRequest<UpgradeStart>('/api/admin/panel/upgrade', {
+      method: 'POST',
+      ...(target ? { body: JSON.stringify({ target }) } : {}),
+    }),
   panelUpgradeResult: () => sendRequest<UpgradeResultState | null>('/api/admin/panel/upgrade-result'),
   autoUpgradeGet: () => sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade'),
   autoUpgradeSet: (enabled: boolean) =>
