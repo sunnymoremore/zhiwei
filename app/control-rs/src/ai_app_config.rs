@@ -3,6 +3,7 @@
 //! - personas：静态预设列表。
 //! - scheduled：存独立文件 scheduled-sends.json（对齐 Node SCHED_FILE），CRUD + 校验。
 //! 不含依赖容器/LLM 的 draft/send/check/verify/compose/run（属 P6b）。
+use crate::store::DocStore;
 use crate::{
     error::{ApiError, ApiResult},
     registry::SharedRegistry,
@@ -147,11 +148,23 @@ pub struct AppAiConfig {
 
 impl AppAiConfig {
     pub fn new(registry: SharedRegistry, scheduled_file: PathBuf) -> ApiResult<Self> {
-        let store = if scheduled_file.exists() {
-            let raw = std::fs::read_to_string(&scheduled_file)
-                .map_err(|e| ApiError::Internal(format!("读取 scheduled-sends.json 失败: {e}")))?;
-            serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
-        } else { json!({}) };
+        // sqlite 主存优先；无则回退文件（原行为：文件读取失败显式报错）。
+        let from_file = |f: &PathBuf| -> ApiResult<Value> {
+            if f.exists() {
+                let raw = std::fs::read_to_string(f)
+                    .map_err(|e| ApiError::Internal(format!("读取 scheduled-sends.json 失败: {e}")))?;
+                Ok(serde_json::from_str(&raw).unwrap_or_else(|_| json!({})))
+            } else {
+                Ok(json!({}))
+            }
+        };
+        let store = match crate::store::global_sqlite() {
+            Some(st) => match st.load_doc(crate::store::DOC_SCHEDULED) {
+                Ok(Some(v)) if v.is_object() => v,
+                _ => from_file(&scheduled_file)?,
+            },
+            None => from_file(&scheduled_file)?,
+        };
         Ok(Self { registry, scheduled_file, store: RwLock::new(store) })
     }
 
@@ -272,7 +285,18 @@ impl AppAiConfig {
     // ---------- scheduled 任务 ----------
     fn persist_scheduled(&self) -> ApiResult<()> {
         let snap = self.store.read().unwrap().clone();
-        crate::fsutil::write_json_atomic(&self.scheduled_file, &snap)
+        // sqlite 主存：写库失败=真错误；JSON 文件同步镜像写（回滚通道，失败仅告警）。
+        if let Some(st) = crate::store::global_sqlite() {
+            st.save_doc(crate::store::DOC_SCHEDULED, snap.clone())?;
+        }
+        match crate::fsutil::write_json_atomic(&self.scheduled_file, &snap) {
+            Ok(_) => Ok(()),
+            Err(e) if crate::store::global_sqlite().is_some() => {
+                tracing::warn!("[scheduled] JSON 镜像写失败（SQLite 主存已写入，数据安全）：{e}");
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn list_for(&self, id: &str) -> Vec<Value> {

@@ -658,6 +658,13 @@ async fn shutdown_signal() {
     };
     ctrl_c.await;
     routes_remote::signal_shutdown();
+    // sqlite 主存模式：WAL 检查点（-wal 合回主库），保证备份口径（整目录拷贝）拿到完整数据。
+    // 失败不阻断关停：WAL + synchronous=NORMAL 本身已持久，checkpoint 只是合并优化。
+    if let Some(st) = crate::store::global_sqlite() {
+        if let Err(e) = st.checkpoint() {
+            tracing::warn!("[store] 关停 WAL 检查点失败（不阻断）：{e}");
+        }
+    }
 }
 
 #[cfg(test)]

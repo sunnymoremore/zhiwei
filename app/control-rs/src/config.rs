@@ -18,11 +18,12 @@ impl StoreBackend {
         }
     }
 
-    /// 解析 ZW_STORE：缺省与非法值一律 json（安全侧），非法时由调用方告警。
+    /// 解析 ZW_STORE：缺省 = sqlite（1.1.0 起主存切换，首次启动自动从 JSON 导入）；
+    /// 显式 "json" 回退 JSON 主存；非法值一律 json（安全侧），由调用方告警。
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "json" => Some(StoreBackend::Json),
-            "sqlite" => Some(StoreBackend::Sqlite),
+            "" | "sqlite" => Some(StoreBackend::Sqlite),
+            "json" => Some(StoreBackend::Json),
             _ => None,
         }
     }
@@ -44,7 +45,7 @@ pub struct Config {
     pub admin_user: String,
     /// 首个系统管理员密码（同上；默认 wechat，面板会在日志里提示改密）。
     pub admin_password: String,
-    /// 持久层后端（ZW_STORE=json|sqlite，默认 json）。
+    /// 持久层后端（ZW_STORE=json|sqlite，缺省 sqlite；1.1.0 起主存切换，JSON 为镜像/回滚通道）。
     pub store_backend: StoreBackend,
 }
 
@@ -72,7 +73,7 @@ impl Config {
         };
         let admin_user = pick("PANEL_ADMIN_USER", "ZW_USER", "admin");
         let admin_password = pick("PANEL_ADMIN_PASSWORD", "ZW_PASSWORD", "wechat");
-        // ZW_STORE 写错时绝不悄悄切到未接管的 SQLite：回退 JSON 并告警。
+        // ZW_STORE 缺省 = sqlite（1.1.0 主存切换，首启自动导入 JSON）；非法值回退 json 并告警。
         let autoclose_doc = std::env::var("ZW_AUTOCLOSE_DOC").map(|v| v.trim() == "1").unwrap_or(false);
         let raw_store = std::env::var("ZW_STORE").unwrap_or_default();
         let store_backend = StoreBackend::parse(&raw_store).unwrap_or_else(|| {
@@ -146,11 +147,12 @@ mod tests {
 
     #[test]
     fn store_backend_parse_matrix() {
-        assert_eq!(StoreBackend::parse(""), Some(StoreBackend::Json));
+        // 缺省（未设置）= sqlite：1.1.0 主存切换；显式 json 显式回退
+        assert_eq!(StoreBackend::parse(""), Some(StoreBackend::Sqlite));
         assert_eq!(StoreBackend::parse("json"), Some(StoreBackend::Json));
         assert_eq!(StoreBackend::parse(" sqlite "), Some(StoreBackend::Sqlite));
         assert_eq!(StoreBackend::parse("SQLITE"), Some(StoreBackend::Sqlite), "大小写不敏感");
-        // 未识别值必须回退（返回 None 由调用方告警 + 落 json），不能默认打开未接管的后端
+        // 未识别值必须回退（返回 None 由调用方告警 + 落 json），不能猜
         assert_eq!(StoreBackend::parse("postgres"), None);
         assert_eq!(StoreBackend::parse("mysql"), None);
         assert_eq!(StoreBackend::Sqlite.as_str(), "sqlite");

@@ -1,6 +1,7 @@
 //! AI 自动回复审计历史（对齐 Node ai/autoReply.ts 历史域 + ai/reply/dedupe.ts 准入策略）。
 //! 存储文件：data_dir/auto-reply-history.json（对齐 Node HISTORY_FILE = dirname(PANEL_DATA)/auto-reply-history.json）。
 //! 加载时一次性清洗：字段归一化 + 旧版越界行剔除（v0.7.12 scope guard）。
+use crate::store::DocStore;
 use crate::chat_names::{chat_names_match, is_same_chat_target, normalize_name};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -146,10 +147,14 @@ impl AiHistory {
     }
 
     /// 读盘 + 一次性清洗（字段归一化 + 越界行剔除，对齐 Node load）。
+    /// sqlite 主存模式优先读库（序列化回字符串复用同一套清洗逻辑），无则回退文件。
     fn load_from_disk(&self) -> HashMap<String, Vec<Value>> {
-        let raw = match std::fs::read_to_string(&self.file) {
-            Ok(s) => s,
-            Err(_) => return HashMap::new(),
+        let raw = match crate::store::global_sqlite() {
+            Some(st) => match st.load_doc(crate::store::DOC_HISTORY) {
+                Ok(Some(v)) => serde_json::to_string(&v).unwrap_or_default(),
+                _ => std::fs::read_to_string(&self.file).unwrap_or_default(),
+            },
+            None => std::fs::read_to_string(&self.file).unwrap_or_default(),
         };
         let parsed: Value = match serde_json::from_str(&raw) {
             Ok(v) => v,
@@ -383,8 +388,15 @@ impl AiHistory {
 }
 
 fn persist(file: &PathBuf, store: &HashMap<String, Vec<Value>>) {
+    let value = json!(store);
+    // sqlite 主存：写库失败必须可见；JSON 文件同步镜像写（回滚通道）。
+    if let Some(st) = crate::store::global_sqlite() {
+        if let Err(e) = st.save_doc(crate::store::DOC_HISTORY, value.clone()) {
+            tracing::error!("[history] 回复记录写入 SQLite 失败：{e}");
+        }
+    }
     // 原先是 write→rename 且 is_ok() 后直接丢弃失败（写不进去面板毫不知情）。
-    if let Err(e) = crate::fsutil::write_json_atomic(file, &json!(store)) {
+    if let Err(e) = crate::fsutil::write_json_atomic(file, &value) {
         tracing::error!("[history] 回复记录落盘失败：{e}");
     }
 }

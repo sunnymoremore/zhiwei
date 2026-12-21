@@ -3,6 +3,7 @@
 //! - 升级前的旧会话以明文 token 为键，首次访问自动迁移成哈希键（不踢下线）。
 //! - 滑动过期：剩余不足一半时续期到满。
 //! - 原子落盘：先写 .tmp 再 rename，权限 0600。
+use crate::store::DocStore;
 use crate::{config::Config, error::ApiResult};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -85,7 +86,15 @@ impl SessionStore {
     }
 
     fn restore(&self) {
-        let Ok(raw) = std::fs::read_to_string(&self.data_file) else { return };
+        // sqlite 主存模式优先读库；无则回退文件（镜像 / 首启兜底）。json 模式行为不变。
+        let raw = match crate::store::global_sqlite() {
+            Some(st) => match st.load_doc(crate::store::DOC_SESSIONS) {
+                Ok(Some(v)) => serde_json::to_string(&v).unwrap_or_default(),
+                _ => std::fs::read_to_string(&self.data_file).unwrap_or_default(),
+            },
+            None => std::fs::read_to_string(&self.data_file).unwrap_or_default(),
+        };
+        if raw.is_empty() { return; }
         let Ok(saved) = serde_json::from_str::<HashMap<String, SessionRecord>>(&raw) else { return };
         let now = now_ms();
         for (key, rec) in saved {
@@ -105,6 +114,12 @@ impl SessionStore {
             .collect();
         let value = serde_json::to_value(&active).unwrap_or_else(|_| serde_json::json!({}));
         drop(guard);
+        // sqlite 主存：写库失败必须可见；JSON 文件同步镜像写（回滚通道，失败仅告警）。
+        if let Some(st) = crate::store::global_sqlite() {
+            if let Err(e) = st.save_doc(crate::store::DOC_SESSIONS, value.clone()) {
+                tracing::error!("[sessions] 登录会话写入 SQLite 失败：{e}");
+            }
+        }
         // 会话落盘失败必须可见：它会让用户在面板重启后被静默踢出（旧实现直接 return 丢弃错误）。
         if let Err(e) = crate::fsutil::write_json_atomic(&self.data_file, &value) {
             tracing::error!("[sessions] 登录会话落盘失败：{e}");

@@ -2,6 +2,7 @@
 //! 语料：自动回复轮次中识别出的「我」侧气泡（fromMe）+ 历史回填。微信聊天库 SQLCipher
 //! 加密，面板不解密不直读，只留本人发出的文本，绝不存对方消息。
 //! 存储文件：data_dir/style-samples.json（对齐 Node STYLE_FILE）。
+use crate::store::DocStore;
 use crate::ai_history::AiHistory;
 use crate::llm::{answer_text, compat_fetch, resolve_model_conn};
 use serde_json::{json, Map, Value};
@@ -40,9 +41,16 @@ impl AiStyle {
 
     fn load_from_disk(&self) -> HashMap<String, StyleBucket> {
         let mut out: HashMap<String, StyleBucket> = HashMap::new();
-        if let Ok(raw) = std::fs::read_to_string(&self.file) {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-                for (k, v) in map {
+        // sqlite 主存模式优先读库（序列化回字符串复用同一套解析），无则回退文件。
+        let raw = match crate::store::global_sqlite() {
+            Some(st) => match st.load_doc(crate::store::DOC_STYLE) {
+                Ok(Some(v)) => serde_json::to_string(&v).unwrap_or_default(),
+                _ => std::fs::read_to_string(&self.file).unwrap_or_default(),
+            },
+            None => std::fs::read_to_string(&self.file).unwrap_or_default(),
+        };
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+            for (k, v) in map {
                     let Some(obj) = v.as_object() else { continue };
                     let mut samples = Vec::new();
                     if let Some(arr) = obj.get("samples").and_then(|v| v.as_array()) {
@@ -79,7 +87,6 @@ impl AiStyle {
                     }
                     out.insert(k, StyleBucket { samples, profiles });
                 }
-            }
         }
         out
     }

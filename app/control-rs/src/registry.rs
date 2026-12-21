@@ -1,5 +1,6 @@
 //! 共享 registry.json 文档：users 与 apps 两个域共用同一份快照，避免各自写回时互相覆盖。
 //! 对齐 Node `core/store/persist.ts` 的原子写（临时文件 + rename + 0600）。
+use crate::store::DocStore;
 use crate::error::ApiResult;
 use serde_json::Value;
 use std::path::PathBuf;
@@ -26,22 +27,33 @@ impl RegistryDoc {
     pub fn load(path: PathBuf) -> Self {
         let empty = || Value::Object(serde_json::Map::new());
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("registry.json").to_string();
-        let doc = match std::fs::read_to_string(&path) {
-            Ok(raw) if raw.trim().is_empty() => empty(),
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
-                let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
-                let backup = path.with_file_name(format!("{name}.corrupt-{stamp}"));
-                match std::fs::rename(&path, &backup) {
-                    Ok(_) => tracing::error!("[registry] JSON 损坏（{e}），原件已备份 {}，按空文档启动", backup.display()),
-                    Err(be) => tracing::error!("[registry] JSON 损坏（{e}），备份失败 {be}，按空文档启动"),
+        // sqlite 主存模式：文档已在 store::open 时从 JSON 导入/写入，优先读库；
+        // 库里没有（首启导入被跳过等）→ 回退文件逻辑。json 模式完全走原有文件行为。
+        let from_file = |path: &PathBuf| -> Value {
+            match std::fs::read_to_string(path) {
+                Ok(raw) if raw.trim().is_empty() => empty(),
+                Ok(raw) => serde_json::from_str(&raw).unwrap_or_else(|e| {
+                    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+                    let backup = path.with_file_name(format!("{name}.corrupt-{stamp}"));
+                    match std::fs::rename(path, &backup) {
+                        Ok(_) => tracing::error!("[registry] JSON 损坏（{e}），原件已备份 {}，按空文档启动", backup.display()),
+                        Err(be) => tracing::error!("[registry] JSON 损坏（{e}），备份失败 {be}，按空文档启动"),
+                    }
+                    empty()
+                }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty(),
+                Err(e) => {
+                    tracing::error!("[registry] 读取 {} 失败（{e}），按空文档启动", path.display());
+                    empty()
                 }
-                empty()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => empty(),
-            Err(e) => {
-                tracing::error!("[registry] 读取 {} 失败（{e}），按空文档启动", path.display());
-                empty()
             }
+        };
+        let doc = match crate::store::global_sqlite() {
+            Some(st) => match st.load_doc(crate::store::DOC_REGISTRY) {
+                Ok(Some(v)) if v.is_object() => v,
+                _ => from_file(&path),
+            },
+            None => from_file(&path),
         };
         Self { doc: RwLock::new(doc), path: Some(path) }
     }
@@ -75,9 +87,20 @@ impl RegistryDoc {
     }
 
     /// 原子落盘整个文档（统一走 fsutil：tmp → fsync → rename → 目录 fsync）。
+    /// sqlite 主存模式：先写库（失败=真错误），再镜像写 JSON（尽力，失败仅告警）——
+    /// 镜像保证任意时刻回滚到任何 JSON 版本读到的都是最新数据。
     pub fn persist(&self) -> ApiResult<()> {
-        let Some(path) = &self.path else { return Ok(()); };
         let snapshot = self.doc.read().unwrap().clone();
+        if let Some(st) = crate::store::global_sqlite() {
+            st.save_doc(crate::store::DOC_REGISTRY, snapshot.clone())?;
+            if let Some(path) = &self.path {
+                if let Err(e) = crate::fsutil::write_json_atomic(path, &snapshot) {
+                    tracing::warn!("[registry] JSON 镜像写失败（SQLite 主存已写入，数据安全）：{e}");
+                }
+            }
+            return Ok(());
+        }
+        let Some(path) = &self.path else { return Ok(()); };
         crate::fsutil::write_json_atomic(path, &snapshot)
     }
 }

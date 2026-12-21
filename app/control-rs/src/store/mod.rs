@@ -11,7 +11,8 @@
 use crate::config::Config;
 use crate::error::ApiResult;
 use serde_json::Value;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 pub mod json;
 pub mod sqlite;
@@ -56,13 +57,118 @@ pub trait DocStore: Send + Sync {
     }
 }
 
+/// 全局 SQLite 句柄（ZW_STORE=sqlite 时由 open() 装配；json / 测试内存模式为 None）。
+/// 业务域以它判定「主存 = sqlite、JSON 文件 = 镜像」；None 时业务域保持原有文件行为零改动。
+static SQLITE_GLOBAL: OnceLock<Option<std::sync::Arc<sqlite::SqliteDocStore>>> = OnceLock::new();
+
+/// sqlite 主存模式的全局句柄；None 表示当前以 JSON 为主存。
+pub fn global_sqlite() -> Option<&'static std::sync::Arc<sqlite::SqliteDocStore>> {
+    SQLITE_GLOBAL.get().and_then(|o| o.as_ref())
+}
+
+/// 隔离外来 / 遗留 SQLite 库（Node 时代的 zhiwei.sqlite 与本系统同路径同名，但 docs 表列不同）。
+/// 判据（打不开 / 读不到 schema_version / 版本不符 / docs 缺 updated_at 列，任一即归档）：
+/// 若直接在其上 CREATE TABLE IF NOT EXISTS，同名旧表不会被重建，写入会报错，
+/// 更危险的是导入逻辑会误判「数据已存在」而跳过 → 面板启动即读到 Node 时代的旧数据。
+fn quarantine_legacy(path: &Path) {
+    use rusqlite::OpenFlags;
+    if !path.exists() {
+        return;
+    }
+    let ours = (|| -> Option<bool> {
+        let c = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        let ver: String = c
+            .query_row("SELECT v FROM meta WHERE k = 'schema_version'", [], |r| r.get(0))
+            .ok()?;
+        let n: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('docs') WHERE name = 'updated_at'",
+                [],
+                |r| r.get(0),
+            )
+            .ok()?;
+        Some(ver == sqlite::SCHEMA_VERSION && n > 0)
+    })()
+    .unwrap_or(false);
+    if ours {
+        return;
+    }
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("zhiwei.sqlite");
+    let ts = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let dest = path.with_file_name(format!("{name}.node-legacy-{ts}"));
+    match std::fs::rename(path, &dest) {
+        Ok(_) => {
+            // WAL / SHM 伴生文件一并归档
+            for ext in ["-wal", "-shm"] {
+                let side = std::path::PathBuf::from(format!("{}{ext}", path.display()));
+                if side.exists() {
+                    let _ = std::fs::rename(&side, side.with_file_name(format!("{name}.node-legacy-{ts}{ext}")));
+                }
+            }
+            crate::journal::append_panel(
+                "INFO",
+                &format!("[store] 检测到非本系统 SQLite 库（Node 遗留），已归档为 {}，将建新库并从 JSON 导入", dest.display()),
+            );
+        }
+        Err(e) => {
+            // 归档失败绝不带病开库：后续 open 会因旧表结构冲突显式报错，由运维介入
+            crate::journal::append_panel(
+                "ERROR",
+                &format!("[store] 遗留 SQLite 库归档失败（{e}），拒绝在其上开库：{}", path.display()),
+            );
+        }
+    }
+}
+
+/// sqlite 模式首次启动：逐域从 JSON 导入（sqlite 里还没有该文档时才导）。
+/// 幂等：已有文档一律跳过；JSON 缺失 / 为空 → 跳过；JSON 损坏 → 告警并跳过（保持文件为准，不吞数据）。
+fn import_from_json(s: &sqlite::SqliteDocStore, data_dir: &Path) {
+    for doc in ALL_DOCS {
+        match s.load_doc(doc) {
+            Ok(Some(_)) => continue, // 已存在（上次运行已导入或已写入）
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("[store] 读取 sqlite 文档 {doc} 失败，跳过导入：{e}");
+                continue;
+            }
+        }
+        let Ok(path) = json::JsonDocStore::file_for(data_dir, doc) else { continue };
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let v: Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("[store] {} 损坏（{e}），跳过 {doc} 导入，保持文件为准", path.display());
+                continue;
+            }
+        };
+        match s.save_doc(doc, v) {
+            Ok(_) => crate::journal::append_panel("INFO", &format!("[store] 已从 {} 导入 {doc} 到 SQLite", path.display())),
+            Err(e) => tracing::error!("[store] 导入 {doc} 到 SQLite 失败：{e}"),
+        }
+    }
+}
+
 /// 按配置打开后端。`sqlite` 只负责开库建表；失败必须回显给运维，
 /// 不允许静默退化为 json —— 那会让「以为在用数据库、其实在用文件」这种状态难以察觉。
 pub fn open(config: &Config) -> ApiResult<Arc<dyn DocStore>> {
     use crate::config::StoreBackend;
     let store: Arc<dyn DocStore> = match config.store_backend {
         StoreBackend::Json => Arc::new(json::JsonDocStore::new(config.data_dir.clone())),
-        StoreBackend::Sqlite => Arc::new(sqlite::SqliteDocStore::open(&config.sqlite_file())?),
+        StoreBackend::Sqlite => {
+            quarantine_legacy(&config.sqlite_file());
+            let s = Arc::new(sqlite::SqliteDocStore::open(&config.sqlite_file())?);
+            import_from_json(&s, &config.data_dir);
+            // 测试进程不装配全局句柄：测试各自开临时库又随手删目录，
+            // 若污染全局句柄会让其它测试的 sqlite 主存写入失败（生产语义正确、测试互踩）。
+            // 生产 main.rs 恰好只 open 一次，句柄随进程生效。
+            if !cfg!(test) {
+                let _ = SQLITE_GLOBAL.set(Some(s.clone()));
+            }
+            s
+        }
     };
     Ok(store)
 }
@@ -130,5 +236,52 @@ mod tests {
             assert!(seen.insert(path.clone()), "文档 {doc} 与其它文档共用 {path:?}，写入会互相覆盖");
         }
         assert_eq!(seen.len(), ALL_DOCS.len());
+    }
+
+    /// Node 遗留库必须被隔离归档，且 JSON 数据被完整导入新库。
+    /// 防的是最危险的启动事故：遗留 zhiwei.sqlite 与新库同路径，若不隔离，
+    /// 导入逻辑会误判「数据已存在」跳过导入 → 面板启动即读到 Node 时代旧数据。
+    #[test]
+    fn legacy_node_db_is_quarantined_and_json_imported() {
+        use rusqlite::Connection;
+        let dir = tmp_dir("quarantine");
+        let data = json!({ "schema": "zhiwei-1", "users": [{ "username": "admin" }], "apps": [] });
+        std::fs::write(dir.join("registry.json"), serde_json::to_string(&data).unwrap()).unwrap();
+        // 伪造 Node 遗留库：docs(name, data) 无 updated_at 列，塞入过期假数据
+        {
+            let conn = Connection::open(dir.join("zhiwei.sqlite")).unwrap();
+            conn.execute_batch("CREATE TABLE docs (name TEXT PRIMARY KEY, data TEXT NOT NULL);").unwrap();
+            conn.execute("INSERT INTO docs(name, data) VALUES('registry', '{\"stale\": \"node-era\"}')", []).unwrap();
+        }
+        let mut cfg = Config::with_data_dir(dir.clone());
+        cfg.store_backend = StoreBackend::Sqlite;
+        let s = open(&cfg).unwrap();
+        // 遗留库已归档（不在原路径），假数据没有进入新库
+        let back = s.load_doc(DOC_REGISTRY).unwrap().expect("JSON 数据必须已导入");
+        assert_eq!(back, data, "必须导入的是 JSON 现网数据，而不是 Node 遗留库旧数据");
+        let archived: Vec<_> = std::fs::read_dir(&dir).unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".node-legacy-"))
+            .collect();
+        assert_eq!(archived.len(), 1, "遗留库必须被改名归档");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 导入幂等：sqlite 里已有文档一律跳过，绝不拿 JSON 覆盖 sqlite 里的新数据。
+    /// 场景：sqlite 运行一段时间后（JSON 镜像可能因故偏旧），重启不得用旧 JSON 回灌。
+    #[test]
+    fn import_is_idempotent_never_overwrites_existing_doc() {
+        let dir = tmp_dir("idempotent");
+        std::fs::write(dir.join("registry.json"), r#"{"v":1}"#).unwrap();
+        let mut cfg = Config::with_data_dir(dir.clone());
+        cfg.store_backend = StoreBackend::Sqlite;
+        let s = open(&cfg).unwrap();
+        assert_eq!(s.load_doc(DOC_REGISTRY).unwrap().unwrap(), json!({"v":1}));
+        // sqlite 里推进到 v2（模拟运行期写入），JSON 文件停留在 v1
+        s.save_doc(DOC_REGISTRY, json!({"v":2})).unwrap();
+        std::fs::write(dir.join("registry.json"), r#"{"v":1}"#).unwrap();
+        let s2 = open(&cfg).unwrap();
+        assert_eq!(s2.load_doc(DOC_REGISTRY).unwrap().unwrap(), json!({"v":2}), "重启不得用旧 JSON 回灌 sqlite");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

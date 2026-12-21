@@ -2,6 +2,7 @@
 //! 全局单桶（所有应用共享）、≤8KB 内存内联、大文本落盘 blob、上限 30 条、
 //! 与上一条相同则只刷新时间戳、AI 代发回声抑制（synthetic sends）。
 //! 持久化：<PANEL_DATA 父目录>/clipboard-history.zw.json + clipboard-blobs/。
+use crate::store::DocStore;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -70,7 +71,14 @@ fn load_locked(st: &mut State) {
         return;
     }
     st.loaded = true;
-    let raw = std::fs::read_to_string(data_file()).unwrap_or_default();
+    // sqlite 主存模式优先读库（序列化回字符串复用同一套校验），无则回退文件。
+    let raw = match crate::store::global_sqlite() {
+        Some(st) => match st.load_doc(crate::store::DOC_CLIPBOARD) {
+            Ok(Some(v)) => serde_json::to_string(&v).unwrap_or_default(),
+            _ => std::fs::read_to_string(data_file()).unwrap_or_default(),
+        },
+        None => std::fs::read_to_string(data_file()).unwrap_or_default(),
+    };
     let mut stored: Vec<ClipboardHistoryItem> = serde_json::from_str(&raw).unwrap_or_default();
     // 校验：memory 必须带 text；disk 必须有对应 blob
     stored.retain(|it| {
@@ -89,6 +97,12 @@ fn load_locked(st: &mut State) {
 fn save_locked(st: &State) {
     let path = data_file();
     let value = serde_json::to_value(&st.items).unwrap_or_else(|_| serde_json::json!([]));
+    // sqlite 主存：写库失败必须可见；JSON 文件同步镜像写（回滚通道）。
+    if let Some(sq) = crate::store::global_sqlite() {
+        if let Err(e) = sq.save_doc(crate::store::DOC_CLIPBOARD, value.clone()) {
+            tracing::error!("[clipboard] 剪贴板历史写入 SQLite 失败：{e}");
+        }
+    }
     if let Err(e) = crate::fsutil::write_json_atomic(&path, &value) {
         tracing::error!("[clipboard] 剪贴板历史落盘失败：{e}");
     }

@@ -400,8 +400,8 @@ AI 辅助、消息提醒等扩展能力仅对聊天类应用开放；浏览器�
 
 ## 数据与备份
 
-- **面板数据**（用户、应用元信息、AI 配置、密码哈希）：主存储是容器内 **`/data/registry.json`**（原子写：临时文件 + rename，带 `schema` 标记，崩溃安全），回复记录 / 定时任务 / AI 风格等按功能另存 JSON 文件；全部落在宿主 `./zw-data`。**备份面板 = 备份 `./zw-data` 目录**（含 registry.json 与 logs/）。
-  > 存储演进：1.0 之前的 Node 后端以 SQLite（`./zw-data/zhiwei.sqlite`）为主库、`registry.json` 为回滚镜像。Rust 换栈后（`app/control-rs`）统一为 JSON 单存储，**SQLite 层未随迁移保留**；因此从 Node 版直接升级到 Rust 版的实例，仅 registry 域（用户 / 应用 / AI 配置）可无缝接续，原先只落在 SQLite 里的 docs 域（定时任务 / 回复记录 / 风格样本 / 登录会话 / 剪贴板历史）不会自动带过来。
+- **面板数据**（用户、应用元信息、AI 配置、密码哈希）：主存储是容器内 **`/data/zhiwei.sqlite`**（SQLite，1.1.0 起；首次启动自动从 JSON 导入，幂等），同时每次写入都**镜像一份 JSON**（registry.json / 定时任务 / 回复记录 / 风格样本 / 登录会话 / 剪贴板历史），回滚到任何旧版本读到的都是最新数据。全部落在宿主 `./zw-data`。**备份面板 = 备份 `./zw-data` 目录**（含 zhiwei.sqlite 与 logs/）；`ZW_STORE=json` 可随时切回 JSON 主存。
+  > 存储演进：1.0 之前的 Node 后端以 SQLite（`./zw-data/zhiwei.sqlite`）为主库。Rust 换栈后曾统一为 JSON 单存储；1.1.0 起主存切回 SQLite（业务接线 + 首启自动导入 + JSON 镜像双写）。从 Node 版直接升级的实例：遗留同名 zhiwei.sqlite 会自动归档为 `*.node-legacy-<时间戳>`（表结构不兼容），数据以 JSON 文件为准导入新库；仅 registry 域（用户 / 应用 / AI 配置）可无缝接续，原先只落在 Node SQLite 里的 docs 域不会自动带过来。
 - **每个应用**：独立 docker 命名卷 `zhiwei-data-<id>`，挂到应用容器的 `/config`。
   - 删除应用**默认保留**数据卷，下次新建可选「复用旧卷」继承聊天记录；只有显式勾选「彻底清除」才删卷。
   - 卷需支持执行权限（微信本体直接从卷里运行），不要放在 `noexec` 卷上。
