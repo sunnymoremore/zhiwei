@@ -977,6 +977,10 @@ pub fn record_boot_version() {
             crate::journal::append_panel("WARN", &format!("[panel-upgrade] 检测到升级回滚 {prev_version} → {current}，已恢复原版本运行"));
             return;
         }
+        // 版本变更但非升级方向（手动 compose 降级 / 换版本运行）：如实记录「切换」，
+        // 绝不写「升级成功」（真机实锤：compose pin 1.0.1 落到 1.1.0 之上时 journal
+        // 报「检测到版本变更 1.1.0 → 1.0.1，升级成功」，误导排查）。
+        let upgraded = version_gt(&current, &prev_version);
         let st = UpgradeResultState {
             version: current.clone(),
             status: "success".into(),
@@ -984,10 +988,18 @@ pub fn record_boot_version() {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis() as u64,
-            message: format!("面板已升级到 {current}"),
+            message: if upgraded {
+                format!("面板已升级到 {current}")
+            } else {
+                format!("面板已切换到 {current}")
+            },
         };
         write_result_state(&st);
-        crate::journal::append_panel("INFO", &format!("[panel-upgrade] 检测到面板版本变更 {prev_version} → {current}，升级成功"));
+        if upgraded {
+            crate::journal::append_panel("INFO", &format!("[panel-upgrade] 检测到面板版本变更 {prev_version} → {current}，升级成功"));
+        } else {
+            crate::journal::append_panel("INFO", &format!("[panel-upgrade] 检测到面板版本变更 {prev_version} → {current}（非升级方向，如手动切换版本）"));
+        }
     }
 }
 
