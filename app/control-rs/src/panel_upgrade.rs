@@ -607,13 +607,28 @@ async fn http_probe(candidates: &[String], port: u16) -> bool {
     false
 }
 
-/// 从容器 inspect 提取任一非空 IP 作探活地址（多网络时任取其一，私网均被白名单放行）。
+/// 从容器 inspect 提取探活 IP。**必须优先取主网络（HostConfig.NetworkMode 那张）的 IP**：
+/// 面板常挂多张网（主网 + 应用专用网 zhiwei-instances），helper 只随主网络启动，
+/// 跨网 IP 不可达（生产实锤 1.1.0 二次回滚：HashMap 随机序抽中 zhiwei-instances 的 IP，
+/// helper 路由不通→探活超时→误判回滚）。主网 IP 不在列表时才退回任一 IP。
 fn probe_ip_from(info: &ContainerInspectResponse) -> Option<String> {
-    info.network_settings
-        .as_ref()?
-        .networks
-        .as_ref()?
-        .values()
+    let nets = info.network_settings.as_ref()?.networks.as_ref()?;
+    let pick = |name: &str| {
+        nets.get(name)
+            .and_then(|e| e.ip_address.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+    };
+    if let Some(primary) = info
+        .host_config
+        .as_ref()
+        .and_then(|h| h.network_mode.as_deref())
+        .filter(|s| !s.is_empty())
+        .and_then(pick)
+    {
+        return Some(primary);
+    }
+    nets.values()
         .find_map(|e| e.ip_address.as_deref())
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
@@ -1000,6 +1015,32 @@ pub fn start_auto_scheduler(state: std::sync::Arc<crate::state::AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 探活 IP 必须优先取主网络（NetworkMode）那张——helper 只随主网络启动，
+    /// 跨网 IP（应用专用网络）不可达。生产实锤：随机抽中 zhiwei-instances 的 IP 导致二次回滚。
+    #[test]
+    fn probe_ip_prefers_primary_network() {
+        let info: ContainerInspectResponse = serde_json::from_value(serde_json::json!({
+            "Id": "abc123",
+            "Name": "/zhiwei-panel",
+            "HostConfig": { "NetworkMode": "zhiwei_default" },
+            "NetworkSettings": { "Networks": {
+                "zhiwei-instances": { "IPAddress": "192.168.160.2" },
+                "zhiwei_default": { "IPAddress": "192.168.96.2" }
+            }}
+        })).unwrap();
+        assert_eq!(probe_ip_from(&info).as_deref(), Some("192.168.96.2"), "必须取主网络 IP，不能随机抽");
+        // 主网络不在网络列表时退回任一 IP（不因 NetworkMode 异常而探活瘫痪）
+        let info2: ContainerInspectResponse = serde_json::from_value(serde_json::json!({
+            "Id": "abc123",
+            "Name": "/zhiwei-panel",
+            "HostConfig": { "NetworkMode": "host" },
+            "NetworkSettings": { "Networks": {
+                "zhiwei_default": { "IPAddress": "192.168.96.2" }
+            }}
+        })).unwrap();
+        assert_eq!(probe_ip_from(&info2).as_deref(), Some("192.168.96.2"));
+    }
 
     #[test]
     fn repository_parsing() {
