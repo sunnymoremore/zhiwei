@@ -906,6 +906,25 @@ pub fn last_result() -> Option<UpgradeResultState> {
 /// - 首次运行（无记录）：只写入当前版本，不提示。
 /// - 版本变化：上次记录非回滚/失败 → 写 status=success 并记 journal，前端据此提示「已升级到 X」；
 ///   上次记录是回滚/失败 → 本次启动是回滚的必然结果，改写为 rolled_back 记录（不误报成功）。
+/// 点分数字版本比较：a 是否严格大于 b（"1.1.0" > "1.0.1"；段数不齐按 0 补齐；
+/// 非数字段按 0，不 panic）。供回滚/成功的方向判断用。
+fn version_gt(a: &str, b: &str) -> bool {
+    let parse = |s: &str| -> Vec<u64> {
+        s.split('.')
+            .map(|p| p.trim().parse().unwrap_or(0))
+            .collect()
+    };
+    let (va, vb) = (parse(a), parse(b));
+    for i in 0..va.len().max(vb.len()) {
+        let x = va.get(i).copied().unwrap_or(0);
+        let y = vb.get(i).copied().unwrap_or(0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
 pub fn record_boot_version() {
     let current = crate::release::panel_version();
     let path = upgrade_state_file();
@@ -922,13 +941,16 @@ pub fn record_boot_version() {
         return;
     }
     if prev_version != current && !current.is_empty() {
-        // 上次记录是回滚/失败：本次启动版本与目标版本不同是回滚的必然结果，
+        // 上次记录是回滚/失败且当前版本**不高于**失败目标版本 → 本次启动是回滚的必然结果，
         // 绝不能写成 success（生产教训 1.1.0：回滚后启动把 rolled_back 覆盖成
-        // 「已升级到 1.0.1」，前端误报成功）。如实改写为回滚记录。
-        if matches!(
+        // 「已升级到 1.0.1」，前端误报成功），如实改写为回滚记录。
+        // 注意方向判断：上次回滚后再发起**更高版本**的升级并成功（1.0.1 → 1.1.0）时
+        // prev 也是 rolled_back 且版本也变了，那是一次新升级的成功，必须记 success。
+        let prev_broken = matches!(
             prev.as_ref().map(|s| s.status.as_str()),
             Some("rolled_back") | Some("failed")
-        ) {
+        );
+        if prev_broken && !version_gt(&current, &prev_version) {
             let st = UpgradeResultState {
                 version: current.clone(),
                 status: "rolled_back".into(),
@@ -1018,6 +1040,16 @@ mod tests {
 
     /// 探活 IP 必须优先取主网络（NetworkMode）那张——helper 只随主网络启动，
     /// 跨网 IP（应用专用网络）不可达。生产实锤：随机抽中 zhiwei-instances 的 IP 导致二次回滚。
+    #[test]
+    fn version_gt_compares_dotted_numeric() {
+        assert!(version_gt("1.1.0", "1.0.1"));
+        assert!(version_gt("1.1", "1.0.9"));
+        assert!(!version_gt("1.0.1", "1.1.0"));
+        assert!(!version_gt("1.0.1", "1.0.1"));
+        assert!(version_gt("2.0", "1.9.9"));
+        assert!(!version_gt("", "0"));
+    }
+
     #[test]
     fn probe_ip_prefers_primary_network() {
         let info: ContainerInspectResponse = serde_json::from_value(serde_json::json!({
