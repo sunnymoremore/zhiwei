@@ -9,8 +9,8 @@
 - **发布模式改为「版本分支 + 快照」**：新版本分支一律从 `main` 切出（`vx.y.z`），在该分支上开发打磨，正式发布后 `--no-ff` 合回 `main`；正式 tag 用裸版本号、一经发布永不覆盖。流程详见 `RELEASE.md`。
 - **新增 snapshot（预发布）支持**，迭代期不再需要同版本覆盖发布：
   - 镜像可推 `x.y.z-snapshot[.N]` tag，**可反复覆盖**；semver 语义 `x.y.z-snapshot < x.y.z`，同 base 快照按序号递增。
-  - 运行正式版的面板看不到任何快照（更新检查 / 自动升级只跟正式版，不受快照干扰）；运行快照的面板能发现更高的 `snapshot.N` 与同 base 正式版，一键升级 / 自动升级即可跟进。
-  - 关于页新增「**指定版本升级**」入口，`POST /api/admin/panel/upgrade` 支持可选 `{"target": "x.y.z-snapshot.2"}` 显式指定目标 tag——用于从正式版首次引导到快照；版本保护（拒绝降级 / 重复升级）对快照同样生效。
+  - **检查更新 / 自动升级只认正式版**：无条件排除所有预发布 tag，运行在 snapshot 时同样不发现任何 snapshot；自动升级额外要求当前版与目标版均为正式版，未指定目标的一键升级不回退 `:latest`。
+  - **snapshot 只能通过手动确切版本更新**：关于页「指定版本升级」或 `POST /api/admin/panel/upgrade` body `{"target": "x.y.z-snapshot.2"}` 按确切 tag 精确拉取镜像；也可在 compose 中 pin 确切 tag 后 `docker compose pull panel && docker compose up -d --no-deps panel`。版本保护（拒绝降级 / 重复升级）对快照同样生效。
 - **文件库深化：通用在线预览与文本编辑**：
   - 文件列表的预览（眼睛）按钮移到行首，且从"仅图片"扩展为图片 / 文本 / PDF / 音视频统一在线预览（fetch + Blob URL 实现，cookie 鉴权不受 octet-stream 下载头影响，后端零改动）；文本类支持在线编辑并保存（原名重新上传覆盖，复用既有上传端点）。
   - 私有目录与跨应用共享区的文件行均支持预览 / 编辑；预览设上限（文本 1MB、PDF 50MB、音视频 200MB），超限或二进制文件提示下载查看。

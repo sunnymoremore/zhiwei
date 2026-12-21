@@ -18,10 +18,12 @@
 
 - **tag 形态**：`x.y.z-snapshot` 或带序号 `x.y.z-snapshot.N`（N 递增），**可反复覆盖推送**——这是 snapshot 的意义：迭代期不必污染任何正式 tag。
 - **semver 语义**：`x.y.z-snapshot < x.y.z`（预发布低于正式版）；同 base 快照按序号比（`snapshot.2 > snapshot.1`）。
-- **面板升级发现**：
-  - 运行**正式版**的面板：更新检查只看得到正式版，snapshot 完全不可见，自动升级不受快照干扰；
-  - 运行 **snapshot** 的面板：更新检查放宽到含 prerelease——推送更高的 `snapshot.N` 后，一键升级 / 自动升级即可跟进；同 base 正式版发布后自动升到正式版；
-  - **指定版本升级**：关于页「指定版本升级」入口（或 `POST /api/admin/panel/upgrade` body `{"target": "1.2.0-snapshot.2"}`）可显式指定任意更高 tag——用于从正式版首次引导到 snapshot。版本保护（拒绝降级 / 重复升级）对快照同样生效：`1.2.0 → 1.2.0-snapshot` 会被拒绝（降级），`1.2.0-snapshot.1 → 1.2.0-snapshot.2` 放行。
+- **面板升级发现与手动更新**：
+  - **检查更新 / 自动升级只认正式版**：`check_for_update()` 无条件排除所有 prerelease tag，无论当前运行正式版还是 snapshot；自动升级调度器额外要求「当前运行版 + 目标版均为正式版」，因此快照绝不进入自动发现与自动升级链路。未指定目标的一键升级也只拉检查更新宣告的正式版，不回退 `:latest`。
+  - **snapshot 只能通过手动确切版本更新**，两种等价方式：
+    1. 关于页「指定版本升级」输入确切 tag，或 `POST /api/admin/panel/upgrade` body `{"target": "1.2.0-snapshot.2"}`——后端按 `<repository>:<确切 tag>` 精确拉取并重建面板（不回退 `:latest`）；
+    2. 把部署目录 `docker-compose.yml` 的 `panel` 镜像 pin 到确切 tag，再执行 `docker compose pull panel && docker compose up -d --no-deps panel`（或 `docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.0-snapshot.2`）。
+  - 版本保护（拒绝降级 / 重复升级）对快照同样生效：`1.2.0 → 1.2.0-snapshot` 会被拒绝（降级），`1.2.0-snapshot.1 → 1.2.0-snapshot.2` 放行。
 - **GitHub Release**：正式版发正式 Release；snapshot 可发 `prerelease` 标记的 Release（或只推镜像不发 Release，按需）。
 - **镜像构建**：snapshot 镜像 `APP_VERSION=1.2.0-snapshot.2` 由构建参数注入，多架构清单只合并到 `x.y.z-snapshot[.N]`，**绝不合并进 `latest` / `x.y.z`**。
 

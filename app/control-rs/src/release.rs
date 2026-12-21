@@ -63,21 +63,37 @@ fn compare_versions(a: SemverTuple, b: SemverTuple) -> i32 {
         + (a.2 as i64 - b.2 as i64).signum() as i32
 }
 
-/// tags 里最大的正式版 tag；`include_prerelease`（当前运行版为 prerelease 时）放宽到含 prerelease。
-/// 返回**真实存在的 tag 字符串**（拉镜像要按它拼引用），不做格式化改写。
-fn pick_best(tags: &[String], include_prerelease: bool) -> Option<String> {
-    let mut best: Option<((SemverTuple, Option<u32>), String)> = None;
+/// tags 里最大的**正式版** tag：snapshot / rc / beta 等 prerelease 一律排除。
+/// 返回裸版本号（拉镜像 / UI 展示都用它）；不做格式化改写之外的处理。
+fn pick_best_stable(tags: &[String]) -> Option<String> {
+    let mut best: Option<(SemverTuple, String)> = None;
     for t in tags {
-        let Some(v) = parse_version(t) else { continue };
-        if v.1.is_some() && !include_prerelease {
-            continue; // 正式版视角：snapshot 等预发布 tag 永不成为「最新版本」
+        let Some((base, pre)) = parse_version(t) else { continue };
+        if pre.is_some() {
+            continue; // 检查更新 / 自动更新永不命中预发布 tag
         }
-        if best.as_ref().map_or(true, |(b, _)| compare_full(&v, b) > 0) {
-            // 输出统一裸版本号（拉镜像 / UI 展示都用它）；GHCR tag 本就是裸形式。
-            best = Some((v, t.trim().trim_start_matches('v').to_string()));
+        if best.as_ref().map_or(true, |(b, _)| compare_versions(base, *b) > 0) {
+            best = Some((base, t.trim().trim_start_matches('v').to_string()));
         }
     }
     best.map(|(_, tag)| tag)
+}
+
+/// 解析「检查更新 / 自动更新」的目标与 has_update：只认正式版，无论当前运行的是正式版还是快照。
+/// 快照迭代与首次引导到快照一律走显式指定版本升级，不进入自动发现链路。
+fn resolve_update(tags: &[String], current: &str) -> (Option<String>, bool) {
+    let cur_full = parse_version(current);
+    let dev = cur_full.is_none();
+    let latest = pick_best_stable(tags);
+    let has_update = if dev {
+        latest.is_some()
+    } else {
+        match (latest.as_deref().and_then(parse_version), cur_full) {
+            (Some(l), Some(c)) => compare_full(&l, &c) > 0,
+            _ => false,
+        }
+    };
+    (latest, has_update)
 }
 
 // ---------- ReleaseInfo（对齐 Node ReleaseInfo 接口） ----------
@@ -244,7 +260,8 @@ pub fn version_info() -> ReleaseInfo {
     }
 }
 
-/// 立即检查更新（并发去重）：查询 GHCR/Docker Hub tag，取最大 semver。
+/// 立即检查更新（并发去重）：查询 GHCR/Docker Hub tag，取最大**正式版** semver。
+/// snapshot 等预发布 tag 永不进入检查更新 / 自动更新结果（当前跑快照时同样如此）。
 pub async fn check_for_update() -> ReleaseInfo {
     // 并发去重：同一时刻只有一个检查在跑，其余共享结果。
     let cell = {
@@ -272,19 +289,8 @@ pub async fn check_for_update() -> ReleaseInfo {
     if let Some(t) = &hub { if !t.is_empty() { tags.extend(t.clone()); sources.push("dockerhub"); } }
     if let Some(t) = &ghcr { if !t.is_empty() { tags.extend(t.clone()); sources.push("ghcr"); } }
 
-    // 当前运行版是 prerelease（snapshot）时，候选放宽到含 prerelease——快照迭代期间
-    // 推送更高 snapshot 即可被发现；运行正式版时 prerelease 永不出现（不受快照干扰）。
-    let cur_full = parse_version(&current);
-    let include_pre = cur_full.as_ref().map(|c| c.1.is_some()).unwrap_or(false);
-    let latest_bare = pick_best(&tags, include_pre);
-    let has_update = if dev {
-        latest_bare.is_some()
-    } else {
-        match (latest_bare.as_deref().and_then(parse_version), cur_full) {
-            (Some(l), Some(c)) => compare_full(&l, &c) > 0,
-            _ => false,
-        }
-    };
+    // 无论当前跑正式版还是快照，自动发现只认正式版；快照升级必须显式指定版本。
+    let (latest_bare, has_update) = resolve_update(&tags, &current);
     let error = if tags.is_empty() {
         let src = if sources.is_empty() { "Docker Hub / GHCR".to_string() } else { sources.join("+") };
         Some(format!("无法连接镜像仓库（{src}）"))
@@ -344,25 +350,46 @@ mod tests {
     }
 
     #[test]
-    fn pick_best_ignores_short_tags() {
-        let tags = vec!["latest".to_string(), "1.2.0".to_string(), "v1.10.0".to_string(), "1.9.9".to_string(), "x".to_string()];
-        assert_eq!(pick_best(&tags, false), Some("1.10.0".to_string()));
-        assert_eq!(pick_best(&[], false), None);
+    fn pick_best_stable_ignores_short_and_prerelease_tags() {
+        let tags = vec![
+            "latest".to_string(), "1.2.0".to_string(), "v1.10.0".to_string(),
+            "1.9.9".to_string(), "x".to_string(), "2.0.0-snapshot".to_string(),
+            "2.0.0-snapshot.9".to_string(), "1.11.0-rc.1".to_string(), "1.12.0-beta".to_string(),
+        ];
+        assert_eq!(pick_best_stable(&tags), Some("1.10.0".to_string()));
+        assert_eq!(pick_best_stable(&[]), None);
+        // 只有 snapshot 时无正式版可发现
+        assert_eq!(pick_best_stable(&["1.2.0-snapshot".into(), "1.2.0-snapshot.3".into()]), None);
     }
 
     #[test]
-    fn pick_best_prerelease_rules() {
-        // 正式版视角：snapshot tag 永不入选
-        let tags = vec!["1.1.0".to_string(), "1.2.0-snapshot".to_string(), "latest".to_string()];
-        assert_eq!(pick_best(&tags, false), Some("1.1.0".to_string()));
-        // prerelease 视角（跑 1.2.0-snapshot）：更高 snapshot 可见，且返回真实 tag
-        assert_eq!(pick_best(&tags, true), Some("1.2.0-snapshot".to_string()));
-        // 正式版发布后反超 snapshot
-        let tags2 = vec!["1.2.0-snapshot.3".to_string(), "1.2.0".to_string()];
-        assert_eq!(pick_best(&tags2, true), Some("1.2.0".to_string()));
-        // 同 base prerelease 序号取最大
-        let tags3 = vec!["1.2.0-snapshot".to_string(), "1.2.0-snapshot.5".to_string()];
-        assert_eq!(pick_best(&tags3, true), Some("1.2.0-snapshot.5".to_string()));
+    fn resolve_update_never_returns_snapshot() {
+        let tags = vec![
+            "1.1.0".to_string(), "1.2.0".to_string(), "1.3.0-snapshot".to_string(),
+            "1.3.0-snapshot.7".to_string(), "latest".to_string(),
+        ];
+        // 正式版运行：只看到正式版 1.2.0
+        assert_eq!(resolve_update(&tags, "1.1.0"), (Some("1.2.0".to_string()), true));
+        assert_eq!(resolve_update(&tags, "1.2.0"), (Some("1.2.0".to_string()), false));
+        // 快照运行：仓库里的 1.3.0-snapshot / .7 永不被发现；这里唯一更高的是正式版 1.2.0
+        // （semver 下 1.2.0 > 1.2.0-snapshot），且自动更新仍被 auto_eligible 拦住，不会自动执行。
+        assert_eq!(resolve_update(&tags, "1.2.0-snapshot"), (Some("1.2.0".to_string()), true));
+        assert_eq!(resolve_update(&tags, "1.2.0-snapshot.3"), (Some("1.2.0".to_string()), true));
+        // 更高的正式版发布后，快照运行也只看到正式版，snapshot 仍不可见
+        let tags2 = vec!["1.2.0-snapshot".into(), "1.3.0".into(), "1.4.0-snapshot.2".into()];
+        assert_eq!(resolve_update(&tags2, "1.2.0-snapshot"), (Some("1.3.0".to_string()), true));
+        // 只有 snapshot 的仓库，快照运行不会报告任何更新
+        assert_eq!(
+            resolve_update(&["1.2.0-snapshot".into(), "1.2.0-snapshot.9".into()], "1.2.0-snapshot"),
+            (None, false),
+        );
+        // dev 构建同样只认正式版
+        assert_eq!(resolve_update(&tags, "dev"), (Some("1.2.0".to_string()), true));
+        // 仓库只有快照时，dev 也不报告有更新
+        assert_eq!(
+            resolve_update(&["1.2.0-snapshot".into()], "dev"),
+            (None, false),
+        );
     }
 
     #[test]

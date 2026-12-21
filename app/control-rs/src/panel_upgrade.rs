@@ -300,21 +300,21 @@ async fn launch_updater(explicit_target: Option<String>) -> Result<UpgradeStart,
         }
         Ok(t.to_string())
     }).transpose()?;
-    // 优先拉更新检查宣告的具体版本（避免 :latest 在拉取瞬间漂移）；该 tag 拉不到再回退 :latest。
+    // 未显式指定目标时，只拉「检查更新」宣告的正式版；绝不回退 :latest
+    // （:latest 可能指向未正式发布的镜像，且拉取瞬间会漂移）；快照迭代请用指定版本升级。
     let announced = crate::release::version_info().latest;
     let mut candidates: Vec<String> = Vec::new();
     if let Some(t) = &explicit {
         candidates.push(format!("{repository}:{t}"));
-    } else {
-        if let Some(ver) = announced {
-            if !ver.is_empty() {
-                candidates.push(format!("{}:{}", repository, ver.trim_start_matches('v')));
-            }
+    } else if let Some(ver) = announced.filter(|v| !v.is_empty()) {
+        let ver = ver.trim_start_matches('v');
+        // 二次防线：无 target 的自动发现链路只接受正式版，拒绝任何 prerelease
+        if crate::release::parse_version(ver).map(|(_, pre)| pre.is_none()).unwrap_or(false) {
+            candidates.push(format!("{repository}:{ver}"));
         }
-        let latest_ref = format!("{repository}:latest");
-        if candidates.first().map(|c| c != &latest_ref).unwrap_or(true) {
-            candidates.push(latest_ref);
-        }
+    }
+    if candidates.is_empty() {
+        return Err("未发现可用的正式版更新；如需升级到快照 / 预发布，请使用「指定版本升级」".into());
     }
 
     let mut target = String::new();
@@ -1028,8 +1028,19 @@ pub fn set_auto(state: &crate::state::AppState, enabled: bool) -> Result<(), cra
     })
 }
 
-/// 自动升级后台调度器：每 30 分钟检查一次，开关开启 + 正式版 + 有新版 + 无升级在进行时自动触发。
-/// 开发版（dev）绝不自动升级——每个 release 都算「有更新」会无限重建。
+/// 自动升级资格：当前运行版与目标版都必须是正式版（dev / snapshot / 无法解析一律不允许）。
+fn auto_eligible(current: &str, target: &str) -> bool {
+    let cur_ok = crate::release::parse_version(current)
+        .map(|(_, pre)| pre.is_none())
+        .unwrap_or(false);
+    let tgt_ok = crate::release::parse_version(target)
+        .map(|(_, pre)| pre.is_none())
+        .unwrap_or(false);
+    cur_ok && tgt_ok
+}
+
+/// 自动升级后台调度器：每 30 分钟检查一次，开关开启 + 当前为正式版 + 有新版正式版 + 无升级在进行时自动触发。
+/// 开发版（dev）与快照（snapshot / prerelease）绝不自动升级——快照迭代由人工显式指定版本控制。
 pub fn start_auto_scheduler(state: std::sync::Arc<crate::state::AppState>) {
     tokio::spawn(async move {
         // 首次延迟 60s，避开启动期资源争用（镜像解析、网络探测等）。
@@ -1049,6 +1060,10 @@ pub fn start_auto_scheduler(state: std::sync::Arc<crate::state::AppState>) {
                 continue;
             }
             let target = info.latest.clone().unwrap_or_default();
+            // 双重防线：当前运行版与目标版都必须是正式版；dev / snapshot 一律不自动升级
+            if !auto_eligible(&crate::release::panel_version(), &target) {
+                continue;
+            }
             tracing::info!(target = %target, "自动升级：检测到新版本，开始后台升级");
             crate::journal::append_panel("INFO", &format!("[panel-upgrade] 自动升级：检测到新版本 {target}，开始后台升级"));
             match trigger(None).await {
@@ -1091,6 +1106,16 @@ mod tests {
         assert!(guard_not_downgrade("1.2.0-snapshot.1", "1.2.0-snapshot.2").is_ok());
         // 非法 tag / 无法解析：放行（交给上游）
         assert!(guard_not_downgrade("1.2.0", "latest").is_ok());
+    }
+
+    #[test]
+    fn auto_upgrade_requires_stable_current_and_target() {
+        assert!(auto_eligible("1.1.0", "1.2.0"));
+        assert!(!auto_eligible("1.2.0-snapshot", "1.2.0"));
+        assert!(!auto_eligible("1.2.0-snapshot.3", "1.2.0-snapshot.4"));
+        assert!(!auto_eligible("1.1.0", "1.2.0-snapshot"));
+        assert!(!auto_eligible("dev", "1.2.0"));
+        assert!(!auto_eligible("1.1.0", "latest"));
     }
 
     #[test]

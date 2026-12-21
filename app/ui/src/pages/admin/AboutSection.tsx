@@ -154,13 +154,13 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
-  /** 指定版本升级（快照 / 预发布预览）：显式 tag 交后端，版本保护（不降级）仍在。 */
+  /** 指定版本升级（snapshot / 预发布唯一更新入口）：按确切 tag 拉镜像，不走更新检查，版本保护（不降级）仍在。 */
   const startUpgradeTarget = async () => {
     const target = targetInput.trim().replace(/^v/, '');
     if (!target) return;
     const ok = await confirm({
       title: `升级面板到 ${target}？`,
-      body: '将从镜像仓库拉取该版本并自动重建面板（数据 / 登录保留，失败自动回滚）。期间面板会中断约十几秒并自动重启，页面会等待其恢复。',
+      body: `将按确切镜像 tag 拉取并重建面板（数据 / 登录保留，失败自动回滚）。snapshot / 预发布只能通过此手动入口更新，不会进入检查更新或自动升级。期间面板会中断约十几秒并自动重启，页面会等待其恢复。`,
       confirmText: '开始升级',
     });
     if (!ok) return;
@@ -195,7 +195,8 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
   };
 
   const upgrading = phase === 'starting' || phase === 'restarting' || phase === 'verifying';
-  const manualCmd = 'cd <部署目录> && docker compose pull panel && docker compose up -d --force-recreate panel';
+  const manualCmd = 'cd <部署目录> && docker compose pull panel && docker compose up -d --no-deps panel';
+  const manualSnapshotCmd = 'docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.0-snapshot && docker compose up -d --no-deps panel';
 
   const updateNote = !info?.hasUpdate
     ? ''
@@ -262,7 +263,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               >
                 {upgrading ? '升级中…' : '一键升级'}
               </button>
-              <label className="upgrade-auto" title="开启后，检测到新版本将在后台自动升级（仅正式版，开发版永不自动升级）">
+              <label className="upgrade-auto" title="开启后，检测到新正式版将在后台自动升级（仅正式版；开发版与 snapshot 永不自动升级，snapshot 只能手动指定确切版本）">
                 <input
                   type="checkbox"
                   checked={autoUpgrade}
@@ -276,21 +277,41 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               </button>
             </div>
             {showManual && (
-              <div className="upgrade-cmd-line" style={{ marginTop: 10 }}>
-                <code>{manualCmd}</code>
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() => {
-                    navigator.clipboard.writeText(manualCmd).then(
-                      () => toast('升级命令已复制', 'ok'),
-                      () => toast('复制失败，请手动选择命令', 'error'),
-                    );
-                  }}
-                >
-                  复制
-                </button>
-              </div>
+              <>
+                <div className="upgrade-cmd-line" style={{ marginTop: 10 }}>
+                  <code>{manualCmd}</code>
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    onClick={() => {
+                      navigator.clipboard.writeText(manualCmd).then(
+                        () => toast('升级命令已复制', 'ok'),
+                        () => toast('复制失败，请手动选择命令', 'error'),
+                      );
+                    }}
+                  >
+                    复制
+                  </button>
+                </div>
+                <div className="upgrade-cmd-line" style={{ marginTop: 8 }}>
+                  <code>{manualSnapshotCmd}</code>
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    onClick={() => {
+                      navigator.clipboard.writeText(manualSnapshotCmd).then(
+                        () => toast('确切版本拉取命令已复制', 'ok'),
+                        () => toast('复制失败，请手动选择命令', 'error'),
+                      );
+                    }}
+                  >
+                    复制
+                  </button>
+                </div>
+                <p className="group-foot" style={{ marginTop: 6 }}>
+                  检查更新 / 自动升级只认正式版；snapshot 等预发布需把确切 tag 填进 compose 镜像 pin 后执行上面的拉取命令，或用「指定版本升级」。
+                </p>
+              </>
             )}
           </div>
         )}
@@ -307,7 +328,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               <input
                 type="text"
                 value={targetInput}
-                placeholder="如 1.2.0-snapshot.2"
+                placeholder="确切镜像 tag，如 1.2.0-snapshot.2"
                 disabled={upgrading}
                 onChange={(e) => setTargetInput(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter' && targetInput.trim() && !upgrading) void startUpgradeTarget(); }}
@@ -327,7 +348,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
           ) : (
             <button type="button" className="g-row g-link" disabled={upgrading} onClick={() => setShowTarget(true)}>
               <span className="g-label">指定版本升级</span>
-              <span className="g-value">快照 / 预发布预览</span>
+              <span className="g-value">手动拉取确切 tag（含 snapshot）</span>
             </button>
           )
         )}
