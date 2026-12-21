@@ -55,6 +55,51 @@ pub async fn updates_latest(
     Json(release::check_for_update().await)
 }
 
+/// POST /api/admin/panel/upgrade —— 一键升级面板（系统管理员）。
+/// 拉新镜像 + 派生一次性 updater 容器，由后者停旧面板并用新镜像重建（数据 / 登录保留、失败自动回滚）。
+/// 立即返回；面板在数秒后自动重启，前端轮询 /api/public/version 等待新版本就绪。
+pub async fn panel_upgrade(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+) -> ApiResult<Json<crate::panel_upgrade::UpgradeStart>> {
+    crate::panel_upgrade::trigger()
+        .await
+        .map(Json)
+        .map_err(ApiError::BadRequest)
+}
+
+/// GET /api/admin/panel/upgrade-result —— 最近一次升级结果（面板重启后前端据此提示）。
+pub async fn panel_upgrade_result(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+) -> Json<Value> {
+    Json(match crate::panel_upgrade::last_result() {
+        Some(st) => serde_json::to_value(st).unwrap_or_else(|_| json!(null)),
+        None => json!(null),
+    })
+}
+
+/// GET /api/admin/panel/auto-upgrade —— 自动升级开关（系统管理员）。
+pub async fn panel_auto_upgrade_get(
+    State(s): State<Arc<AppState>>,
+    _admin: AdminUser,
+) -> Json<Value> {
+    Json(json!({ "enabled": crate::panel_upgrade::auto_enabled(&s) }))
+}
+
+/// POST /api/admin/panel/auto-upgrade —— 设置自动升级开关（系统管理员）。
+pub async fn panel_auto_upgrade_set(
+    State(s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let enabled = body.get("enabled").and_then(|v| v.as_bool())
+        .ok_or_else(|| ApiError::BadRequest("enabled 必须是布尔值".into()))?;
+    crate::panel_upgrade::set_auto(&s, enabled)?;
+    crate::journal::append_panel("INFO", &format!("面板自动升级开关：{}", if enabled { "开启" } else { "关闭" }));
+    Ok(Json(json!({ "enabled": enabled })))
+}
+
 /// GET /api/apps/{id}/im/status —— 应用安装状态（对齐 Node appStatus）。
 pub async fn im_status(
     State(s): State<Arc<AppState>>,

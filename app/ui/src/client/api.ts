@@ -29,6 +29,8 @@ import {
   type ShareProgress,
   type StyleSampleInfo,
   type ScheduledSendTask,
+  type UpgradeResultState,
+  type UpgradeStart,
   type VolumeItem,
   SHARE_LIMITS,
   checkShareSize,
@@ -49,6 +51,16 @@ const sessionApi = {
   getPublicVersion: () => sendRequest<{ current: string }>('/api/public/version'), // lets the login page show the version number without auth
   getVersion: () => sendRequest<ReleaseInfo>('/api/build'),
   checkUpdate: () => sendRequest<ReleaseInfo>('/api/admin/updates/latest', { method: 'POST' }),
+
+  // One-click panel self-upgrade (external updater container; panel auto-restarts)
+  panelUpgrade: () => sendRequest<UpgradeStart>('/api/admin/panel/upgrade', { method: 'POST' }),
+  panelUpgradeResult: () => sendRequest<UpgradeResultState | null>('/api/admin/panel/upgrade-result'),
+  autoUpgradeGet: () => sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade'),
+  autoUpgradeSet: (enabled: boolean) =>
+    sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
 
   // Sub-accounts
   listAccounts: () => sendRequest<{ users: PanelAccount[] }>('/api/admin/accounts'),

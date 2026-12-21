@@ -37,6 +37,7 @@ mod llm;
 mod market;
 mod openapi;
 mod pilot;
+mod panel_upgrade;
 mod read_strategy;
 mod registry;
 mod store;
@@ -104,6 +105,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/feedback/preview", get(routes_feedback::preview))
         .route("/api/admin/feedback/issue", post(routes_feedback::issue))
         .route("/api/admin/openapi.json", get(routes_ops::openapi))
+        .route("/api/admin/panel/upgrade", post(routes_ops::panel_upgrade))
+        .route("/api/admin/panel/upgrade-result", get(routes_ops::panel_upgrade_result))
+        .route("/api/admin/panel/auto-upgrade", get(routes_ops::panel_auto_upgrade_get).post(routes_ops::panel_auto_upgrade_set))
         .route("/api/admin/inspect", get(routes_ops::inspect))
         .route(
             "/api/admin/shared-config",
@@ -490,6 +494,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_else(|_| "info".into()))
         .init();
 
+    // 面板自升级的临时 helper 容器：同一个二进制用 ZW_UPDATER=1 切换到「重建面板」职责，
+    // 跑完即退出，绝不加载应用状态 / 监听端口 / 起后台轮询（见 panel_upgrade.rs）。
+    if std::env::var("ZW_UPDATER").as_deref() == Ok("1") {
+        crate::panel_upgrade::run_updater().await;
+        return Ok(());
+    }
+
     let config = Config::from_env();
     let addr: std::net::SocketAddr = config.bind_addr.parse()?;
     let config_port = addr.port();
@@ -525,6 +536,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     crate::link_open::start_link_open_poller(state.clone()); // 链接快开轮询（2s tick，按 app autoOpenLink 开关）
     // 面板版本更新检查：启动后异步补一次（对齐 Node startUpdateChecker 的 4s 一次性 setTimeout）。
     crate::release::ensure_checked();
+    // 面板自升级：记录本次启动版本（对比上次检测升级是否成功、供前端提示），并启动自动升级调度器（开关默认关）。
+    crate::panel_upgrade::record_boot_version();
+    crate::panel_upgrade::start_auto_scheduler(state.clone());
     // 冻结诊断探针登记（watchdog 在 OS 线程上 try_lock 这些全局 std Mutex，冻结时记下被卡住的元凶）。
     remote_heal::register_probes();
     remote_viewers::register_probes();

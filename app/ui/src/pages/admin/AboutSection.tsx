@@ -1,16 +1,36 @@
 // Split out of Admin.tsx (P1-7).
-import { useEffect, useState } from 'react';
-import { api, type CommunityLinks, type ReleaseInfo } from '../../client';
+import { useEffect, useRef, useState } from 'react';
+import {
+  api,
+  type CommunityLinks,
+  type ReleaseInfo,
+  type UpgradeResultState,
+} from '../../client';
 import { useUI } from '../../overlays';
 import { fmtDate } from '../adminUtils.js';
 
+/** 升级轮询总超时（ms）：拉镜像 + 重建 + 稳定窗口，给足 3 分钟。 */
+const UPGRADE_TIMEOUT_MS = 180_000;
+/** 面板重启后判定「升级成功」的版本比较容忍：目标版本去 v 前缀。 */
+const bare = (v: string) => v.trim().replace(/^v/, '');
+
+type UpgradePhase = 'idle' | 'starting' | 'restarting' | 'verifying' | 'done' | 'failed';
+
 export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
-  const { toast } = useUI();
+  const { toast, confirm } = useUI();
   const [info, setInfo] = useState<ReleaseInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const [outdatedInst, setOutdatedInst] = useState(0); // number of apps with outdated images (supports the "updating the panel ≠ updating apps" hint)
   const [remoteNewer, setRemoteNewer] = useState(false); // a newer app image exists remotely (not pulled locally yet)
   const [community, setCommunity] = useState<CommunityLinks | null>(null);
+
+  // 一键升级状态
+  const [phase, setPhase] = useState<UpgradePhase>('idle');
+  const [phaseNote, setPhaseNote] = useState('');
+  const [targetVersion, setTargetVersion] = useState('');
+  const [autoUpgrade, setAutoUpgrade] = useState(false);
+  const [showManual, setShowManual] = useState(false); // 手动命令兜底（展开）
+  const pollRef = useRef<number | null>(null);
 
   useEffect(() => {
     api
@@ -19,12 +39,24 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
       .catch(() => {});
   }, []);
 
+  // 读取最近一次升级结果（面板重启后提示）。
+  const consumeUpgradeResult = (result: UpgradeResultState | null) => {
+    if (!result || !result.status || !result.atMs) return;
+    // 只提示最近 30 分钟内的结果，避免陈旧提示反复出现。
+    if (Date.now() - result.atMs > 30 * 60 * 1000) return;
+    if (result.status === 'success') {
+      toast(result.message || `已升级到 ${result.version}`, 'ok');
+    } else if (result.status === 'rolled_back' || result.status === 'failed') {
+      toast(result.message || '升级失败，已回滚到原版本', 'error');
+    }
+  };
+
   useEffect(() => {
     api
       .getVersion()
       .then(setInfo)
       .catch(() => {});
-    if (isAdmin)
+    if (isAdmin) {
       api
         .upgradeStatus()
         .then((s) => {
@@ -33,20 +65,14 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
           setRemoteNewer(s.remoteNewer === true && s.apps.length > 0);
         })
         .catch(() => {});
-  }, [isAdmin]);
-
-  // Panel upgrade moved to "self-hosted standard command": no more spawning a helper container from the panel to stop/rm itself.
-  // An admin runs a single compose command on the host to upgrade — transparent and auditable; no one-click updater.
-  // The deploy dir is whatever folder the user created in the quick start (README), not a hard-coded path.
-  const upgradeCmd = 'cd <部署目录> && docker compose pull panel && docker compose up -d --force-recreate panel';
-  const copyUpgradeCmd = async () => {
-    try {
-      await navigator.clipboard.writeText(upgradeCmd);
-      toast('升级命令已复制', 'ok');
-    } catch {
-      toast('复制失败，请手动选择命令', 'error');
+      api.panelUpgradeResult().then(consumeUpgradeResult).catch(() => {});
+      api.autoUpgradeGet().then((r) => setAutoUpgrade(r.enabled)).catch(() => {});
     }
-  };
+    // 卸载时清轮询，避免切页后继续
+    return () => {
+      if (pollRef.current) window.clearInterval(pollRef.current);
+    };
+  }, [isAdmin]);
 
   const check = async () => {
     setChecking(true);
@@ -65,14 +91,92 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
+  /** 轮询公开版本端点等待面板重启；面板重启期间请求失败属正常，容忍。 */
+  const waitForRestart = (target: string) => {
+    const started = Date.now();
+    if (pollRef.current) window.clearInterval(pollRef.current);
+    pollRef.current = window.setInterval(async () => {
+      // 超时：不再无限轮询
+      if (Date.now() - started > UPGRADE_TIMEOUT_MS) {
+        if (pollRef.current) window.clearInterval(pollRef.current);
+        pollRef.current = null;
+        setPhase('failed');
+        setPhaseNote('升级耗时较长，未能自动确认结果，请查看「面板日志」');
+        toast('升级超时，请查看面板日志确认结果', 'error');
+        return;
+      }
+      try {
+        // 该端点无需登录，面板重启后恢复即可达
+        const v = await api.getPublicVersion();
+        if (bare(v.current) === bare(target)) {
+          if (pollRef.current) window.clearInterval(pollRef.current);
+          pollRef.current = null;
+          setPhase('done');
+          setPhaseNote(`面板已升级到 ${v.current} 并重新就绪`);
+          // 刷新版本信息
+          api.getVersion().then(setInfo).catch(() => {});
+          toast(`升级完成：面板已更新到 ${v.current}`, 'ok');
+          return;
+        }
+        // 版本端点可达但不是目标版本——可能仍在旧容器，继续等
+        setPhase('verifying');
+      } catch {
+        // 面板重启中，接口暂不可达：正常
+        setPhase('restarting');
+      }
+    }, 2000);
+  };
+
+  const startUpgrade = async () => {
+    const target = info?.latest?.replace(/^v/, '') || '';
+    const ok = await confirm({
+      title: `升级面板到 ${info?.latest ?? '最新版本'}？`,
+      body: '将从镜像仓库拉取新版并自动重建面板（数据 / 登录保留，失败自动回滚）。期间面板会中断约十几秒并自动重启，页面会等待其恢复。',
+      confirmText: '开始升级',
+    });
+    if (!ok) return;
+    setPhase('starting');
+    setTargetVersion(target);
+    setPhaseNote('正在拉取新镜像并派生升级容器…');
+    try {
+      const r = await api.panelUpgrade();
+      if (!r.ok) throw new Error(r.message || '升级启动失败');
+      setPhase('restarting');
+      setPhaseNote('新镜像已就绪，面板即将重建重启…');
+      toast('升级已开始，正在等待面板重启…', 'info');
+      waitForRestart(target);
+    } catch (e: any) {
+      setPhase('failed');
+      setPhaseNote(e.message || '升级启动失败');
+      toast(e.message || '升级启动失败', 'error');
+    }
+  };
+
+  const toggleAuto = async (next: boolean) => {
+    const prev = autoUpgrade;
+    setAutoUpgrade(next); // 乐观更新
+    try {
+      const r = await api.autoUpgradeSet(next);
+      setAutoUpgrade(r.enabled);
+      toast(next ? '已开启自动升级（检测到新版将后台自动更新）' : '已关闭自动升级', 'ok');
+    } catch (e: any) {
+      setAutoUpgrade(prev);
+      toast(e.message || '设置失败', 'error');
+    }
+  };
+
+  const upgrading = phase === 'starting' || phase === 'restarting' || phase === 'verifying';
+  const manualCmd = 'cd <部署目录> && docker compose pull panel && docker compose up -d --force-recreate panel';
+
   const updateNote = !info?.hasUpdate
     ? ''
     : !isAdmin
       ? '面板有新版本，请联系系统管理员更新。'
       : info.isDev
-        ? '当前为开发版（本地 / 自构建）。升级请按下方命令在宿主拉取最新正式镜像并重建面板，数据与登录保留。'
-        : '面板有新版本。升级请按下方命令在宿主拉取新镜像并重建面板，数据与登录保留；面板不自行重建容器。';
+        ? '当前为开发版（本地 / 自构建）。可一键拉取最新正式镜像升级，数据与登录保留。'
+        : '面板有新版本，可一键升级（数据 / 登录保留，失败自动回滚）。';
   const repo = community?.repo || 'sunnymoremore/zhiwei';
+
   return (
     <>
       <div className="section-row" style={{ marginTop: 22 }}>
@@ -100,22 +204,70 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
             <span className="g-value">{info.hasUpdate || info.isDev ? info.latest : `${info.latest}（已是最新）`}</span>
           </div>
         )}
+
+        {/* 一键升级：有新版 + 管理员 */}
         {info?.hasUpdate && isAdmin && (
           <div className="upgrade-cmd">
             <div className="upgrade-cmd-head">
               <b>升级面板</b>
-              <span>在宿主执行以下命令完成升级（数据 / 登录保留）</span>
+              <span>{upgrading ? phaseNote : '一键拉取新镜像并自动重建面板；数据 / 登录保留，失败自动回滚。'}</span>
             </div>
-            <div className="upgrade-cmd-line">
-              <code>{upgradeCmd}</code>
-              <button type="button" className="btn btn-small" onClick={() => void copyUpgradeCmd()}>
-                复制
+            {upgrading && (
+              <div className="upgrade-progress" role="status" aria-live="polite">
+                <span className="upgrade-spinner" />
+                <span>{phase === 'starting' ? '准备中' : phase === 'restarting' ? '等待面板重启' : '验证新版本'}</span>
+              </div>
+            )}
+            {phase === 'failed' && (
+              <div className="upgrade-result upgrade-result-fail">{phaseNote}</div>
+            )}
+            {phase === 'done' && (
+              <div className="upgrade-result upgrade-result-ok">{phaseNote}</div>
+            )}
+            <div className="upgrade-actions">
+              <button
+                type="button"
+                className="btn btn-primary btn-small"
+                disabled={upgrading}
+                onClick={() => void startUpgrade()}
+              >
+                {upgrading ? '升级中…' : '一键升级'}
+              </button>
+              <label className="upgrade-auto" title="开启后，检测到新版本将在后台自动升级（仅正式版，开发版永不自动升级）">
+                <input
+                  type="checkbox"
+                  checked={autoUpgrade}
+                  disabled={upgrading}
+                  onChange={(e) => void toggleAuto(e.target.checked)}
+                />
+                <span>自动升级</span>
+              </label>
+              <button type="button" className="g-link upgrade-manual-toggle" onClick={() => setShowManual((v) => !v)}>
+                {showManual ? '收起手动命令' : '手动命令'}
               </button>
             </div>
+            {showManual && (
+              <div className="upgrade-cmd-line" style={{ marginTop: 10 }}>
+                <code>{manualCmd}</code>
+                <button
+                  type="button"
+                  className="btn btn-small"
+                  onClick={() => {
+                    navigator.clipboard.writeText(manualCmd).then(
+                      () => toast('升级命令已复制', 'ok'),
+                      () => toast('复制失败，请手动选择命令', 'error'),
+                    );
+                  }}
+                >
+                  复制
+                </button>
+              </div>
+            )}
           </div>
         )}
+
         {isAdmin && (
-          <button type="button" className="g-row g-link" disabled={checking} onClick={check}>
+          <button type="button" className="g-row g-link" disabled={checking || upgrading} onClick={check}>
             <span className="g-label">{checking ? '检查中…' : '检查更新'}</span>
             <span className="g-value">{info ? (info.checkedAt ? `上次 ${fmtDate(info.checkedAt)}` : '尚未检查') : ''}</span>
           </button>

@@ -1,0 +1,987 @@
+//! 面板自升级（外部 helper 容器模式）。
+//!
+//! 背景：容器不能停掉自己再重建自己——进程一旦被 stop，后续代码就没有机会执行。
+//! 因此沿用 Node 版经过验证的方案：
+//!   ① 面板侧（trigger）：inspect 自身 → 拉新镜像（带 stall 超时）→ 派生一次性 updater 容器 → 立即返回成功给前端；
+//!   ② updater 侧（run_updater）：等面板把响应发回 → 停旧面板前预构建「新/旧」两套容器规格（可失败准备全部前置）→
+//!      停旧面板 → 用预构建的新规格重建（remove/create/start 快操作）→ 稳定窗口检查（健康 + HTTP 探活）→
+//!      不稳定就回滚旧镜像（优先用预构建规格，秒级恢复）。
+//!
+//! 万无一失设计：
+//!   - 停面板之后只做纯 Docker 快操作，准备阶段任何失败都发生在面板停机之前，面板不受影响；
+//!   - updater 各阶段写 journal（数据卷上的 panel.zw.log），容器销毁后证据仍在；
+//!   - helper 容器 AutoRemove：进程退出（无论成败）即由 daemon 删除，零残留；
+//!     极端未删场景由下次升级前 launch_updater 的遗留清理兜底。
+//!
+//! 配置复刻的三个关键点（血泪教训，勿删）：
+//!   - env  = 新镜像 baked 值 + 旧容器相对旧镜像多出来的运行时变量；版本号 APP_VERSION/ZW_VERSION 绝不继承旧容器
+//!     （否则出现「更新了但版本号不变」并自我延续）。
+//!   - labels / HostConfig = 原样沿用，保持 compose 可识别、挂载与端口不变。
+//!   - 网络 = 主网络随 create 指定（沿用旧容器创建时的那张，不能按字母序取第一张——应用专用网络
+//!     不能当主网络，否则面板丢网络/反代 502）；其余网络在 create 后逐个 connect。
+//!   - 不复制旧 Hostname（等于旧短 ID，重建后会指向已删除容器，os.hostname() 网络探测失败）。
+//!
+//! 该模块两种运行身份由环境变量 ZW_UPDATER 区分：
+//!   - 未设置（面板进程）：只跑 trigger；
+//!   - ZW_UPDATER=1（updater 容器进程）：main.rs 在最早期分派到 run_updater，跑完后退出，不启动 HTTP 服务。
+
+use crate::docker_shared::docker_opt;
+use bollard::models::{
+    ContainerCreateBody, ContainerInspectResponse, HostConfig, ImageConfig, NetworkingConfig,
+};
+use bollard::query_parameters::{
+    CreateContainerOptions, CreateImageOptions, RemoveContainerOptions, StopContainerOptions,
+};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// 面板容器名（默认 zhiwei-panel，可由 ZW_PANEL_CONTAINER 覆盖）。
+fn panel_container() -> String {
+    std::env::var("ZW_PANEL_CONTAINER")
+        .unwrap_or_else(|_| "zhiwei-panel".into())
+        .trim()
+        .to_string()
+}
+/// updater 容器名（一次性，下次升级前删除遗留）。
+fn updater_container() -> String {
+    format!("{}-updater", panel_container())
+}
+/// 应用专用网络名（不能当主网络/默认网关）。
+fn instance_network() -> String {
+    std::env::var("ZW_INSTANCE_NETWORK")
+        .unwrap_or_else(|_| "zhiwei-instances".into())
+        .trim()
+        .to_string()
+}
+
+/// 版本号相关 env：镜像身份，绝不继承旧容器值。
+fn is_version_key(k: &str) -> bool {
+    matches!(k, "APP_VERSION" | "ZW_VERSION")
+}
+
+/// 解析 x.y.z 版本号为元组（与 release.rs 同口径）。
+fn to_triplet(raw: &str) -> Option<(u64, u64, u64)> {
+    let t = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let mut it = t.split('.');
+    let a = it.next()?.parse().ok()?;
+    let b = it.next()?.parse().ok()?;
+    let c = it.next()?.parse().ok()?;
+    if it.next().is_some() { return None; }
+    Some((a, b, c))
+}
+
+/// 版本保护：目标版本不得 <= 当前版本（拒绝降级 / 重复升级）；开发版的 target 检查交给上游。
+/// 返回 Err 描述原因；通过返回 Ok(())。
+fn guard_not_downgrade(current: &str, target: &str) -> Result<(), String> {
+    let (Some(c), Some(t)) = (to_triplet(current), to_triplet(target)) else {
+        return Ok(()); // 任一方非 x.y.z（dev / :latest）无法比较，放行
+    };
+    if t <= c {
+        return Err(format!(
+            "目标版本 {target} 不高于当前版本 {current}，已阻止升级（避免降级或重复升级）"
+        ));
+    }
+    Ok(())
+}
+
+/// 拉镜像无进度超时（分钟，最小 2）。
+fn pull_stall_min() -> u64 {
+    std::env::var("ZW_PULL_STALL_MIN")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(5)
+        .max(2)
+}
+
+/// updater 容器等待面板把响应发回前端的时间。
+const HANDOFF_DELAY_MS: u64 = 2_500;
+/// 新面板稳定判定窗口：连续运行这么久才算成功。
+const STABLE_WINDOW_MS: u64 = 8_000;
+/// 稳定检查总超时。
+const STABLE_TIMEOUT_MS: u64 = 60_000;
+/// 升级进行中锁自动解锁时间（helper 可能静默失败，避免用户永远无法重试）。
+const UPDATE_LOCK_MS: u64 = 10 * 60 * 1000;
+
+static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// 升级启动结果（API 响应）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeStart {
+    pub ok: bool,
+    /// 实际拉到的目标镜像引用。
+    pub target: String,
+    /// 提示文案。
+    pub message: String,
+}
+
+/// helper 容器携带的重建规格（通过 ZW_UPDATER_SPEC 环境变量注入 JSON）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UpdaterSpec {
+    /// 面板容器名。
+    panel_name: String,
+    /// 目标新镜像引用。
+    new_image: String,
+    /// 旧镜像 ID（回滚用）。
+    old_image_id: String,
+}
+
+/// env 数组 → map（保留最后一个同名值）。
+fn env_map(entries: Option<&Vec<String>>) -> HashMap<String, String> {
+    let mut m = HashMap::new();
+    if let Some(entries) = entries {
+        for e in entries {
+            if let Some((k, v)) = e.split_once('=') {
+                m.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+    m
+}
+
+/// 从镜像引用推导 repository（去掉 tag / digest）。
+fn repository_of(image_ref: &str) -> String {
+    let no_digest = image_ref.split('@').next().unwrap_or(image_ref);
+    // 只在最后一个 / 之后找 :，避免误伤带端口的 registry（如 localhost:5000/repo）。
+    match no_digest.rfind('/') {
+        Some(slash) => {
+            let after = &no_digest[slash + 1..];
+            if let Some(colon) = after.rfind(':') {
+                format!("{}{}", &no_digest[..slash + 1], &after[..colon])
+            } else {
+                no_digest.to_string()
+            }
+        }
+        None => {
+            if let Some(colon) = no_digest.rfind(':') {
+                no_digest[..colon].to_string()
+            } else {
+                no_digest.to_string()
+            }
+        }
+    }
+}
+
+/// 主网络选择：沿用旧容器创建时的那张（NetworkMode），否则取第一张非应用网络。
+/// 绝不能取应用专用网络当主网络——否则面板默认网关指向应用网，反代 502。
+fn choose_primary_network(inspect: &ContainerInspectResponse) -> Option<String> {
+    let nets = inspect.network_settings.as_ref().and_then(|n| n.networks.as_ref());
+    let names: Vec<String> = nets.map(|n| n.keys().cloned().collect()).unwrap_or_default();
+    let mode = inspect
+        .host_config
+        .as_ref()
+        .and_then(|h| h.network_mode.clone())
+        .unwrap_or_default();
+    if !mode.is_empty() && names.contains(&mode) {
+        return Some(mode);
+    }
+    let inst_net = instance_network();
+    names
+        .iter()
+        .find(|n| *n != &inst_net)
+        .cloned()
+        .or_else(|| names.first().cloned())
+}
+
+/// 拉取镜像（带无进度超时守卫）；返回 Err 表示拉取失败。
+/// 与 docker_image::pull_image 的区别：这里拉的是「面板镜像」（任意 ref），不是应用镜像，
+/// 且不写 PULL_STATE（前端应用镜像进度条不相关）。
+async fn pull_image_ref(image_ref: &str) -> Result<(), String> {
+    let Some(d) = docker_opt() else {
+        return Err("docker.sock 不可用，无法拉取面板镜像".into());
+    };
+    let stall = Duration::from_millis(pull_stall_min() * 60_000);
+    let opts = CreateImageOptions {
+        from_image: Some(image_ref.to_string()),
+        ..Default::default()
+    };
+    let mut stream = d.create_image(Some(opts), None, None);
+    let mut last_progress = Instant::now();
+    let mut last_key: HashMap<String, String> = HashMap::new();
+    let mut result = Ok(());
+    while let Some(ev) = stream.next().await {
+        match &ev {
+            Ok(info) => {
+                let id = info.id.clone().unwrap_or_default();
+                let key = format!(
+                    "{}|{}",
+                    info.status.clone().unwrap_or_default(),
+                    info.progress_detail.as_ref().and_then(|p| p.current).unwrap_or(0)
+                );
+                if last_key.get(&id).map(|k| k != &key).unwrap_or(true) {
+                    last_key.insert(id, key);
+                    last_progress = Instant::now();
+                }
+                if let Some(ed) = &info.error_detail {
+                    let msg = ed.message.clone().unwrap_or_default();
+                    if !msg.is_empty() {
+                        result = Err(msg);
+                        break;
+                    }
+                }
+                if let Some(status) = &info.status {
+                    let s = status.to_lowercase();
+                    if s.contains("error") || s.contains("failed") {
+                        result = Err(status.clone());
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                result = Err(format!("{e}"));
+                break;
+            }
+        }
+        if last_progress.elapsed() >= stall {
+            result = Err(format!(
+                "拉取面板镜像 {} 分钟无进度，判定网络卡死并中止（建议配置镜像源或预拉取）",
+                pull_stall_min()
+            ));
+            break;
+        }
+    }
+    result
+}
+
+/// 面板侧入口：拉新镜像 + 派生 updater 容器，立即返回。
+/// 仅系统管理员可调用（由路由层保证）。
+pub async fn trigger() -> Result<UpgradeStart, String> {
+    if UPDATE_IN_FLIGHT.load(Ordering::SeqCst) {
+        return Err("面板升级已在进行中，请稍候".into());
+    }
+    // 先占位；失败路径复位，成功路径面板进程会被替换（复位无意义）。
+    UPDATE_IN_FLIGHT.store(true, Ordering::SeqCst);
+    // helper 静默失败兜底解锁：十分钟后允许重试。
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(UPDATE_LOCK_MS)).await;
+        UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
+    });
+
+    match launch_updater().await {
+        Ok(start) => Ok(start),
+        Err(e) => {
+            UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
+            Err(e)
+        }
+    }
+}
+
+async fn launch_updater() -> Result<UpgradeStart, String> {
+    let Some(d) = docker_opt() else {
+        return Err("docker.sock 不可用，无法升级面板".into());
+    };
+    let inspect = d
+        .inspect_container(&panel_container(), None)
+        .await
+        .map_err(|e| format!("读取面板容器信息失败：{e}"))?;
+    let panel_name = inspect
+        .name
+        .as_deref()
+        .unwrap_or("")
+        .trim_start_matches('/')
+        .to_string();
+    let panel_name = if panel_name.is_empty() { panel_container() } else { panel_name };
+    let current_ref = inspect
+        .config
+        .as_ref()
+        .and_then(|c| c.image.clone())
+        .unwrap_or_default();
+    if current_ref.is_empty() {
+        return Err("无法确定面板当前镜像引用，升级中止".into());
+    }
+    let old_image_id = inspect.image.clone().unwrap_or_default();
+    let repository = repository_of(&current_ref);
+
+    // 优先拉更新检查宣告的具体版本（避免 :latest 在拉取瞬间漂移）；该 tag 拉不到再回退 :latest。
+    let announced = crate::release::version_info().latest;
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(ver) = announced {
+        if !ver.is_empty() {
+            candidates.push(format!("{}:{}", repository, ver.trim_start_matches('v')));
+        }
+    }
+    let latest_ref = format!("{repository}:latest");
+    if candidates.first().map(|c| c != &latest_ref).unwrap_or(true) {
+        candidates.push(latest_ref);
+    }
+
+    let mut target = String::new();
+    let mut last_err = String::new();
+    for candidate in &candidates {
+        tracing::warn!(image = %candidate, "面板自升级：开始拉取镜像");
+        crate::journal::append_panel("WARN", &format!("面板自升级：开始拉取 {candidate}"));
+        match pull_image_ref(candidate).await {
+            Ok(()) => {
+                target = candidate.clone();
+                break;
+            }
+            Err(e) => {
+                last_err = e.clone();
+                let hint = if candidate == candidates.last().unwrap() { "" } else { "，尝试回退 tag" };
+                tracing::warn!(image = %candidate, error = %e, "面板自升级：拉取失败{}", hint);
+                crate::journal::append_panel("WARN", &format!("拉取 {candidate} 失败：{e}{hint}"));
+            }
+        }
+    }
+    if target.is_empty() {
+        return Err(format!("拉取面板镜像失败：{last_err}"));
+    }
+    // 版本保护：从 target 引用取 tag，拒绝降级 / 重复升级（:latest 无法比较则放行）。
+    let target_tag = target
+        .rfind(':')
+        .and_then(|i| {
+            let tag = &target[i + 1..];
+            if tag.contains('/') { None } else { Some(tag.to_string()) }
+        })
+        .unwrap_or_default();
+    guard_not_downgrade(&crate::release::panel_version(), &target_tag)?;
+    tracing::info!(image = %target, "面板自升级：镜像已拉取，派生 updater 容器重建面板");
+    crate::journal::append_panel("INFO", &format!("面板自升级：{target} 已拉取，派生 updater 容器重建面板（数据 / 登录保留）"));
+
+    // 抓 docker.sock 的 bind（宿主路径因平台而异），原样透传给 helper。
+    let all_binds = inspect.host_config.as_ref().and_then(|h| h.binds.clone()).unwrap_or_default();
+    let socket_bind = all_binds
+        .iter()
+        .find(|b| b.contains("docker.sock"))
+        .cloned()
+        .unwrap_or_else(|| "/var/run/docker.sock:/var/run/docker.sock".into());
+    // 数据卷 bind（容器侧挂到 /data）：透传给 helper，使其能写升级结果文件 / journal，
+    // 让「升级失败已回滚」也能被前端读到（成功则由新面板启动时自行检测版本变化落盘）。
+    let data_bind = all_binds
+        .iter()
+        .find(|b| {
+            let parts: Vec<&str> = b.split(':').collect();
+            parts.len() >= 2 && parts[1].trim_end_matches("/").ends_with("/data")
+        })
+        .cloned();
+    let mut helper_binds = vec![socket_bind];
+    if let Some(db) = data_bind {
+        helper_binds.push(db);
+    }
+    let network_mode = inspect
+        .host_config
+        .as_ref()
+        .and_then(|h| h.network_mode.clone())
+        .unwrap_or_default();
+
+    let spec = UpdaterSpec {
+        panel_name: panel_name.clone(),
+        new_image: target.clone(),
+        old_image_id: old_image_id.clone(),
+    };
+    let spec_json = serde_json::to_string(&spec).map_err(|e| format!("序列化升级规格失败：{e}"))?;
+
+    // 删除遗留 updater（上次可能静默失败）。
+    let _ = d
+        .remove_container(
+            &updater_container(),
+            Some(RemoveContainerOptions { force: true, ..Default::default() }),
+        )
+        .await;
+
+    // helper 用「当前正在运行的镜像」（inspect.Image = 镜像 ID）启动，而不是目标新镜像——
+    // 因为 updater 逻辑（ZW_UPDATER 分派）是随版本演进的，当前镜像必然包含「触发升级的这个二进制」
+    // 的逻辑；若用目标镜像，遇到目标版本尚不含 updater 逻辑时会静默失败。用当前镜像彻底消除自举风险。
+    // 职责由 ZW_UPDATER=1 环境变量切换到 run_updater（不启动 HTTP 服务）。
+    let helper_image = if old_image_id.is_empty() {
+        current_ref.clone()
+    } else {
+        old_image_id.clone()
+    };
+    let body = ContainerCreateBody {
+        image: Some(helper_image),
+        env: Some(vec!["ZW_UPDATER=1".into(), format!("ZW_UPDATER_SPEC={spec_json}")]),
+        // 覆盖镜像 CMD（默认 /app/zhiwei-control），保持入口不变——分派靠 env。
+        entrypoint: Some(vec!["/app/zhiwei-control".into()]),
+        labels: Some(HashMap::from([("zhiwei.updater".into(), "1".into())])),
+        host_config: Some(HostConfig {
+            binds: Some(helper_binds),
+            network_mode: if network_mode.is_empty() { None } else { Some(network_mode) },
+            restart_policy: Some(bollard::models::RestartPolicy {
+                name: Some(bollard::models::RestartPolicyNameEnum::NO),
+                maximum_retry_count: None,
+            }),
+            // daemon 监控进程退出即删容器（等同 docker --rm）：正常退出、甚至被 kill 都零残留；
+            // 关键事件已写 journal，不依赖 docker logs 回看。极端情况（daemon 未及删除）由
+            // launch_updater 的遗留清理兜底。
+            auto_remove: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    d.create_container(
+        Some(CreateContainerOptions {
+            name: Some(updater_container()),
+            platform: String::new(),
+        }),
+        body,
+    )
+    .await
+    .map_err(|e| format!("创建 updater 容器失败：{e}"))?;
+    d.start_container(&updater_container(), None)
+        .await
+        .map_err(|e| format!("启动 updater 容器失败：{e}"))?;
+
+    Ok(UpgradeStart {
+        ok: true,
+        target: target.clone(),
+        message: format!("已拉取 {target}，面板将在数秒后自动重启完成升级（数据 / 登录保留）"),
+    })
+}
+
+/// 用旧容器配置 + 目标镜像构造重建参数。
+/// old_baked：旧镜像 baked env（用于区分「运行时新增」与「镜像自带」变量）；None 表示无旧镜像信息。
+async fn recreate_body(
+    d: &bollard::Docker,
+    inspect: &ContainerInspectResponse,
+    image_ref: &str,
+    old_baked: &ImageConfig,
+) -> Result<ContainerCreateBody, String> {
+    let cfg = inspect.config.as_ref();
+    let running_env = env_map(cfg.and_then(|c| c.env.as_ref()));
+    let old_env = env_map(old_baked.env.as_ref());
+    let new_baked = d
+        .inspect_image(image_ref, None::<bollard::query_parameters::InspectImageOptions>)
+        .await
+        .map_err(|e| format!("inspect 新镜像失败：{e}"))?
+        .config
+        .unwrap_or_default();
+    let new_env = env_map(new_baked.env.as_ref());
+
+    // 以新镜像 baked 为底，叠加旧容器的运行时变量（排除版本号、排除仍是镜像自带且值未变的）。
+    let mut final_env = new_env.clone();
+    for (key, value) in &running_env {
+        if is_version_key(key) {
+            continue;
+        }
+        if old_env.get(key) != Some(value) || !new_env.contains_key(key) {
+            final_env.insert(key.clone(), value.clone());
+        }
+    }
+    let final_env: Vec<String> = final_env
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+
+    let mut body = ContainerCreateBody {
+        // 不复制旧 hostname（= 旧短 ID，重建后指向已删容器，网络探测失败）。
+        // 容器名由 create_container options 指定，不写进 body。
+        user: cfg.and_then(|c| c.user.clone()),
+        domainname: cfg.and_then(|c| c.domainname.clone()),
+        env: Some(final_env),
+        cmd: cfg.and_then(|c| c.cmd.clone()),
+        entrypoint: cfg.and_then(|c| c.entrypoint.clone()),
+        labels: cfg.and_then(|c| c.labels.clone()),
+        working_dir: cfg.and_then(|c| c.working_dir.clone()),
+        exposed_ports: cfg.and_then(|c| c.exposed_ports.clone()),
+        stop_signal: cfg.and_then(|c| c.stop_signal.clone()),
+        stop_timeout: cfg.and_then(|c| c.stop_timeout),
+        image: Some(image_ref.to_string()),
+        host_config: inspect.host_config.clone(),
+        ..Default::default()
+    };
+
+    // 主网络随 create 指定：沿用旧容器创建时的那张，别名剔除旧容器短 ID 前缀。
+    let inst_net = instance_network();
+    if let Some(primary) = choose_primary_network(inspect) {
+        let aliases: Vec<String> = inspect
+            .network_settings
+            .as_ref()
+            .and_then(|n| n.networks.as_ref())
+            .and_then(|nets| nets.get(&primary))
+            .and_then(|e| e.aliases.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| !inspect.id.as_deref().unwrap_or("").starts_with(a.as_str()))
+            .collect();
+        let mut ep = bollard::models::EndpointSettings {
+            aliases: if aliases.is_empty() { None } else { Some(aliases) },
+            ..Default::default()
+        };
+        // 应用专用网络不能当默认网关。
+        if primary == inst_net {
+            ep.gw_priority = Some(-1);
+        }
+        body.networking_config = Some(NetworkingConfig {
+            endpoints_config: Some(HashMap::from([(primary, ep)])),
+        });
+    }
+    Ok(body)
+}
+
+/// 用预构建的规格完成重建：删旧容器 → create → 接次要网络 → 启动。返回新容器 ID。
+/// 只做 Docker 快操作，不做任何可失败的准备工作（规格必须先经 `recreate_body` 预构建），
+/// 把面板停机窗口压到最小，且任何失败都能立即用另一套预构建规格恢复。
+async fn apply_body(
+    d: &bollard::Docker,
+    inspect: &ContainerInspectResponse,
+    body: ContainerCreateBody,
+    panel_name: &str,
+) -> Result<String, String> {
+    let _ = d
+        .remove_container(
+            panel_name,
+            Some(RemoveContainerOptions { force: true, ..Default::default() }),
+        )
+        .await;
+    let new_id = d
+        .create_container(
+            Some(CreateContainerOptions {
+                name: Some(panel_name.to_string()),
+                platform: String::new(),
+            }),
+            body,
+        )
+        .await
+        .map_err(|e| format!("重建面板容器失败：{e}"))?
+        .id;
+
+    // 次要网络在 create 后逐个 connect（主网络已随 create 指定）。
+    let primary = choose_primary_network(inspect);
+    let nets: Vec<String> = inspect
+        .network_settings
+        .as_ref()
+        .and_then(|n| n.networks.as_ref())
+        .map(|n| n.keys().cloned().collect())
+        .unwrap_or_default();
+    let inst_net = instance_network();
+    for net in nets {
+        if Some(&net) == primary.as_ref() {
+            continue;
+        }
+        let req = bollard::models::NetworkConnectRequest {
+            container: new_id.clone(),
+            endpoint_config: Some(bollard::models::EndpointSettings {
+                gw_priority: if net == inst_net { Some(-1) } else { None },
+                ..Default::default()
+            }),
+        };
+        if let Err(e) = d.connect_network(&net, req).await {
+            // 次要网络失败不致命，面板启动时会自行补接。
+            tracing::warn!(network = %net, error = %e, "updater：连接次要网络失败（忽略）");
+        }
+    }
+
+    d.start_container(&new_id, None)
+        .await
+        .map_err(|e| format!("启动新面板容器失败：{e}"))?;
+    Ok(new_id)
+}
+
+/// 面板容器内监听端口（用于升级后的 HTTP 健康探活，默认 8080）。
+fn panel_internal_port() -> u16 {
+    std::env::var("ZW_RS_BIND")
+        .ok()
+        .and_then(|s| s.rsplit(':').next().and_then(|p| p.parse().ok()))
+        .unwrap_or(8080)
+}
+
+/// 同网络内 HTTP 探活：请求新面板的 /api/public/version，200 才算真正起来。
+/// 仅靠容器 running 会把「进程活着但事件循环卡死」误判为成功（血泪教训），故加这一层。
+async fn http_probe(port: u16) -> bool {
+    // updater 与面板同 network_mode，若非 host 模式 127.0.0.1 指向 updater 自身而非面板——
+    // 这是 helper 容器内的探测，127.0.0.1 不通；改用容器名（同网络 DNS 可解析），失败再回退 localhost。
+    let host = std::env::var("ZW_PANEL_PROBE_HOST").unwrap_or_else(|_| panel_container());
+    let client = match reqwest::Client::builder().timeout(Duration::from_secs(3)).build() {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    for host in [host.as_str(), "127.0.0.1"] {
+        let u = format!("http://{host}:{port}/api/public/version");
+        if let Ok(resp) = client.get(&u).send().await {
+            if resp.status().is_success() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 等待面板容器稳定运行：连续 STABLE_WINDOW_MS 处于 running / 非 restarting /
+///（有 healthcheck 时）healthy / HTTP 探活 200。任一不满足则重置稳定计时。
+async fn wait_stable(d: &bollard::Docker, name: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    let mut stable_since: Option<Instant> = None;
+    let port = panel_internal_port();
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(2_000)).await;
+        let container_ok = match d.inspect_container(name, None).await {
+            Ok(info) => {
+                let st = match info.state.as_ref() {
+                    Some(s) => s,
+                    None => { stable_since = None; continue; }
+                };
+                let running = st.running.unwrap_or(false);
+                let restarting = st.restarting.unwrap_or(false);
+                // 有 healthcheck 时要求 healthy；无 healthcheck 的部署不因此卡住。
+                let health_ok = st.health.as_ref().map(|h| {
+                    matches!(h.status, Some(bollard::models::HealthStatusEnum::HEALTHY))
+                }).unwrap_or(true);
+                running && !restarting && health_ok
+            }
+            Err(_) => false, // 重建间隙容器短暂不存在
+        };
+        if container_ok && http_probe(port).await {
+            if stable_since.is_none() {
+                stable_since = Some(Instant::now());
+            }
+            if stable_since.map(|t| t.elapsed() >= Duration::from_millis(STABLE_WINDOW_MS)).unwrap_or(false) {
+                return true;
+            }
+        } else {
+            stable_since = None;
+        }
+    }
+    false
+}
+
+/// updater 侧入口（由 main.rs 在 ZW_UPDATER=1 时分派）：重建面板，失败回滚。
+/// 跑完即返回，main 据此退出进程。
+pub async fn run_updater() {
+    let spec: UpdaterSpec = match std::env::var("ZW_UPDATER_SPEC")
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+    {
+        Some(s) => s,
+        None => {
+            tracing::error!("[updater] 缺少或非法 ZW_UPDATER_SPEC，退出");
+            return;
+        }
+    };
+    tracing::info!(panel = %spec.panel_name, image = %spec.new_image, "[updater] 开始重建面板");
+    crate::journal::append_panel("INFO", &format!("[升级] updater 已接管，开始重建面板（目标镜像 {}）", spec.new_image));
+    // 让面板先把成功响应发回前端，再动手停它。
+    tokio::time::sleep(Duration::from_millis(HANDOFF_DELAY_MS)).await;
+
+    let Some(d) = docker_opt() else {
+        tracing::error!("[updater] docker.sock 不可用，退出");
+        return;
+    };
+
+    // 停之前先抓旧配置（含网络、挂载、labels、env），停后就抓不到了。
+    let inspect = match d.inspect_container(&spec.panel_name, None).await {
+        Ok(i) => i,
+        Err(e) => {
+            tracing::error!(error = %e, "[updater] 抓取旧面板配置失败，退出");
+            return;
+        }
+    };
+
+    // 旧镜像 baked env（用于区分运行时变量）；inspect 失败按「无 baked」处理，多带几个变量无害。
+    let old_baked: ImageConfig = if !spec.old_image_id.is_empty() {
+        d.inspect_image(
+            &spec.old_image_id,
+            None::<bollard::query_parameters::InspectImageOptions>,
+        )
+        .await
+        .ok()
+        .and_then(|i| i.config)
+        .unwrap_or_default()
+    } else {
+        ImageConfig::default()
+    };
+
+    // 万无一失设计：所有可失败的准备（inspect 镜像、构建容器规格）都在停面板之前完成，
+    // 「面板停机」窗口压缩到 remove/create/start 三个快操作；新、旧两套规格都预构建，
+    // 升级或回滚任一侧失败都能立即用另一侧恢复，面板绝不因准备失败而悬空。
+    // 新规格构建失败 → 面板未被动过，直接退出（记 journal）。
+    let new_body = match recreate_body(d, &inspect, &spec.new_image, &old_baked).await {
+        Ok(b) => b,
+        Err(e) => {
+            let msg = format!("[升级] 构建新面板规格失败（面板未受影响，可重试）：{e}");
+            tracing::error!("[updater] {msg}");
+            crate::journal::append_panel("ERROR", &msg);
+            write_result_state(&UpgradeResultState {
+                version: String::new(),
+                status: "failed".into(),
+                at_ms: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64,
+                message: "升级未开始：准备阶段失败，面板保持原样".into(),
+            });
+            return;
+        }
+    };
+    // 旧规格（回滚用）预构建失败不阻塞升级，届时降级为运行时构建。
+    let old_body = match recreate_body(d, &inspect, &spec.old_image_id, &old_baked).await {
+        Ok(b) => Some(b),
+        Err(e) => {
+            let msg = format!("[升级] 预构建回滚规格失败（届时运行时构建）：{e}");
+            tracing::warn!("[updater] {msg}");
+            crate::journal::append_panel("WARN", &msg);
+            None
+        }
+    };
+
+    crate::journal::append_panel("INFO", "[升级] 停止旧面板，开始重建");
+    let _ = d
+        .stop_container(
+            &spec.panel_name,
+            Some(StopContainerOptions { t: Some(8), signal: None }),
+        )
+        .await;
+
+    // 先尝试新镜像。
+    let mut ok = false;
+    match apply_body(d, &inspect, new_body, &spec.panel_name).await
+    {
+        Ok(_) => {
+            crate::journal::append_panel("INFO", "[升级] 新面板容器已启动，等待稳定（健康 + HTTP 探活）");
+            if wait_stable(d, &spec.panel_name, Duration::from_millis(STABLE_TIMEOUT_MS)).await {
+                tracing::info!("[updater] 面板升级成功，新版本已稳定运行");
+                ok = true;
+            } else {
+                tracing::error!("[updater] 新面板未在限时内稳定运行 → 回滚旧镜像");
+                crate::journal::append_panel("WARN", "[升级] 新面板未在限时内稳定，回滚旧镜像");
+            }
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "[updater] 重建新面板失败 → 回滚旧镜像");
+            crate::journal::append_panel("WARN", &format!("[升级] 重建新面板失败，回滚旧镜像：{e}"));
+        }
+    }
+
+    // 从目标镜像引用提取版本 tag（供结果落盘）。
+    let version_tag = spec
+        .new_image
+        .rfind(':')
+        .and_then(|i| {
+            let tag = &spec.new_image[i + 1..];
+            if tag.contains('/') { None } else { Some(tag.to_string()) }
+        })
+        .unwrap_or_default();
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+
+    if ok {
+        write_result_state(&UpgradeResultState {
+            version: version_tag.clone(),
+            status: "success".into(),
+            at_ms: now_ms,
+            message: format!("面板已升级到 {version_tag}"),
+        });
+    } else {
+        // 升级失败：回滚旧镜像并落盘失败结果（前端重启后可提示）。
+        if !spec.old_image_id.is_empty() {
+            // 优先用预构建的旧规格（秒级恢复）；没有时运行时构建一次。
+            let res = match old_body {
+                Some(b) => apply_body(d, &inspect, b, &spec.panel_name).await,
+                None => match recreate_body(d, &inspect, &spec.old_image_id, &old_baked).await {
+                    Ok(b) => apply_body(d, &inspect, b, &spec.panel_name).await,
+                    Err(e) => Err(e),
+                },
+            };
+            match res {                Ok(_) => {
+                    tracing::error!("[updater] 已回滚到旧版本面板（升级失败）");
+                    write_result_state(&UpgradeResultState {
+                        version: version_tag.clone(),
+                        status: "rolled_back".into(),
+                        at_ms: now_ms,
+                        message: format!("升级到 {version_tag} 失败，已自动回滚到原版本"),
+                    });
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "[updater] 回滚失败，请手动 docker compose up -d 恢复");
+                    write_result_state(&UpgradeResultState {
+                        version: version_tag.clone(),
+                        status: "failed".into(),
+                        at_ms: now_ms,
+                        message: format!("升级到 {version_tag} 且回滚失败，请手动 docker compose up -d 恢复"),
+                    });
+                }
+            }
+        }
+    }
+
+    // 容器由 daemon AutoRemove 在进程退出时自动删除，无需自删；
+    // 若极端情况未及删除（如 daemon 重启丢失标记），下次升级前 launch_updater 也会清掉遗留。
+}
+
+// ---------- 自动升级开关 + 升级结果状态（持久化到数据目录） ----------
+
+/// 升级状态文件路径（与 registry.json 同目录，随数据卷持久化；面板重启后仍可读）。
+fn upgrade_state_file() -> std::path::PathBuf {
+    let panel_data = std::env::var("PANEL_DATA").unwrap_or_else(|_| "/data/registry.json".into());
+    std::path::Path::new(&panel_data)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("/data"))
+        .join("panel-upgrade-state.json")
+}
+
+/// 升级结果（供前端重启后提示「已升级到 X」/「升级失败已回滚」）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UpgradeResultState {
+    /// 上次升级的目标版本（tag）。
+    pub version: String,
+    /// success / rolled_back / failed。
+    pub status: String,
+    /// 发生时间（毫秒时间戳）。
+    pub at_ms: u64,
+    /// 说明。
+    pub message: String,
+}
+
+fn read_result_state() -> Option<UpgradeResultState> {
+    std::fs::read_to_string(upgrade_state_file())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+}
+
+fn write_result_state(st: &UpgradeResultState) {
+    let path = upgrade_state_file();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(json) = serde_json::to_string_pretty(st) {
+        let _ = std::fs::write(&tmp, json);
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// 供 API 读取：最近一次升级结果（无记录返回 null）。
+pub fn last_result() -> Option<UpgradeResultState> {
+    read_result_state()
+}
+
+/// 面板启动收尾：对比「上次记录版本」与「当前版本」，检测升级是否发生并落盘结果。
+/// 由 main.rs 在面板正常启动序列末尾调用（updater 进程不走这里）。
+/// - 首次运行（无记录）：只写入当前版本，不提示。
+/// - 版本变化：写结果 status=success，并记 journal，前端据此提示「已升级到 X」。
+pub fn record_boot_version() {
+    let current = crate::release::panel_version();
+    let path = upgrade_state_file();
+    let prev_version = read_result_state().map(|s| s.version).unwrap_or_default();
+    let had_record = path.exists();
+    if !had_record {
+        write_result_state(&UpgradeResultState {
+            version: current.clone(),
+            status: String::new(),
+            at_ms: 0,
+            message: String::new(),
+        });
+        return;
+    }
+    if prev_version != current && !current.is_empty() {
+        let st = UpgradeResultState {
+            version: current.clone(),
+            status: "success".into(),
+            at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
+            message: format!("面板已升级到 {current}"),
+        };
+        write_result_state(&st);
+        crate::journal::append_panel("INFO", &format!("[panel-upgrade] 检测到面板版本变更 {prev_version} → {current}，升级成功"));
+    }
+}
+
+/// 自动升级开关：从 registry.settings.panelUpgrade.auto 读取，默认 false。
+pub fn auto_enabled(state: &crate::state::AppState) -> bool {
+    state
+        .ai_settings
+        .settings_public()
+        .get("panelUpgrade")
+        .and_then(|v| v.get("auto"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// 设置自动升级开关（读-改-写原子落盘）。
+pub fn set_auto(state: &crate::state::AppState, enabled: bool) -> Result<(), crate::error::ApiError> {
+    state.ai_settings.mutate_settings(|settings| {
+        let obj = settings
+            .as_object_mut()
+            .unwrap()
+            .entry("panelUpgrade")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(o) = obj.as_object_mut() {
+            o.insert("auto".into(), serde_json::json!(enabled));
+        }
+    })
+}
+
+/// 自动升级后台调度器：每 30 分钟检查一次，开关开启 + 正式版 + 有新版 + 无升级在进行时自动触发。
+/// 开发版（dev）绝不自动升级——每个 release 都算「有更新」会无限重建。
+pub fn start_auto_scheduler(state: std::sync::Arc<crate::state::AppState>) {
+    tokio::spawn(async move {
+        // 首次延迟 60s，避开启动期资源争用（镜像解析、网络探测等）。
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let mut ticker = tokio::time::interval(Duration::from_secs(30 * 60));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            if !auto_enabled(&state) {
+                continue;
+            }
+            if UPDATE_IN_FLIGHT.load(Ordering::SeqCst) {
+                continue;
+            }
+            let info = crate::release::check_for_update().await;
+            if info.is_dev || !info.has_update || info.latest.is_none() {
+                continue;
+            }
+            let target = info.latest.clone().unwrap_or_default();
+            tracing::info!(target = %target, "自动升级：检测到新版本，开始后台升级");
+            crate::journal::append_panel("INFO", &format!("[panel-upgrade] 自动升级：检测到新版本 {target}，开始后台升级"));
+            match trigger().await {
+                Ok(_) => crate::journal::append_panel("INFO", "[panel-upgrade] 自动升级已派生 updater，面板即将重启"),
+                Err(e) => crate::journal::append_panel("WARN", &format!("[panel-upgrade] 自动升级触发失败：{e}")),
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repository_parsing() {
+        assert_eq!(repository_of("ghcr.io/sunnymoremore/zhiwei-panel:1.0.1"), "ghcr.io/sunnymoremore/zhiwei-panel");
+        assert_eq!(repository_of("ghcr.io/sunnymoremore/zhiwei-panel:latest"), "ghcr.io/sunnymoremore/zhiwei-panel");
+        assert_eq!(repository_of("ghcr.io/sunnymoremore/zhiwei-panel@sha256:abc"), "ghcr.io/sunnymoremore/zhiwei-panel");
+        assert_eq!(repository_of("localhost:5000/zhiwei-panel:1.0.1"), "localhost:5000/zhiwei-panel");
+        assert_eq!(repository_of("zhiwei-panel:1.0.1"), "zhiwei-panel");
+    }
+
+    #[test]
+    fn env_map_last_wins() {
+        let entries = vec!["A=1".to_string(), "B=2".to_string(), "A=3".to_string()];
+        let m = env_map(Some(&entries));
+        assert_eq!(m.get("A").map(String::as_str), Some("3"));
+        assert_eq!(m.get("B").map(String::as_str), Some("2"));
+        assert!(env_map(None).is_empty());
+    }
+
+    #[test]
+    fn version_keys_detected() {
+        assert!(is_version_key("APP_VERSION"));
+        assert!(is_version_key("ZW_VERSION"));
+        assert!(!is_version_key("ZW_WECHAT_IMAGE"));
+        assert!(!is_version_key("TZ"));
+    }
+
+    #[test]
+    fn spec_roundtrip() {
+        let spec = UpdaterSpec {
+            panel_name: "zhiwei-panel".into(),
+            new_image: "ghcr.io/sunnymoremore/zhiwei-panel:1.0.1".into(),
+            old_image_id: "sha256:abc".into(),
+        };
+        let json = serde_json::to_string(&spec).unwrap();
+        let back: UpdaterSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.panel_name, spec.panel_name);
+        assert_eq!(back.new_image, spec.new_image);
+        assert_eq!(back.old_image_id, spec.old_image_id);
+    }
+}

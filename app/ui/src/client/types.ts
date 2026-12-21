@@ -378,6 +378,21 @@ export interface ReleaseInfo {
   error: string | null; // reason the check failed
 }
 
+// 一键升级面板：触发后立即返回，面板在数秒后自动重启
+export interface UpgradeStart {
+  ok: boolean;
+  target: string; // actual image ref pulled
+  message: string;
+}
+
+// 最近一次升级结果（跨面板重启持久化，供前端重启后提示）
+export interface UpgradeResultState {
+  version: string;
+  status: string; // success / rolled_back / failed / ''
+  atMs: number;
+  message: string;
+}
+
 // ---------- Large file upload ----------
 // Consistent with UPLOAD_LIMIT_* in server index.ts. The frontend checks first: when over the limit the server replies 413 and cuts the connection,
 // and the browser usually just shows a generic "network error" that hides the real cause.
