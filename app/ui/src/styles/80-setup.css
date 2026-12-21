@@ -307,7 +307,7 @@
   line-height: 1.5;
 }
 .upgrade-result-ok {
-  color: #0a7a45;
+  color: var(--wx-green-dark);
   background: rgba(16 185 129 / 0.1);
 }
 .upgrade-result-fail {

@@ -10,6 +10,11 @@ use http_body_util::StreamBody;
 pub const TRANSFER_DIR: &str = "/config/Desktop";
 pub const SHARED_PATH: &str = "/shared";
 const UPLOAD_TMP_DIR: &str = "/config/.zw-upload";
+/// 在线编辑的历史备份目录：放在应用自身数据卷里，共享库目录保持干净，
+/// 且位于 TRANSFER_DIR/SHARED_PATH 的子目录——find -maxdepth 1 天然不可见。
+const BACKUP_DIR: &str = "/config/.zw-edit-backups";
+pub const EDIT_SAVE_LIMIT: u64 = 10 * 1024 * 1024; // 在线编辑单次保存上限 10MB
+pub const EDIT_BACKUP_KEEP: usize = 10; // 每个文件保留最近 10 份历史
 pub const SHARED_DIR_ENV: &str = "ZW_SHARED_DIR";
 
 /// 面板是否配置了共享目录挂载（settings.sharedConfig 优先、ZW_SHARED_DIR env 兜底）。
@@ -393,6 +398,140 @@ pub fn host_file_app_url(path: &str, app_id: &str) -> Option<String> {
     Some(url)
 }
 
+// ---------- 在线编辑：安全保存管道 + 冲突指纹 + 可回滚历史 ----------
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FileFingerprint {
+    pub mtime: i64,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EditBackup {
+    pub ts: i64,
+    pub size: u64,
+}
+
+pub enum SaveError {
+    BadRequest(String),
+    Http(u16, String),
+    /// 冲突：expect 指纹与当前文件不符（None = 文件已被删除）
+    Conflict(Option<FileFingerprint>),
+}
+
+pub fn scope_dir(scope: &str) -> Result<&'static str, String> {
+    match scope {
+        "desktop" => Ok(TRANSFER_DIR),
+        "shared" => Ok(SHARED_PATH),
+        _ => Err("scope 不合法".into()),
+    }
+}
+
+fn backup_scope_dir(scope: &str) -> Result<String, String> {
+    match scope {
+        "desktop" => Ok(format!("{BACKUP_DIR}/desktop")),
+        "shared" => Ok(format!("{BACKUP_DIR}/shared")),
+        _ => Err("scope 不合法".into()),
+    }
+}
+
+fn backup_file_path(scope: &str, name: &str, ts: i64) -> Result<String, String> {
+    assert_safe_name(name)?;
+    Ok(format!("{}/{name}.bak-{ts}", backup_scope_dir(scope)?))
+}
+
+/// 当前文件指纹（stat 整数秒 mtime + size，与列表 %T@ 四舍五入口径一致）。
+pub async fn file_fingerprint(container: &str, scope: &str, name: &str) -> Option<FileFingerprint> {
+    if !safe_name(name) {
+        return None;
+    }
+    let dir = scope_dir(scope).ok()?;
+    let out = exec_capture(container, &["stat", "-c", "%Y|%s", "--", &format!("{dir}/{name}")], "root")
+        .await
+        .ok()?;
+    let (mtime, size) = out.trim().split_once('|')?;
+    Some(FileFingerprint { mtime: mtime.parse().ok()?, size: size.parse().ok()? })
+}
+
+/// 列出某文件的历史备份（按 ts 降序，仅读子目录，不污染文件列表）。
+pub async fn list_edit_backups(container: &str, scope: &str, name: &str) -> Result<Vec<EditBackup>, String> {
+    assert_safe_name(name)?;
+    let bdir = backup_scope_dir(scope)?;
+    let out = exec_capture(container, &["find", &bdir, "-maxdepth", "1", "-type", "f", "-printf", "%f\t%s\n"], "root").await?;
+    let prefix = format!("{name}.bak-");
+    let mut list: Vec<EditBackup> = out
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(2, '\t');
+            let file = parts.next()?;
+            let size = parts.next()?.parse().unwrap_or(0);
+            let ts = file.strip_prefix(&prefix)?.parse().ok()?;
+            Some(EditBackup { ts, size })
+        })
+        .collect();
+    list.sort_by(|a, b| b.ts.cmp(&a.ts));
+    Ok(list)
+}
+
+async fn rotate_backups(container: &str, scope: &str, name: &str, bdir: &str) {
+    if let Ok(list) = list_edit_backups(container, scope, name).await {
+        for old in list.iter().skip(EDIT_BACKUP_KEEP) {
+            let path = format!("{bdir}/{name}.bak-{}", old.ts);
+            let _ = exec_capture(container, &["rm", "-f", "--", &path], "root").await;
+        }
+    }
+}
+
+/// 安全保存：冲突指纹校验 → 备份原件 → 复用 put_file_stream（/tmp 暂存 + mv -fT 原子改名）→ 备份轮转。
+/// 任一步失败即清理临时件，正文绝不直接覆盖目标文件。
+pub async fn save_file_stream(
+    container: &str,
+    scope: &str,
+    name: &str,
+    expect: Option<FileFingerprint>,
+    total: u64,
+    body: impl futures_util::Stream<Item = Result<Bytes, String>> + Send + Unpin + 'static,
+) -> Result<(), SaveError> {
+    assert_safe_name(name).map_err(SaveError::BadRequest)?;
+    let dir = scope_dir(scope).map_err(SaveError::BadRequest)?;
+    let bdir = backup_scope_dir(scope).map_err(SaveError::BadRequest)?;
+    let cur = file_fingerprint(container, scope, name).await;
+    if let Some(expect) = expect {
+        match cur {
+            None => return Err(SaveError::Conflict(None)),
+            Some(c) if c != expect => return Err(SaveError::Conflict(Some(c))),
+            _ => {}
+        }
+    }
+    // 备份原件：失败不阻断保存（磁盘满时仍允许用户尝试写回），但成功时保证可回滚
+    if let Some(_) = cur {
+        let ts = chrono::Utc::now().timestamp_millis();
+        let bak = format!("{bdir}/{name}.bak-{ts}");
+        let _ = exec_capture(container, &["mkdir", "-p", &bdir], "root").await;
+        let _ = exec_capture(container, &["cp", "-p", "--", &format!("{dir}/{name}"), &bak], "root").await;
+    }
+    put_file_stream(container, dir, name, total, body)
+        .await
+        .map_err(|(code, msg)| SaveError::Http(code, msg))?;
+    rotate_backups(container, scope, name, &bdir).await;
+    Ok(())
+}
+
+/// 流式下载某份历史备份（供「下载旧版本」入口）。
+pub async fn download_edit_backup(container: &str, scope: &str, name: &str, ts: i64) -> Result<FileDownload, String> {
+    stream_regular_file(container, &backup_file_path(scope, name, ts)?).await
+}
+
+/// 从历史备份恢复：把备份内容按安全保存管道写回（会先备份当前版本，恢复本身亦可再回滚）。
+pub async fn restore_edit_backup(container: &str, scope: &str, name: &str, ts: i64) -> Result<(), SaveError> {
+    let dl = download_edit_backup(container, scope, name, ts).await.map_err(SaveError::BadRequest)?;
+    save_file_stream(container, scope, name, None, dl.size, dl.stream).await
+}
+
+/// 删除单份历史备份。
+pub async fn delete_edit_backup(container: &str, scope: &str, name: &str, ts: i64) -> Result<(), String> {
+    exec_capture(container, &["rm", "-f", "--", &backup_file_path(scope, name, ts)?], "root").await.map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -401,5 +540,16 @@ mod tests {
         assert!(!base.contains('/'), "tar 项名必须无路径分隔: {base}");
         assert!(base.starts_with("part-"));
         assert_eq!(stage, format!("/tmp/{base}"));
+    }
+
+    #[test]
+    fn edit_backup_paths_scope_isolated_and_safe() {
+        let desktop = super::backup_file_path("desktop", "a.txt", 123).unwrap();
+        let shared = super::backup_file_path("shared", "a.txt", 123).unwrap();
+        assert!(desktop.starts_with("/config/.zw-edit-backups/desktop/"));
+        assert!(shared.starts_with("/config/.zw-edit-backups/shared/"));
+        assert!(desktop.ends_with("/a.txt.bak-123"));
+        assert!(super::backup_file_path("desktop", "../evil", 1).is_err());
+        assert!(super::backup_file_path("other", "a.txt", 1).is_err());
     }
 }

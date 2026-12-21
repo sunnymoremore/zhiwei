@@ -254,6 +254,169 @@ pub async fn shared_file_delete(
     Ok(Json(json!({ "ok": true })))
 }
 
+// ---------- 在线编辑：安全保存 + 冲突指纹 + 历史版本 ----------
+async fn do_save_file(
+    s: &AppState,
+    current: &CurrentUser,
+    id: &str,
+    q: &HashMap<String, String>,
+    scope: &str,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let inst = find_accessible(s, current, id)?;
+    if scope == "shared" {
+        dtrans::ensure_shared_mounted(&inst.container_name).await.map_err(ApiError::BadRequest)?;
+    }
+    let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
+    if name.is_empty() {
+        return Err(ApiError::BadRequest("文件名为空".into()));
+    }
+    let total = headers
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| ApiError::BadRequest("缺少 Content-Length，无法流式接收".into()))?;
+    if total > dtrans::EDIT_SAVE_LIMIT {
+        return Err(ApiError::Raw(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            json!({ "error": format!("在线编辑保存超过 {} 上限，请下载后编辑", dtrans::fmt_bytes(dtrans::EDIT_SAVE_LIMIT)) }),
+        ));
+    }
+    let expect = match (q.get("expect_mtime"), q.get("expect_size")) {
+        (Some(mtime), Some(size)) => Some(dtrans::FileFingerprint {
+            mtime: mtime.parse().map_err(|_| ApiError::BadRequest("expect_mtime 不合法".into()))?,
+            size: size.parse().map_err(|_| ApiError::BadRequest("expect_size 不合法".into()))?,
+        }),
+        _ => None,
+    };
+    let stream = body.into_data_stream().map(|r| r.map_err(|e| format!("上传中断: {e}")));
+    match dtrans::save_file_stream(&inst.container_name, scope, &name, expect, total, stream).await {
+        Ok(()) => Ok(Json(json!({
+            "ok": true,
+            "fingerprint": dtrans::file_fingerprint(&inst.container_name, scope, &name).await,
+        }))),
+        Err(dtrans::SaveError::Conflict(cur)) => Err(ApiError::Raw(
+            StatusCode::CONFLICT,
+            json!({ "error": "文件已被其他端修改，请重新加载或选择强制覆盖", "current": cur }),
+        )),
+        Err(dtrans::SaveError::BadRequest(msg)) => Err(ApiError::BadRequest(msg)),
+        Err(dtrans::SaveError::Http(code, msg)) => Err(ApiError::Raw(
+            StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
+            json!({ "error": msg }),
+        )),
+    }
+}
+
+/// POST /api/apps/{id}/save-file?name=&expect_mtime=&expect_size=
+pub async fn save_file(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    do_save_file(&s, &current, &id, &q, "desktop", &headers, body).await
+}
+
+/// POST /api/apps/{id}/save-shared-file?name=&expect_mtime=&expect_size=
+pub async fn save_shared_file(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    do_save_file(&s, &current, &id, &q, "shared", &headers, body).await
+}
+
+fn backup_query(q: &HashMap<String, String>) -> Result<(String, String, i64), ApiError> {
+    let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
+    let scope = q.get("scope").map(|s| s.as_str()).unwrap_or("desktop").to_string();
+    let ts = q
+        .get("ts")
+        .and_then(|v| v.parse::<i64>().ok())
+        .ok_or_else(|| ApiError::BadRequest("ts 不合法".into()))?;
+    dtrans::scope_dir(&scope).map_err(ApiError::BadRequest)?;
+    Ok((name, scope, ts))
+}
+
+/// GET /api/apps/{id}/edit-backups?name=&scope=desktop|shared
+pub async fn edit_backups_list(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
+    let scope = q.get("scope").map(|s| s.as_str()).unwrap_or("desktop");
+    let backups = dtrans::list_edit_backups(&inst.container_name, scope, &name)
+        .await
+        .map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({ "backups": backups })))
+}
+
+/// GET /api/apps/{id}/edit-backup-file?name=&scope=&ts=
+pub async fn edit_backup_file(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+) -> Result<Response, ApiError> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let (name, scope, ts) = backup_query(&q)?;
+    let dl = dtrans::download_edit_backup(&inst.container_name, &scope, &name, ts)
+        .await
+        .map_err(ApiError::BadRequest)?;
+    let mut resp = stream_response(dl.stream);
+    let dl_name = format!("{name}.bak-{ts}");
+    for (k, v) in download_headers(&dl_name, Some(dl.size)) {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::try_from(k.as_str()).unwrap(),
+            axum::http::HeaderValue::try_from(v).unwrap(),
+        );
+    }
+    Ok(resp)
+}
+
+/// POST /api/apps/{id}/edit-backups/restore?name=&scope=&ts=
+pub async fn edit_backups_restore(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let (name, scope, ts) = backup_query(&q)?;
+    match dtrans::restore_edit_backup(&inst.container_name, &scope, &name, ts).await {
+        Ok(()) => Ok(Json(json!({ "ok": true }))),
+        Err(dtrans::SaveError::BadRequest(msg)) => Err(ApiError::BadRequest(msg)),
+        Err(dtrans::SaveError::Http(code, msg)) => Err(ApiError::Raw(
+            StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST),
+            json!({ "error": msg }),
+        )),
+        Err(dtrans::SaveError::Conflict(_)) => Err(ApiError::BadRequest("恢复时发生版本冲突".into())),
+    }
+}
+
+/// DELETE /api/apps/{id}/edit-backup-file?name=&scope=&ts=
+pub async fn edit_backup_file_delete(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    let inst = find_accessible(&s, &current, &id)?;
+    let (name, scope, ts) = backup_query(&q)?;
+    dtrans::delete_edit_backup(&inst.container_name, &scope, &name, ts)
+        .await
+        .map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// GET /api/apps/{id}/export-all（全部桌面文件 tar.gz 流式打包）
 pub async fn export_all(
     State(s): State<Arc<AppState>>,

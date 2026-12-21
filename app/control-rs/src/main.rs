@@ -189,6 +189,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/apps/{id}/shared", get(routes_desktop::shared_list))
         .route("/api/apps/{id}/export-file", get(routes_desktop::export_file))
         .route("/api/apps/{id}/shared-file", get(routes_desktop::shared_file).delete(routes_desktop::shared_file_delete))
+        .route("/api/apps/{id}/save-file", post(routes_desktop::save_file))
+        .route("/api/apps/{id}/save-shared-file", post(routes_desktop::save_shared_file))
+        .route("/api/apps/{id}/edit-backups", get(routes_desktop::edit_backups_list))
+        .route("/api/apps/{id}/edit-backup-file", get(routes_desktop::edit_backup_file).delete(routes_desktop::edit_backup_file_delete))
+        .route("/api/apps/{id}/edit-backups/restore", post(routes_desktop::edit_backups_restore))
         .route("/api/apps/{id}/export-all", get(routes_desktop::export_all))
         .route("/api/apps/{id}/pilot/beat", post(routes_desktop::pilot_beat))
         .route("/api/apps/{id}/pilot", get(routes_desktop::pilot_get))
@@ -905,6 +910,58 @@ mod integration_tests {
         ).await.unwrap();
         assert_ne!(resp.status(), StatusCode::UNAUTHORIZED, "上传路由鉴权回归：cookie 有效仍 401");
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn edit_endpoints_require_login_and_reject_bad_params() {
+        // 在线编辑 6 端点：未登录一律 401；带有效 cookie 但应用不存在 → 404（鉴权顺序正确）。
+        let app = build_router(test_state("edit401"));
+        let cases: [(&str, &str); 6] = [
+            ("POST", "/api/apps/abc123/save-file?name=a.txt"),
+            ("POST", "/api/apps/abc123/save-shared-file?name=a.txt"),
+            ("GET", "/api/apps/abc123/edit-backups?name=a.txt"),
+            ("GET", "/api/apps/abc123/edit-backup-file?name=a.txt&ts=1"),
+            ("POST", "/api/apps/abc123/edit-backups/restore?name=a.txt&ts=1"),
+            ("DELETE", "/api/apps/abc123/edit-backup-file?name=a.txt&ts=1"),
+        ];
+        for (method, uri) in cases {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{method} {uri} 未登录必须 401");
+        }
+        let cookie = login_cookie(&app, "test-secret-pw").await;
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/apps/abc123/edit-backups?name=a.txt")
+                    .header("cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "有效 cookie + 不存在应用应过鉴权门（can_open 拒绝）");
+        // 非法 ts 应先返回 400（参数校验在找实例之后，故用已种应用测试）
+        let (state, _path) = test_state_apps("editquery");
+        let app2 = build_router(state);
+        let cookie2 = login_cookie(&app2, "test-secret-pw").await;
+        let resp = app2
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/apps/seed-app/edit-backup-file?name=a.txt&ts=notanumber")
+                    .header("cookie", &cookie2)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

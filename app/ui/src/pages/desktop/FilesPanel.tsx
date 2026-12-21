@@ -1,222 +1,12 @@
-import { createPortal } from 'react-dom';
 import { useEffect, useState } from 'react';
-import type { Dispatch, ReactNode, RefObject, SetStateAction } from 'react';
+import type { Dispatch, RefObject, SetStateAction } from 'react';
 // Since React 19, useRef(null) returns RefObject<T | null>, so the prop type is loosened to the actual shape (the ref still only programmatically triggers uploads).
 type NullableRef = RefObject<HTMLInputElement | null>;
 import { api } from '../../client';
 import { FILE_KIND_ICON, FILE_KIND_LABEL, fileKind, humanSize, previewKind, relTime, type TFile } from '../desktopUtils';
 import { IcArchive, IcCheck, IcClipboard, IcClose, IcDownload, IcEye, IcSearch, IcTrash, IcUpload } from '../../glyphs';
+import FilePreviewModal from './FilePreviewModal';
 
-// —— 通用文件预览/编辑弹窗（1.2.0 文件库深化）——
-// 预览统一走 fetch + Blob URL：下载端点固定 octet-stream + attachment 响应头，浏览器导航会强制下载，
-// 但 fetch/内嵌元素不受影响，cookie 鉴权天然可用，后端零改动。文本类额外支持在线编辑：
-// 保存 = 原名重新上传（docker put archive 同名覆盖），复用既有上传端点。
-const TEXT_PREVIEW_LIMIT = 1024 * 1024; // 文本预览上限 1MB
-const PDF_PREVIEW_LIMIT = 50 * 1024 * 1024; // PDF 预览上限 50MB
-const MEDIA_PREVIEW_LIMIT = 200 * 1024 * 1024; // 音视频预览上限 200MB
-
-function FilePreviewModal({
-  name,
-  size,
-  url,
-  saveText,
-  onClose,
-  toast,
-}: {
-  name: string;
-  size: number;
-  url: string;
-  saveText: (name: string, text: string) => Promise<void>;
-  onClose: () => void;
-  toast: (msg: string, kind?: 'ok' | 'error' | 'info') => void;
-}) {
-  const kind = previewKind(name);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState('');
-  const [text, setText] = useState<string | null>(null); // 文本内容（text 类）
-  const [blobUrl, setBlobUrl] = useState(''); // pdf / 音视频的 Blob URL
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [saving, setSaving] = useState(false);
-
-  // 打开即拉取内容；url 变化（换文件）时重新拉取
-  useEffect(() => {
-    if (kind === 'image' || kind === 'none') return;
-    let alive = true;
-    const ctl = new AbortController();
-    void (async () => {
-      const limit = kind === 'text' ? TEXT_PREVIEW_LIMIT : kind === 'pdf' ? PDF_PREVIEW_LIMIT : MEDIA_PREVIEW_LIMIT;
-      if (size > limit) {
-        setErr(`文件 ${humanSize(size)} 超过在线预览上限 ${humanSize(limit)}，请下载后查看`);
-        return;
-      }
-      setLoading(true);
-      try {
-        const res = await fetch(url, { signal: ctl.signal });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        if (kind === 'text') {
-          const buf = await res.arrayBuffer();
-          const t = new TextDecoder('utf-8').decode(buf);
-          if (t.includes('\u0000')) throw new Error('该文件是二进制内容，请下载后查看');
-          if (!alive) return;
-          setText(t);
-        } else {
-          const b = await res.blob();
-          if (!alive) return;
-          setBlobUrl(URL.createObjectURL(b));
-        }
-      } catch (e: any) {
-        if (alive && e?.name !== 'AbortError') setErr(e?.message || '读取失败');
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
-    return () => {
-      alive = false;
-      ctl.abort();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
-
-  // 卸载/换文件时释放 Blob URL
-  useEffect(
-    () => () => {
-      if (blobUrl) URL.revokeObjectURL(blobUrl);
-    },
-    [blobUrl],
-  );
-
-  // Esc：编辑中先取消编辑，再逐层关闭
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (editing) setEditing(false);
-      else onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
-
-  const save = async () => {
-    setSaving(true);
-    try {
-      await saveText(name, draft);
-      setText(draft);
-      setEditing(false);
-      toast('已保存（原名覆盖写回）', 'ok');
-    } catch (e: any) {
-      toast(`保存失败：${e?.message || '未知错误'}`, 'error');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  let body: ReactNode;
-  if (loading) {
-    body = (
-      <div className="muted small" style={{ padding: 24 }}>
-        <span
-          className="spinner"
-          style={{ display: 'inline-block', verticalAlign: 'middle', marginRight: 8, width: 20, height: 20, borderWidth: 2 }}
-        />
-        加载中…
-      </div>
-    );
-  } else if (err) {
-    body = (
-      <div className="muted small" style={{ padding: 24, color: 'crimson' }}>
-        {err}
-      </div>
-    );
-  } else if (kind === 'image') {
-    body = <img src={url} alt={name} />;
-  } else if (kind === 'text' && text !== null) {
-    body = editing ? (
-      <textarea
-        className="file-preview-edit"
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        spellCheck={false}
-        aria-label="编辑文件内容"
-      />
-    ) : (
-      <pre className="file-preview-text">{text}</pre>
-    );
-  } else if (kind === 'pdf' && blobUrl) {
-    body = <iframe className="file-preview-frame" src={blobUrl} title={name} />;
-  } else if (kind === 'video' && blobUrl) {
-    body = (
-      <video className="file-preview-media" src={blobUrl} controls autoPlay>
-        <track kind="captions" />
-      </video>
-    );
-  } else if (kind === 'audio' && blobUrl) {
-    body = (
-      <audio src={blobUrl} controls autoPlay style={{ width: 'min(560px, 80vw)' }}>
-        <track kind="captions" />
-      </audio>
-    );
-  } else if (kind === 'none') {
-    body = (
-      <div className="muted small" style={{ padding: 24 }}>
-        该类型暂不支持在线预览，请下载查看
-      </div>
-    );
-  } else {
-    body = (
-      <div className="muted small" style={{ padding: 24 }}>
-        加载中…
-      </div>
-    );
-  }
-
-  return createPortal(
-    <div className="file-preview-mask" role="dialog" aria-modal="true" aria-label="文件预览" onClick={onClose}>
-      <div className="file-preview-card" onClick={(e) => e.stopPropagation()}>
-        <div className="file-preview-top">
-          <span className="file-preview-name" title={name}>
-            {name}
-          </span>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            {kind === 'text' && text !== null && !editing && (
-              <button
-                type="button"
-                className="btn-text btn-text-sm"
-                onClick={() => {
-                  setDraft(text);
-                  setEditing(true);
-                }}
-              >
-                编辑
-              </button>
-            )}
-            {editing && (
-              <>
-                <button type="button" className="btn-text btn-text-sm" disabled={saving} onClick={() => setEditing(false)}>
-                  取消
-                </button>
-                <button type="button" className="btn-text btn-text-sm" disabled={saving} onClick={() => void save()}>
-                  {saving ? '保存中…' : '保存'}
-                </button>
-              </>
-            )}
-            <a className="btn-text btn-text-sm" href={url} download={name} style={{ textDecoration: 'none' }}>
-              下载
-            </a>
-            <button type="button" className="btn-text btn-text-sm" onClick={onClose}>
-              关闭
-            </button>
-          </span>
-        </div>
-        <div className="file-preview-body">{body}</div>
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
-// Files panel (split out of Desktop.tsx, P1-7): volume file browsing / batch selection / upload & download / image preview lightbox.
-// State and handlers stay in Desktop (polling, uploads, and deletes must sync other panels); this component only renders and forwards interactions.
 export function FilesPanel({
   id,
   setPanel,
@@ -679,27 +469,25 @@ export function FilesPanel({
       {/* 在线预览/编辑弹窗：桌面私有文件与共享区共用同一组件（mounted on body to escape the desktop VNC container's stacking/transform effects） */}
       {filePreview && (
         <FilePreviewModal
+          id={id}
           name={filePreview}
+          scope="desktop"
           size={files.find((f) => f.name === filePreview)?.size || 0}
           url={api.downloadFileUrl(id, filePreview)}
-          saveText={async (n, t) => {
-            await api.uploadFile(id, new File([t], n));
-            refreshFiles();
-          }}
           onClose={() => setFilePreview(null)}
+          onChanged={refreshFiles}
           toast={toast}
         />
       )}
       {sharedPreview && (
         <FilePreviewModal
+          id={id}
           name={sharedPreview}
+          scope="shared"
           size={shared.files.find((f) => f.name === sharedPreview)?.size || 0}
           url={api.sharedFileUrl(id, sharedPreview)}
-          saveText={async (n, t) => {
-            await api.uploadSharedFile(id, new File([t], n));
-            refreshShared();
-          }}
           onClose={() => setSharedPreview(null)}
+          onChanged={refreshShared}
           toast={toast}
         />
       )}

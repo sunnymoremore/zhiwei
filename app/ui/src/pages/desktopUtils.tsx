@@ -614,6 +614,48 @@ export function previewKind(name: string): PreviewKind {
   if (PREVIEW_AUDIO_EXT.includes(ext)) return 'audio';
   return 'none';
 }
+
+// 在线编辑保真：UTF-8 严格解码、非 UTF-8 降级 GB18030 只读预览（绝不静默改写编码）；
+// 记录 BOM 与 CRLF/LF/CR 并在保存时原样写回。
+export type TextEncoding = 'utf-8' | 'gb18030';
+export type LineEnding = 'LF' | 'CRLF' | 'CR';
+export interface DecodedText {
+  encoding: TextEncoding;
+  lineEnding: LineEnding;
+  bom: boolean;
+  editable: boolean;
+  text: string; // 已剥离 BOM、统一为 \n 的编辑器文本
+}
+
+export function decodeTextPreserving(buf: ArrayBuffer): DecodedText {
+  const bytes = new Uint8Array(buf);
+  const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const body = bom ? bytes.subarray(3) : bytes;
+  if (body.includes(0)) throw new Error('该文件是二进制内容，请下载后查看');
+  let encoding: TextEncoding = 'utf-8';
+  let raw: string;
+  try {
+    raw = new TextDecoder('utf-8', { fatal: true }).decode(body);
+  } catch {
+    encoding = 'gb18030';
+    raw = new TextDecoder('gb18030').decode(body);
+  }
+  const lineEnding: LineEnding = raw.includes('\r\n') ? 'CRLF' : raw.includes('\r') ? 'CR' : 'LF';
+  return {
+    encoding,
+    lineEnding,
+    bom,
+    editable: encoding === 'utf-8',
+    text: raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n'),
+  };
+}
+
+export function encodeTextPreserving(text: string, meta: Pick<DecodedText, 'lineEnding' | 'bom'>): Blob {
+  const eol = meta.lineEnding === 'CRLF' ? '\r\n' : meta.lineEnding === 'CR' ? '\r' : '\n';
+  const body = new TextEncoder().encode(text.replace(/\n/g, eol));
+  if (!meta.bom) return new Blob([body]);
+  return new Blob([new Uint8Array([0xef, 0xbb, 0xbf]), body]);
+}
 export const FILE_KIND_ICON: Record<FileKind, ReactNode> = {
   image: <IcImage size={20} />,
   video: <IcVideo size={20} />,

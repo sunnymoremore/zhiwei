@@ -331,8 +331,8 @@ export function FilesTab() {
                   padding: '2px 10px',
                   borderRadius: 999,
                   fontSize: 12,
-                  background: a.sharedMounted ? 'rgba(var(--green-rgb) / .12)' : 'rgba(255,150,0,.14)',
-                  color: a.sharedMounted ? 'var(--wx-green-dark)' : 'var(--warn-orange, #b25900)',
+                  background: a.sharedMounted ? 'rgba(var(--green-rgb) / .12)' : 'var(--warn-tint)',
+                  color: a.sharedMounted ? 'var(--wx-green-dark)' : 'var(--warn)',
                 }}
               >
                 {mountRowState(a, !!perBusy[a.id]).text}
