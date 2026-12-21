@@ -4,9 +4,9 @@
 
 ## 版本分支模式
 
-每个版本对应一个 `release/x.y.z` 分支，生命周期如下：
+每个版本对应一个 `release/vx.y.z` 分支（如 `release/v1.2.0`；不用裸 `vx.y.z` 命名分支——与 git tag 同名会产生 refs 歧义），生命周期如下：
 
-1. **切分支**：从 `main` 切出 `release/x.y.z`（x.y.z 为目标版本）。本版本的全部开发、打磨都在该分支上进行，`main` 保持上一个已发布状态不受扰动。
+1. **切分支**：从 `main` 切出 `release/vx.y.z`（x.y.z 为目标版本）。本版本的全部开发、打磨都在该分支上进行，`main` 保持上一个已发布状态不受扰动。
 2. **定稿**：在分支上更新 `VERSION`、`CHANGELOG.md`（并入已在 main 的功能条目）。
 3. **snapshot 迭代**（见下节）：开发期镜像反复推 `x.y.z-snapshot[.N]` tag，可随意覆盖。
 4. **正式发布**：打磨完毕后构建一次正式镜像，推 `x.y.z` + `latest` 多架构清单；`git tag vx.y.z` 指向分支头；发 GitHub Release。
