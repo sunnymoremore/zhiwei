@@ -32,7 +32,7 @@
 - **消息强提醒**：新未读经 SSE 实时推送 + 浏览器通知响铃，不开云桌面也不漏消息。
 - **可选 AI 增强**：摘要 / 回复草稿 / 定时发送 / 实时数据文案，范围（白名单）、频率、冷却均可配，**始终"确认后才发"**，严守下文的 AI 安全边界。
 - **零客户端改造**：容器里跑的是官方原版微信 / QQ / Chromium，不注入、不改二进制、不碰协议，用得安心。
-- **数据掌控**：全私有部署，数据留在你自己的 NAS；面板状态以 `registry.json` 原子持久化（临时文件 + rename，崩溃安全）；整卷备份 / 恢复、聊天消息全量 / 增量备份；GitHub 反馈直报并自动脱敏日志。
+- **数据掌控**：全私有部署，数据留在你自己的 NAS；面板状态主存 SQLite（`zhiwei.sqlite`，1.1.0 起），每次写入镜像一份 JSON 供回滚与人工排查；整卷备份 / 恢复、聊天消息全量 / 增量备份；GitHub 反馈直报并自动脱敏日志。
 - **部署省心**：BuildKit 分层缓存、建应用前主动磁盘预检、一键升级到最新镜像。（面板与应用镜像均提供 **linux/amd64 与 linux/arm64 双架构**，`docker pull` 自动匹配你的机型，详见「多架构支持」。）
 - **权限分级**：系统管理员 / 协作成员（可操作应用）/ 只读成员（仅看状态与日志），docker API 绝不暴露给前端。
 - **稳定性自研**（少被打扰即是它的价值）：优雅停机（先让应用正常退出再停 Xvnc，消除 Chromium"恢复页面？"）、崩溃循环指数退避、内存与"卡死无应答"watchdog 自愈、X 显示锁残留清理。
@@ -353,7 +353,7 @@ curl http://localhost:28888/api/public/version     # 返回版本号，如 {"cur
 - 聊天数据全量 / 增量备份，可下载、可恢复（见下文「数据与备份」）
 - 数据卷整卷备份 / 恢复 / 文件浏览（系统管理员）
 - 面板与应用镜像 v1.0.0：amd64 + arm64 双架构
-- 面板状态（用户 / 应用 / AI 配置 / 回复记录 / 定时任务 / 会话 / 剪贴板索引）以 JSON 文档持久化：主档 `registry.json` 原子写（临时文件 + rename，带 `schema` 标记）、崩溃安全；回复记录、定时任务、AI 风格等按功能分文件存放，便于查看与手工应急恢复
+- 面板状态（用户 / 应用 / AI 配置 / 回复记录 / 定时任务 / 会话 / 剪贴板索引）主存 SQLite（`zhiwei.sqlite`，1.1.0 起，见下文「数据与备份」）；回复记录、定时任务、AI 风格等同时镜像为 JSON 文件，便于查看与手工应急恢复
 - GitHub 反馈直报：配置 Token 后填写现象与截图即可创建 Issue，运行日志自动脱敏附带
 - 成员分三级：系统管理员 / 协作成员（可操作应用）/ 只读成员（仅看状态与日志）
 
@@ -427,15 +427,15 @@ AI 辅助、消息提醒等扩展能力仅对聊天类应用开放；浏览器�
 
 知微是**自托管的云上桌面**：面板（`zhiwei-panel`）与桌面应用镜像（`zhiwei-wechat`，微信 / QQ / Chromium 共用运行时）默认从 GHCR 拉取。国内 NAS 直连 `ghcr.io` 常超时或失败，新建应用时若面板拉不到应用镜像，就会提示「拉取应用镜像失败」。**从 1.0.0（覆盖更新）起面板已放宽回退**：拉取失败后会自动扫描本机，只要存在仓库名为 `zhiwei-wechat` 的镜像（不要求 GHCR 前缀、不要求 tag 完全一致），就按 精确引用 > 同版本号 > `latest` > 最高版本 > 任意 的顺序择一直接创建，无需再手动改名。
 
-- **先确保面板本身是最新版**（覆盖发布，tag 仍是 `1.0.0`）：`docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.0.0` 后在你自己的部署目录 `docker compose up -d` 重建面板。
-- **拿到应用镜像的任一途径**：① 直连 GHCR：`docker pull ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0`；② 用可达的镜像站 / 加速器把同一镜像拉到本机；③ 从其它机器 `docker save` / `docker load` 导入。只要本机有仓库名 `zhiwei-wechat` 的镜像，面板即可自动回退使用。
-- **想最稳妥命中精确引用**（可选）：`docker tag <你已下载到的 zhiwei-wechat 镜像ID> ghcr.io/sunnymoremore/zhiwei-wechat:1.0.0`，然后在应用卡片点「重试创建」。
+- **先确保面板本身是最新版**（当前最新 `1.1.0`）：`docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.1.0` 后在你自己的部署目录 `docker compose up -d` 重建面板。
+- **拿到应用镜像的任一途径**：① 直连 GHCR：`docker pull ghcr.io/sunnymoremore/zhiwei-wechat:1.1.0`；② 用可达的镜像站 / 加速器把同一镜像拉到本机；③ 从其它机器 `docker save` / `docker load` 导入。只要本机有仓库名 `zhiwei-wechat` 的镜像，面板即可自动回退使用。
+- **想最稳妥命中精确引用**（可选）：`docker tag <你已下载到的 zhiwei-wechat 镜像ID> ghcr.io/sunnymoremore/zhiwei-wechat:1.1.0`，然后在应用卡片点「重试创建」。
 - 也可在 `.env` 设 `ZW_WECHAT_IMAGE`（完整引用，含 tag）或 `ZW_IMAGE_PREFIX` 指向你能连通的镜像源。
 - 若提示拉不到的是**面板自身镜像**，说明 `zhiwei-panel` 也要按上面任一途径预置到本机。arm64 机器请确保拉到的是 arm64 版。
 
 ## 忘记管理员密码（离线找回）
 
-1. 编辑 `./zw-data/registry.json`（面板主存储），给管理员账号加 `"resetPassword": true`；
+1. 编辑 `./zw-data/registry.json`（面板数据的 JSON 镜像；重启面板时检测到其内容变化会自动重新导入主库），给管理员账号加 `"resetPassword": true`；
 2. `docker compose restart panel`（必须真正重启进程，`up -d` 空操作不生效）；面板启动时会消费该标记；
 3. 密码被重置为 `PANEL_ADMIN_PASSWORD`（兼容 `ZW_PASSWORD`，默认 `wechat`）并标记下次登录须改密，登录后立即改密。
 
