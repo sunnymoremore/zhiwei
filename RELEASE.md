@@ -4,15 +4,15 @@
 
 ## 版本分支模式
 
-每个版本对应一个 `vx.y.z` 分支（如 `v1.2.0`）。**tag 用裸版本号（`1.2.0`），分支带 v 前缀（`v1.2.0`）**，二者永不重名、零 refs 歧义。，生命周期如下：
+每个版本对应一个 `vx.y.z` 分支（如 `v1.2.0`）。**tag 用裸版本号（`1.2.0`），分支带 v 前缀（`v1.2.0`）**，二者永不重名、零 refs 歧义。生命周期如下：
 
-1. **切分支**：从 `main` 切出 `release/vx.y.z`（x.y.z 为目标版本）。本版本的全部开发、打磨都在该分支上进行，`main` 保持上一个已发布状态不受扰动。
+1. **切分支**：**新开发版本的分支一律从 `main` 切出 `vx.y.z`**（x.y.z 为目标版本；此时 main 停留在上一个已发布状态）。本版本的全部开发、打磨都在该分支上进行，`main` 在合并回主前保持不受扰动。
 2. **定稿**：在分支上更新 `VERSION`、`CHANGELOG.md`（并入已在 main 的功能条目）。
    已发布的版本分支（v1.0.1 / v1.1.0 / …）作为对应已发布版本的存档分支保留，其上的热修复走「从该分支切 hotfix/* → 修完合并回该版本分支并重打 patch tag」。
 3. **snapshot 迭代**（见下节）：开发期镜像反复推 `x.y.z-snapshot[.N]` tag，可随意覆盖。
 4. **正式发布**：打磨完毕后构建一次正式镜像，推 `x.y.z` + `latest` 多架构清单；在版本分支头打裸版本号 tag：`git tag x.y.z`；发 GitHub Release（Release 的 tag 名 = 裸版本号）。**发版以版本分支为准，tag 只是从分支打出的里程碑，不做独立 tag 发版。**
-5. **合回 main**：`git checkout main && git merge --no-ff release/x.y.z`，推送。release 分支可保留作存档。
-6. **热修复**：已发布版本的修复从对应 release 分支（或 tag）切 `hotfix/*`，修复后同样走一遍 3-5。
+5. **合回 main**：`git checkout main && git merge --no-ff vx.y.z`，推送。版本分支可保留作存档；下一个版本的分支再从 main 切出。
+6. **热修复**：已发布版本的修复从对应版本分支（或 tag）切 `hotfix/*`，修复后合并回**该版本分支**并重打 patch tag，再视情况合回 main。
 
 ## snapshot（预发布）规则
 
@@ -28,8 +28,8 @@
 ## 命令速查（以 1.2.0 为例）
 
 ```bash
-# 切分支
-git checkout main && git checkout -b release/1.2.0
+# 切分支（一律从 main 切出）
+git checkout main && git checkout -b v1.2.0
 
 # snapshot 迭代（双架构构建 + 推送 x.y.z-snapshot.N，可覆盖）
 #   版本串在构建参数与 docker commit 的 ENV 中体现（见镜像构建脚本/流程）
@@ -38,5 +38,5 @@ git checkout main && git checkout -b release/1.2.0
 git tag 1.2.0 && git push origin 1.2.0
 
 # 合回 main
-git checkout main && git merge --no-ff release/1.2.0 && git push origin main
+git checkout main && git merge --no-ff v1.2.0 && git push origin main
 ```

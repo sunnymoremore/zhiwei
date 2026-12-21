@@ -15,7 +15,7 @@ kit/gate/  发布门禁脚本（镜像探针、面板端到端）
 guides/img/       README 用的界面截图资源（用户文档正文在 README.md）
 ```
 
-数据层是 `registry.json`（原子写 + 0600）。OpenAPI 文档由 `zhiwei-control --dump-openapi` 离线导出，供前端类型生成与 CI 漂移检查。
+数据层自 1.1.0 起主存为 SQLite（`/data/zhiwei.sqlite`，首启自动从 JSON 导入、每次写入镜像一份 JSON 供回滚与排查）；OpenAPI 文档由 `zhiwei-control --dump-openapi` 离线导出，供前端类型生成与 CI 漂移检查。
 
 ## 本地开发
 
@@ -49,13 +49,14 @@ cd app/ui && npm test && npm run build            # 前端单测 + 生产构建
 ## 提交与发版
 
 - 提交信息格式：`<模块> <简述>：细节`，如 `P2 依赖升级：Vite 7 + React 19`、`修复 xxx：根因与修法`。中文、祈使、说明意图，不写「update/fix」这类无信息量的词。
-- 发版固定套路：
-  1. 改根 `VERSION` → commit → 推 main → `git tag vX.Y.Z` → 推 tag。
-  2. GitHub Actions（`release.yml`）自动构建 `zhiwei-panel:<版本>` 并推 GHCR；实例脚本本轮若有改动则同步打 `zhiwei-wechat:<版本>` tag，无改动复用旧 digest。
-  3. 部署机上备份 `.env`、更新 `ZW_VERSION`，compose 只重建 panel；线上验证版本接口与各应用容器状态。
+- 发版采用「**版本分支 + snapshot**」模式（1.2.0 起），完整流程与规则见 [RELEASE.md](RELEASE.md)。要点：
+  1. **新开发版本的分支一律从 `main` 切出**，命名 `vx.y.z`（带 v 前缀）；迭代期推 `x.y.z-snapshot[.N]` 镜像 tag，可反复覆盖。
+  2. 定稿后推 `x.y.z` + `latest` 多架构镜像，在版本分支头打**裸版本号** tag（`git tag x.y.z`）并发 GitHub Release；正式 tag 永不覆盖。
+  3. 版本分支发布后 `--no-ff` 合回 `main`；已发布版本分支（v1.0.1 / v1.1.0 / …）保留为存档，热修复从对应分支切 `hotfix/*`。
+  4. GitHub Actions（`release.yml`）在 tag 推送时构建镜像并推 GHCR（兼容 `v` 前缀与裸版本号两种 tag 形态）。
 - 每次对外可见的版本变更记入 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 注意事项
 
-- 外部直接改 `./zw-data/registry.json`（面板主存储）后必须重启面板容器才生效（账号表缓存在内存）。
+- 主存为 SQLite（1.1.0 起）：外部直接改 `./zw-data/registry.json`（JSON 镜像）后必须重启面板容器才生效——启动时检测到镜像内容变化会自动重新导入主库（账号表缓存在内存）。
 - 面板挂载 `docker.sock`，等同宿主 root；不要把面板裸暴露公网，详见 [README 安全加固](README.md#安全加固可选)。
