@@ -562,6 +562,58 @@ export function fileKind(name: string): FileKind {
   }
   return 'file';
 }
+
+// 在线预览/编辑能力分类（纯前端按扩展名判断，与后端无关）：
+// image 用 <img> 直连下载端点即可；text 走 fetch 解码并支持在线编辑保存（原名重传覆盖）；
+// pdf / video / audio 走 fetch + Blob URL（响应头是 octet-stream+attachment，fetch 不受影响）。
+export type PreviewKind = 'image' | 'text' | 'pdf' | 'video' | 'audio' | 'none';
+const PREVIEW_IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
+const PREVIEW_TEXT_EXT = [
+  'txt',
+  'md',
+  'csv',
+  'log',
+  'json',
+  'conf',
+  'ini',
+  'yaml',
+  'yml',
+  'xml',
+  'html',
+  'htm',
+  'js',
+  'mjs',
+  'ts',
+  'tsx',
+  'jsx',
+  'py',
+  'sh',
+  'bat',
+  'css',
+  'java',
+  'c',
+  'cpp',
+  'h',
+  'go',
+  'rs',
+  'sql',
+  'toml',
+  'env',
+  'properties',
+  'srt',
+  'vtt',
+];
+const PREVIEW_VIDEO_EXT = ['mp4', 'webm', 'm4v', 'mov'];
+const PREVIEW_AUDIO_EXT = ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'];
+export function previewKind(name: string): PreviewKind {
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  if (PREVIEW_IMAGE_EXT.includes(ext)) return 'image';
+  if (ext === 'pdf') return 'pdf';
+  if (PREVIEW_TEXT_EXT.includes(ext)) return 'text';
+  if (PREVIEW_VIDEO_EXT.includes(ext)) return 'video';
+  if (PREVIEW_AUDIO_EXT.includes(ext)) return 'audio';
+  return 'none';
+}
 export const FILE_KIND_ICON: Record<FileKind, ReactNode> = {
   image: <IcImage size={20} />,
   video: <IcVideo size={20} />,

@@ -379,6 +379,44 @@
   object-fit: contain;
   border-radius: 6px;
 }
+/* 文本预览 / 在线编辑 / PDF / 音视频（1.2.0 文件库深化） */
+.file-preview-text {
+  margin: 0;
+  width: 100%;
+  max-height: calc(100vh - 140px);
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+  text-align: left;
+}
+.file-preview-edit {
+  width: 100%;
+  max-height: calc(100vh - 190px);
+  min-height: 320px;
+  resize: both;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.6;
+  padding: 10px 12px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  background: var(--surface);
+  color: inherit;
+}
+.file-preview-frame {
+  width: 100%;
+  height: calc(100vh - 140px);
+  border: 0;
+  border-radius: 6px;
+}
+.file-preview-media {
+  max-width: 100%;
+  max-height: calc(100vh - 140px);
+  border-radius: 6px;
+}
 
 /* ── loading ───────────────────────────────────────────── */
 .spinner {
