@@ -31,6 +31,8 @@ English | [中文](README.md)
 - **Chinese input just works**: type with your local IME; no IME needed inside the container.
 - **Genuinely usable on phones**: touch mode gives one-finger scrolling, tap to open, long-press for menus — close to the native app feel.
 - **Low-maintenance ops**: persistent logs, full volume backup / restore, full / incremental chat backups, crash-safe JSON panel state. (v1.0.0 ships **linux/amd64 and linux/arm64** for both the panel and app images — see "Multi-architecture support".)
+- **Chat files never get lost**: files saved from WeChat / QQ land in the in-panel file library automatically (search / batch download / zip backup, all from the panel); images / text / PDF / audio-video **preview inline**, and text files can be **edited online and saved back** — important files no longer stay buried in chat history.
+- **Cross-app shared file library**: one click "collect" makes a file **instantly shared** across WeChat / QQ / Chromium — sending, receiving and cross-app relaying all go through it. Library files live on the NAS data disk, so the host file manager / SMB can **open and edit them directly**, with changes visible inside the apps in real time.
 
 ## Screenshots
 
@@ -347,9 +349,10 @@ Common environment variables (see `.env.example` for all):
 
 - Persistent app logs (restart reasons and log snapshots survive container recreation)
 - Full / incremental chat backups, downloadable and restorable (see "Data & backups")
+- Chat files never get lost: one file panel for everything saved from chats (search / batch download / zip backup); images / text / PDF / audio-video preview inline, text files editable online; one-click collect into the cross-app shared library, instantly shared across apps
 - Full volume backup / restore / file browser (system admins)
 - Panel and app images v1.0.0: amd64 + arm64
-- Panel state (users / apps / AI config / reply history / scheduled tasks / sessions / clipboard index) persisted as JSON with atomic writes (temp file + rename) and crash safety; reply history, scheduled tasks and AI styles live in their own files for inspection and emergency recovery
+- Panel state (users / apps / AI config / reply history / scheduled tasks / sessions / clipboard index): since 1.1.0 the primary store is SQLite (`zhiwei.sqlite`), with every write mirrored to JSON files for inspection and emergency recovery (see "Data & backups")
 - GitHub feedback reports: configure a token, describe the issue and attach a screenshot; guest logs are redacted automatically
 - Three member tiers: system admin / collaborator (operate apps) / viewer (status and logs only)
 
