@@ -158,6 +158,7 @@ mod tests {
 
     #[test]
     fn due_window_and_dedup() {
+        reset_fired_for_test();
         // 用唯一 inst id 避免与其它测试串扰（fired 是全局）
         let inst = "nrtest-window";
         let now = at(2026, 12, 8, 3, 40); // 计划 03:30，窗口 [03:30,04:00)
@@ -173,5 +174,23 @@ mod tests {
             mark(inst, "stop", &key);
             assert!(due(inst, "stop", Some("03:30"), &now).is_none());
         }
+    }
+
+    /// 测试自隔离：fired() 是 OnceLock 全局且经 PANEL_DATA 指向的 night-restart.json 懒初始化，
+    /// 其它测试（如 clipboard_history）会全局改写 PANEL_DATA 且目录跨运行残留——全量并行跑时
+    /// 本测试可能读到上次运行 persist 的同 inst 记录，导致 due() 误判「当天已执行」。
+    /// 这里指向全新目录并在拿到全局锁后清空，保证确定性。
+    #[cfg(test)]
+    fn reset_fired_for_test() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("zw-nr-test-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("PANEL_DATA", dir.join("registry.json"));
+        *fired().lock().unwrap() = Default::default();
+        let _ = std::fs::remove_dir_all(&dir); // persist 会静默失败，本测试不再依赖文件
     }
 }
