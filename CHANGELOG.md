@@ -13,7 +13,7 @@
 
 **修复**
 
-- 升级探活改用容器私网 IP 直连：updater 此前以容器名（如 `zhiwei-panel`）作为探活 URL，Host 头被面板 Host 白名单门禁判为不可信单标签名（无 `X-Forwarded-Host` 配套）返回 400，稳定探活永不通过，一键升级必然在 60 秒后误判「新面板不稳定」自动回滚——实际新面板已正常服务。现探活优先直连容器私网 IP（白名单对私网 IP 恒放行），依次回退容器名 / `127.0.0.1`。**已在运行的 1.0.1 实例运行的是旧镜像，请 `docker compose pull && docker compose up -d` 更新一次本镜像后，「一键升级」即可正常工作。**
+- 升级探活改用容器私网 IP 直连：updater 此前以容器名（如 `zhiwei-panel`）作为探活 URL，Host 头被面板 Host 白名单门禁判为不可信单标签名（无 `X-Forwarded-Host` 配套）返回 400，稳定探活永不通过，一键升级必然在 60 秒后误判「新面板不稳定」自动回滚——实际新面板已正常服务。现探活优先直连**主网络（与 helper 共享的那张网）的容器私网 IP**（白名单对私网 IP 恒放行；多网络部署时绝不可随机取 IP——应用专用网络的 IP 从 helper 路由不可达，真机实锤二次回滚），依次回退容器名 / `127.0.0.1`。**已在运行的 1.0.1 实例运行的是旧镜像，请 `docker compose pull && docker compose up -d` 更新一次本镜像后，「一键升级」即可正常工作。**
 - 升级回滚结果不再被启动检测覆盖成「升级成功」：回滚后旧版本面板启动时的版本变更检测，会把 `rolled_back` 记录改写为 success「已升级到 X」，前端误报成功。现识别上次记录为回滚 / 失败时如实改写为回滚记录并记 WARN 日志。
 - 面板镜像内置 root 运行：两个 Dockerfile 移除写死的 `USER 1000:1000`，继承基础镜像默认 root。此前非 root 在 macOS Docker Desktop（socket 为 `root:root` 且无 docker 组映射）上必然 EACCES，新用户开箱即失败；此前已在 compose 加 `user: 0:0` 覆盖，现镜像层同步修正，双保险。需回退非 root 的用户可用 compose 的 `ZW_PANEL_USER`。
 - Docker 连接支持 `DOCKER_HOST`：后端此前写死 `connect_with_unix("/var/run/docker.sock")`，不读 `DOCKER_HOST`，导致 `docker-compose.secure.yml` 的 socket-proxy 加固 overlay 实际失效。现支持 `unix://` / `tcp://` / `http(s)://`，未设置时仍回退默认 socket（行为不变），secure overlay 恢复生效。
