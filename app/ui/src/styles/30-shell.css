@@ -882,7 +882,7 @@
   position: absolute;
   top: 14px;
   right: 14px;
-  width: min(330px, calc(100% - 28px));
+  width: min(420px, calc(100% - 28px));
   max-height: calc(100% - 28px);
   display: flex;
   flex-direction: column;

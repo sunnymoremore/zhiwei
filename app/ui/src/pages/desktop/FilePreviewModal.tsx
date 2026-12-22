@@ -317,6 +317,15 @@ export default function FilePreviewModal({
   if (officeLinks?.web) externalLinks.push({ href: officeLinks.web, label: '在外部编辑器（网页）中打开 / 编辑' });
   if (officeLinks?.smb) externalLinks.push({ href: officeLinks.smb, label: isMac ? '用 Finder（SMB）打开' : '用 SMB 打开（Mac 路径）' });
   if (officeLinks?.win) externalLinks.push({ href: officeLinks.win, label: isWin ? '用资源管理器打开' : '用 Windows 资源管理器打开' });
+  // 深链若与面板同主机名且是 FN Connect 远程代理域名（*.fnos.net），必然打不开（代理只转发面板应用）——提前给出可执行的修复提示
+  const deepLinkUnreachable = (() => {
+    try {
+      const h = new URL(officeLinks?.web || '').hostname;
+      return /\.fnos\.net$/i.test(h) && h === window.location.hostname;
+    } catch {
+      return false;
+    }
+  })();
 
   let body: ReactNode;
   if (loading) {
@@ -383,6 +392,12 @@ export default function FilePreviewModal({
           <p className="muted small" style={{ marginTop: 12 }}>
             尚未配置外部编辑器：请管理员前往「系统管理 → 运维 → 文件打开方式」一键配置（内置 <b>飞牛 fnOS 文件管理</b> 与 <b>万能编辑器</b>{' '}
             预设，也支持 Mac SMB / Windows 资源管理器）。
+          </p>
+        )}
+        {officeLinks?.web && deepLinkUnreachable && (
+          <p className="muted small" style={{ marginTop: 12, color: 'var(--danger)' }}>
+            当前网页深链指向 FN Connect 远程代理域名，它只代理面板、无法访问 NAS 的文件网关——点击大概率提示无法访问。 请管理员在「系统管理 →
+            运维 → 文件打开方式」把 NAS 地址改为<b>局域网 IP</b> 后重新保存。
           </p>
         )}
       </div>

@@ -163,3 +163,13 @@
 - `GET /api/apps/{id}/host-dir` 返回 `url / smb / win / name` 多候选，Office 预览页按客户端 OS 呈现对应入口并提示 smb/file:// 可能被浏览器拦截；未配置时提示「前往系统管理 → 运维 → 文件打开方式」。
 
 **新标签页修复**：`window.open(url, '_blank', 'noopener')` 按规范恒返回 `null`，旧实现误判「被拦截」降级 `window.location.assign`，导致原页面也跳转；已改为锚点元素点击（`target=_blank` + `rel=noopener noreferrer`）打开。
+
+### 6.5 远程域名陷阱修正与列宽优化（1.2.0 snapshot 增补三）
+
+**FN Connect 远程代理域名不能做深链主机（实测）**：`https://<id>-0.<xxx>.fnos.net` 是 fn Connect 隧道，只代理面板应用，访问 `/app/all.editor/…` 直接 403「FN Connect 访问提示」；且面板端口（如 2888x）上的 `/app/*` 会落到面板 SPA 而非飞牛 5666 网关。第一版预设用「面板当前访问地址」推导深链主机，远程访问与局域网访问两种场景下都会得到不可用的链接。修正：
+
+- 配置页新增 **NAS 地址** 输入框（默认当前访问主机名）：检测到 `*.fnos.net` 立即红色提示改为局域网 IP；网页预设一律推导为 `http://<NAS地址>:5666/…`（自动补飞牛网关端口，不再复用面板端口），SMB/file 预设取 NAS 地址主机名。
+- Office 预览页运行时检测：深链主机名与面板相同且为 `*.fnos.net` 时，在页面内给出红色警告与修复路径，不再让用户点了链接才看到 403。
+- 正确用法：局域网内浏览器访问面板 → NAS 地址填局域网 IP（如 192.168.31.160）→ 点预设保存。
+
+**文件面板列宽与文件名显示**：`.iv-files` 330px → 420px；`.files-name` 单行省略 → 最多两行折行（`-webkit-line-clamp: 2` + `word-break: break-all`），完整名悬停 title 可见。

@@ -280,9 +280,14 @@
 .files-name {
   font-size: 14px;
   color: var(--text);
+  /* 长文件名最多折两行，超出省略；完整名可悬停 title 查看 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  word-break: break-all;
+  line-height: 1.35;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .files-sub {
   font-size: 11px;
