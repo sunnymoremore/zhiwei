@@ -494,7 +494,7 @@ async fn editor_entry(entry: std::path::PathBuf) -> axum::response::Response {
             .into_response(),
         Err(_) => (
             axum::http::StatusCode::NOT_FOUND,
-            "内置 Office 编辑器未安装：请将 document 静态站点部署到 web-dist/editor/（见 docs/online-edit-design.md 6.9）",
+            "内置 Office 编辑器未安装：请到 系统管理 → 文件 → 内置 Office 编辑器 点击下载安装",
         )
             .into_response(),
     }
