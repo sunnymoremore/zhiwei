@@ -15,6 +15,29 @@ const FNOS_GATEWAY_PORT = 5666;
 
 const currentHostname = () => window.location.hostname || '192.168.1.1';
 const isRemoteProxy = (host: string) => FNOS_REMOTE.test(host.trim());
+/** 局域网访问面板时记住主机名：远程域名访问时预设默认值才有意义（远程代理域名做深链必然 403）。 */
+const LAN_HOST_KEY = 'zw-nas-lan-host';
+const rememberLanHost = (h: string) => {
+  if (h && !isRemoteProxy(h)) {
+    try {
+      localStorage.setItem(LAN_HOST_KEY, h);
+    } catch {
+      /* 隐私模式等场景忽略 */
+    }
+  }
+};
+const initialNasAddr = () => {
+  const cur = currentHostname();
+  if (!isRemoteProxy(cur)) {
+    rememberLanHost(cur);
+    return cur;
+  }
+  try {
+    return localStorage.getItem(LAN_HOST_KEY) || cur;
+  } catch {
+    return cur;
+  }
+};
 /** 网页深链 origin：不带端口自动补飞牛网关 5666，带了端口/协议则尊重用户输入。 */
 const webOriginOf = (addr: string) => {
   const a = addr
@@ -33,7 +56,7 @@ const hostOf = (addr: string) =>
 
 export function FileOpenSection() {
   const [cfg, setCfg] = useState<Cfg>({ webTemplate: '', smbTemplate: '', fileTemplate: '', envFallback: false });
-  const [nasAddr, setNasAddr] = useState(currentHostname());
+  const [nasAddr, setNasAddr] = useState(initialNasAddr);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
@@ -47,6 +70,11 @@ export function FileOpenSection() {
   }, []);
 
   const remoteWarn = useMemo(() => isRemoteProxy(nasAddr), [nasAddr]);
+
+  // 用户填入局域网地址后记住，下次（包括远程域名访问时）默认沿用
+  useEffect(() => {
+    rememberLanHost(nasAddr);
+  }, [nasAddr]);
 
   const buildPresets = (a: string) => {
     const webOrigin = webOriginOf(a);
@@ -133,8 +161,9 @@ export function FileOpenSection() {
             />
             {remoteWarn && (
               <div className="muted small" style={{ marginTop: 4, color: 'var(--danger)' }}>
-                当前是 FN Connect 远程代理域名，它只代理面板、无法访问 NAS 的文件网关与 SMB——请填 NAS 的<b>局域网 IP</b>（在本机浏览器能直连
-                NAS 的网络下使用）。
+                当前是 FN Connect 远程代理域名，它只代理面板、对 5666 文件网关与 SMB 一律 403——用这个地址的深链点开必然无效。 请改成 NAS 的
+                <b>局域网 IP</b>（如 192.168.31.160，可在飞牛控制台或路由器后台查看）。填好后会自动记住， 深链在<b>局域网内的浏览器</b>
+                中打开（浏览器需已登录飞牛 web 桌面）。
               </div>
             )}
           </div>
