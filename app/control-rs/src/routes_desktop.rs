@@ -141,15 +141,33 @@ pub async fn storage(
 }
 
 /// GET /api/apps/{id}/host-dir（宿主数据目录 + NAS 文件管理深链）
+/// 可选 ?name=&scope=desktop|shared：解析到具体文件而非目录，供 Office 等重型文件借 NAS 文件管理/文档应用直接打开编辑。
 pub async fn host_dir(
     State(s): State<Arc<AppState>>,
     current: CurrentUser,
     Path(id): Path<String>,
+    Query(q): Q,
 ) -> ApiResult<Json<Value>> {
     let inst = find_accessible(&s, &current, &id)?;
     let path = dtrans::app_host_data_dir(&inst.volume_name).await;
-    let url = path.as_ref().and_then(|p| dtrans::host_file_app_url(p, &inst.id));
-    Ok(Json(json!({ "path": path, "url": url })))
+    let name = q.get("name").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let target = if let Some(name) = name {
+        // 文件名白名单 + scope 校验，避免把深链拼成路径穿越
+        if name.len() > 255 || name.contains('/') || name.contains('\0') || name == "." || name == ".." {
+            return Err(ApiError::BadRequest("文件名不合法".into()));
+        }
+        let scope = q.get("scope").map(|v| v.as_str()).unwrap_or("desktop");
+        let sub = match scope {
+            "desktop" => dtrans::TRANSFER_DIR.trim_start_matches('/'),
+            "shared" => dtrans::SHARED_PATH.trim_start_matches('/'),
+            _ => return Err(ApiError::BadRequest("scope 不合法".into())),
+        };
+        path.as_ref().map(|root| format!("{root}/{sub}/{name}"))
+    } else {
+        path.clone()
+    };
+    let url = target.as_ref().and_then(|p| dtrans::host_file_app_url(p, &inst.id));
+    Ok(Json(json!({ "path": target, "url": url, "dir": path })))
 }
 
 /// GET /api/apps/{id}/shared（全局共享目录列表；未配置/失败优雅返回空）
@@ -182,8 +200,8 @@ pub async fn storage_delete(
 }
 
 /// 下载响应头（octet-stream + RFC 5987 文件名）。
-fn download_headers(name: &str, size: Option<u64>) -> [(String, String); 3] {
-    [
+fn download_headers(name: &str, size: Option<u64>) -> Vec<(String, String)> {
+    vec![
         ("content-type".into(), "application/octet-stream".into()),
         ("content-disposition".into(), format!("attachment; filename*=UTF-8''{}", dinput::uri_encode(name))),
         (
@@ -191,6 +209,58 @@ fn download_headers(name: &str, size: Option<u64>) -> [(String, String); 3] {
             size.map(|s| s.to_string()).unwrap_or_default(),
         ),
     ]
+}
+
+/// 内联预览响应头：按扩展名给准确 MIME + Content-Disposition: inline。
+/// 背景：下载端点固定 octet-stream + attachment，浏览器内置 PDF 查看器不会渲染 octet-stream
+/// 的 blob/iframe（表现为空白或直接下载）；PDF 等内联预览必须走同源 inline 端点。
+fn preview_mime(name: &str) -> &'static str {
+    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
+        "aac" => "audio/aac",
+        "txt" | "md" | "csv" | "log" | "json" | "conf" | "ini" | "yaml" | "yml" | "xml" | "srt" | "vtt" => "text/plain; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => "application/octet-stream",
+    }
+}
+
+fn inline_headers(name: &str, size: Option<u64>) -> Vec<(String, String)> {
+    vec![
+        ("content-type".into(), preview_mime(name).into()),
+        ("content-disposition".into(), format!("inline; filename*=UTF-8''{}", dinput::uri_encode(name))),
+        (
+            "content-length".into(),
+            size.map(|s| s.to_string()).unwrap_or_default(),
+        ),
+        ("x-content-type-options".into(), "nosniff".into()),
+        ("cache-control".into(), "private, max-age=60".into()),
+    ]
+}
+
+fn is_inline_preview(q: &HashMap<String, String>) -> bool {
+    q.get("inline").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 fn stream_response(stream: std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, String>> + Send>>) -> Response {
@@ -201,7 +271,7 @@ fn stream_response(stream: std::pin::Pin<Box<dyn futures_util::Stream<Item = Res
     Body::from_stream(mapped).into_response()
 }
 
-/// GET /api/apps/{id}/export-file?name=
+/// GET /api/apps/{id}/export-file?name=[&inline=1]
 pub async fn export_file(
     State(s): State<Arc<AppState>>,
     current: CurrentUser,
@@ -212,7 +282,12 @@ pub async fn export_file(
     let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
     let dl = dtrans::download_from_instance(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
     let mut resp = stream_response(dl.stream);
-    for (k, v) in download_headers(&name, Some(dl.size)) {
+    let headers = if is_inline_preview(&q) {
+        inline_headers(&name, Some(dl.size))
+    } else {
+        download_headers(&name, Some(dl.size))
+    };
+    for (k, v) in headers {
         resp.headers_mut().insert(
             axum::http::HeaderName::try_from(k.as_str()).unwrap(),
             axum::http::HeaderValue::try_from(v).unwrap(),
@@ -221,7 +296,7 @@ pub async fn export_file(
     Ok(resp)
 }
 
-/// GET /api/apps/{id}/shared-file?name=
+/// GET /api/apps/{id}/shared-file?name=[&inline=1]
 pub async fn shared_file(
     State(s): State<Arc<AppState>>,
     current: CurrentUser,
@@ -232,7 +307,12 @@ pub async fn shared_file(
     let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
     let dl = dtrans::download_shared_file(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
     let mut resp = stream_response(dl.stream);
-    for (k, v) in download_headers(&name, Some(dl.size)) {
+    let headers = if is_inline_preview(&q) {
+        inline_headers(&name, Some(dl.size))
+    } else {
+        download_headers(&name, Some(dl.size))
+    };
+    for (k, v) in headers {
         resp.headers_mut().insert(
             axum::http::HeaderName::try_from(k.as_str()).unwrap(),
             axum::http::HeaderValue::try_from(v).unwrap(),
@@ -820,4 +900,37 @@ pub async fn shares_history_clear(
     find_app_exists(&s, &current, &id)?;
     clip::clear_entries();
     Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_headers_give_pdf_real_mime_and_inline_disposition() {
+        assert_eq!(preview_mime("报告.PDF"), "application/pdf");
+        assert_eq!(preview_mime("a.docx"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        assert_eq!(preview_mime("a.xlsx"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        assert_eq!(preview_mime("a.pptx"), "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+        assert_eq!(preview_mime("unknown.bin"), "application/octet-stream");
+        let h = inline_headers("季度报告.pdf", Some(1024));
+        assert_eq!(h[0], ("content-type".into(), "application/pdf".into()));
+        assert!(h[1].1.starts_with("inline; filename*=UTF-8''"));
+        assert_eq!(h[2], ("content-length".into(), "1024".into()));
+        let d = download_headers("季度报告.pdf", Some(1024));
+        assert_eq!(d[0].1, "application/octet-stream");
+        assert!(d[1].1.starts_with("attachment;"));
+    }
+
+    #[test]
+    fn inline_flag_parsing() {
+        let q1 = HashMap::from([("inline".into(), "1".into())]);
+        assert!(is_inline_preview(&q1));
+        let q2 = HashMap::from([("inline".into(), "true".into())]);
+        assert!(is_inline_preview(&q2));
+        let q3 = HashMap::from([("name".into(), "a.pdf".into())]);
+        assert!(!is_inline_preview(&q3));
+        let q4: Q = Query(HashMap::from([("inline".into(), "1".into())]));
+        assert!(is_inline_preview(&q4));
+    }
 }

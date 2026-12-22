@@ -105,7 +105,34 @@
 
 ## 5. 明确不做
 
-- Office（docx/xlsx/pptx）编辑：需引入重型依赖且保真风险高，保持「只预览/下载」；有 NAS 的客户经层 2 深链由 NAS 文件管理补足，无 NAS 的客户下载后本机编辑；
+- 面板内置 Office（docx/xlsx/pptx）二进制编辑：需引入重型依赖（ONLYOFFICE / LibreOffice，1.5GB+ 内存或数百 MB 镜像）且保真风险高，保持「新标签页 + NAS 文档应用 / 本机 Office 分层编辑」（见第 6 节）；
 - 富文本所见即所得编辑；
 - 文件锁/编辑会话管理：产品是单管理员+少量成员场景，乐观锁指纹已覆盖实际并发面；
 - NAS 品牌自动探测/硬编码：模板引导即可，避免为每个 NAS 版本维护探测逻辑。
+
+## 6. 预览增强：内联 MIME、新标签页与 Office 分层（1.2.0 snapshot 增补）
+
+### 6.1 PDF 预览根因与修法
+
+原实现用 `fetch(url)` + `res.blob()` + `URL.createObjectURL()` 塞进 `<iframe>`，两处同时失效：
+
+1. 下载端点为安全复用统一返回 `application/octet-stream` + `Content-Disposition: attachment`，`res.blob()` 继承 `application/octet-stream`，Chrome 内置 PDF 查看器不渲染该 MIME（空白或直接下载）；
+2. SPA 的 CSP 为 `frame-src 'self'`，默认不放行 `blob:` frame，iframe 直接被 CSP 拦掉。
+
+修法：`GET /api/apps/{id}/export-file` 与 `shared-file` 新增 `?inline=1`，按扩展名返回准确 MIME（pdf→`application/pdf`、Office/图片/音视频同理）+ `Content-Disposition: inline` + `nosniff`；CSP 放宽为 `frame-src 'self' blob:`；前端 PDF / 图片 / 音视频统一改为同源 `inlineUrl` 直连，流式加载、零整文件内存拷贝，下载链路（`attachment`）与鉴权保持不变。
+
+### 6.2 新标签页全屏布局
+
+- `/file-view?app=<id>&name=<name>&scope=desktop|shared`：经 `AccessGate` 鉴权，独立于 `AppShell`，不受侧栏与桌面串流容器挤压；与弹窗共用 `FilePreviewModal`（`layout='page'`），继承文本编辑、历史回滚、Ctrl+S、Esc 分层与 `beforeunload` 未保存守卫。
+- 触发策略：`previewKind === 'office'` 或文件 >32MB 时点眼睛直接新标签页打开；其余走弹窗，弹窗头部提供「新标签页打开」；`window.open` 被拦截时降级同标签页跳转。
+
+### 6.3 Office 可行性分层结论
+
+| 路径 | 预览 | 编辑 | 代价与适用 |
+|---|---|---|---|
+| 面板内置 JS 库（mammoth/SheetJS 等） | Word 文字尚可，Excel/PPT 保真差 | 不可靠 | 不采用 |
+| LibreOffice headless 转 PDF | 三类高保真 | 不支持 | 镜像 +400~800MB、CPU 峰值高，仅适合只读预览刚需 |
+| 独立 ONLYOFFICE Document Server | 三类高保真 | 三类高保真 + 协同，回调写回原文件 | 约 1.5~2.5GB 内存；NAS 内存吃紧时建议另置机器，可作为可选 compose profile 扩展 |
+| **复用 NAS 自带 Office / 文件管理 + SMB/WebDAV** | 飞牛 fnOS「Office 应用 / 预览应用」已支持 Word/Excel/PPT 在线预览与编辑 | 同左；或 SMB 直挂后用本机 WPS/Office 编辑，容器内实时生效 | **零新增容器，推荐** |
+
+本版本落地第 4 层：`GET /api/apps/{id}/host-dir` 增加 `?name=&scope=`（文件名白名单 + scope 校验防穿越），返回具体文件的宿主路径与 `ZW_HOST_FILEAPP_URL` 深链；Office 预览页据此提供「在 NAS 文件管理中打开 / 编辑」「下载后用本机 Office / WPS 编辑」，未配置深链时给出 `ZW_HOST_FILEAPP_URL` 与 SMB/WebDAV 引导。若后续需要面板内自有 Office 编辑，再以可选 ONLYOFFICE 服务接入，不影响现有分层。

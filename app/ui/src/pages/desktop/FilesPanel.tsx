@@ -6,6 +6,7 @@ import { api } from '../../client';
 import { FILE_KIND_ICON, FILE_KIND_LABEL, fileKind, humanSize, previewKind, relTime, type TFile } from '../desktopUtils';
 import { IcArchive, IcCheck, IcClipboard, IcClose, IcDownload, IcEye, IcSearch, IcTrash, IcUpload } from '../../glyphs';
 import FilePreviewModal from './FilePreviewModal';
+import { openFileViewInNewTab, shouldOpenFileViewInNewTab } from './filePreviewUrl';
 
 export function FilesPanel({
   id,
@@ -268,7 +269,8 @@ export function FilesPanel({
         )}
         <div className="files-hint">
           共 {fileStats.count} 个文件 · {humanSize(fileStats.size)}
-          。拖进来即可上传；微信收到的文件另存到桌面后会自动出现在这里。图片 / 文本 / PDF / 音视频可点眼睛在线预览，文本还能直接编辑保存。
+          。拖进来即可上传；微信收到的文件另存到桌面后会自动出现在这里。图片 / 文本 / PDF /
+          音视频可点眼睛在线预览，文本还能直接编辑保存；Office 与大文件自动在新标签页全屏打开。
         </div>
         <div className="files-list">
           {visibleFiles.length === 0 && (
@@ -317,11 +319,20 @@ export function FilesPanel({
                       <button
                         type="button"
                         className="files-act"
-                        title={previewKind(f.name) === 'text' ? '在线预览 / 编辑' : '在线预览'}
+                        title={
+                          previewKind(f.name) === 'office'
+                            ? '新标签页打开 · NAS 文档应用 / 本机 Office 编辑'
+                            : shouldOpenFileViewInNewTab(previewKind(f.name), f.size)
+                              ? '新标签页全屏预览'
+                              : previewKind(f.name) === 'text'
+                                ? '在线预览 / 编辑'
+                                : '在线预览'
+                        }
                         aria-label={`预览 ${f.name}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setFilePreview(f.name);
+                          if (shouldOpenFileViewInNewTab(previewKind(f.name), f.size)) openFileViewInNewTab(id, f.name, 'desktop');
+                          else setFilePreview(f.name);
                         }}
                       >
                         <IcEye size={16} />
@@ -420,9 +431,20 @@ export function FilesPanel({
                         <button
                           type="button"
                           className="files-act"
-                          title={previewKind(f.name) === 'text' ? '在线预览 / 编辑' : '在线预览'}
+                          title={
+                            previewKind(f.name) === 'office'
+                              ? '新标签页打开 · NAS 文档应用 / 本机 Office 编辑'
+                              : shouldOpenFileViewInNewTab(previewKind(f.name), f.size)
+                                ? '新标签页全屏预览'
+                                : previewKind(f.name) === 'text'
+                                  ? '在线预览 / 编辑'
+                                  : '在线预览'
+                          }
                           aria-label={`预览 ${f.name}`}
-                          onClick={() => setSharedPreview(f.name)}
+                          onClick={() => {
+                            if (shouldOpenFileViewInNewTab(previewKind(f.name), f.size)) openFileViewInNewTab(id, f.name, 'shared');
+                            else setSharedPreview(f.name);
+                          }}
                         >
                           <IcEye size={16} />
                         </button>

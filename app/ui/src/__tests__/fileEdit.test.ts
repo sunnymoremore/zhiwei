@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { decodeTextPreserving, encodeTextPreserving, previewKind } from '../pages/desktopUtils';
+import { buildFileViewUrl, buildInlineUrl, shouldOpenFileViewInNewTab } from '../pages/desktop/filePreviewUrl';
 
 describe('previewKind', () => {
   it('classifies previewable types by extension', () => {
@@ -7,9 +8,27 @@ describe('previewKind', () => {
     expect(previewKind('notes.md')).toBe('text');
     expect(previewKind('data.json')).toBe('text');
     expect(previewKind('manual.pdf')).toBe('pdf');
+    expect(previewKind('report.DOCX')).toBe('office');
+    expect(previewKind('sheet.xlsx')).toBe('office');
+    expect(previewKind('slides.pptx')).toBe('office');
     expect(previewKind('clip.mp4')).toBe('video');
     expect(previewKind('song.mp3')).toBe('audio');
     expect(previewKind('archive.zip')).toBe('none');
+  });
+});
+
+describe('file preview URLs', () => {
+  it('adds inline=1 to download endpoints without clobbering existing query', () => {
+    expect(buildInlineUrl('/api/apps/abc/export-file?name=a.pdf')).toBe('/api/apps/abc/export-file?name=a.pdf&inline=1');
+  });
+
+  it('builds full-page /file-view URLs and decides when to open a new tab', () => {
+    expect(buildFileViewUrl('abc', '季报.docx', 'shared')).toBe('/file-view?app=abc&name=%E5%AD%A3%E6%8A%A5.docx&scope=shared');
+    expect(shouldOpenFileViewInNewTab('office', 1024)).toBe(true);
+    expect(shouldOpenFileViewInNewTab('pdf', 40 * 1024 * 1024)).toBe(true);
+    expect(shouldOpenFileViewInNewTab('pdf', 1024)).toBe(false);
+    expect(shouldOpenFileViewInNewTab('text', 1024)).toBe(false);
+    expect(shouldOpenFileViewInNewTab('none', 1024)).toBe(false);
   });
 });
 

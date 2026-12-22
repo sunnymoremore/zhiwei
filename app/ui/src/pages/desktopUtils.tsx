@@ -565,8 +565,10 @@ export function fileKind(name: string): FileKind {
 
 // 在线预览/编辑能力分类（纯前端按扩展名判断，与后端无关）：
 // image 用 <img> 直连下载端点即可；text 走 fetch 解码并支持在线编辑保存（原名重传覆盖）；
-// pdf / video / audio 走 fetch + Blob URL（响应头是 octet-stream+attachment，fetch 不受影响）。
-export type PreviewKind = 'image' | 'text' | 'pdf' | 'video' | 'audio' | 'none';
+// pdf / video / audio 走同源 inline 端点或 Blob URL（下载端点默认 octet-stream+attachment，?inline=1 给准确 MIME）；
+// office 走新标签页全屏页 + NAS 文档应用/本机 Office 分层入口（见 docs/online-edit-design.md）。
+export type PreviewKind = 'image' | 'text' | 'pdf' | 'office' | 'video' | 'audio' | 'none';
+export const PREVIEW_OFFICE_EXT = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf'];
 const PREVIEW_IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
 const PREVIEW_TEXT_EXT = [
   'txt',
@@ -609,6 +611,7 @@ export function previewKind(name: string): PreviewKind {
   const ext = name.split('.').pop()?.toLowerCase() || '';
   if (PREVIEW_IMAGE_EXT.includes(ext)) return 'image';
   if (ext === 'pdf') return 'pdf';
+  if (PREVIEW_OFFICE_EXT.includes(ext)) return 'office';
   if (PREVIEW_TEXT_EXT.includes(ext)) return 'text';
   if (PREVIEW_VIDEO_EXT.includes(ext)) return 'video';
   if (PREVIEW_AUDIO_EXT.includes(ext)) return 'audio';

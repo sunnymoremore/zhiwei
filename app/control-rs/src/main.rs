@@ -458,7 +458,7 @@ async fn cache_headers(req: Request, next: middleware::Next) -> Response {
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
                 "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-                 img-src 'self' data: blob:; media-src blob:; worker-src blob:; frame-src 'self'; \
+                 img-src 'self' data: blob:; media-src blob:; worker-src blob:; frame-src 'self' blob:; \
                  connect-src 'self' ws: wss:; frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
             ),
         );
@@ -963,6 +963,42 @@ mod integration_tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn inline_preview_and_host_file_deeplink_guards() {
+        // 内联预览端点同样受登录门禁；host-dir 按文件深链拒绝路径穿越参数。
+        let (state, _path) = test_state_apps("inlinepreview");
+        let app = build_router(state);
+        let cookie = login_cookie(&app, "test-secret-pw").await;
+        for uri in [
+            "/api/apps/seed-app/export-file?name=a.pdf&inline=1",
+            "/api/apps/seed-app/shared-file?name=a.pdf&inline=1",
+        ] {
+            let r = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{uri} 未登录必须 401");
+        }
+        for uri in [
+            "/api/apps/seed-app/host-dir?name=../etc/passwd",
+            "/api/apps/seed-app/host-dir?name=a.docx&scope=../",
+        ] {
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(COOKIE, &cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{uri} 非法路径参数必须 400");
+        }
     }
 
     #[tokio::test]

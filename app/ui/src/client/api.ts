@@ -302,7 +302,15 @@ const filesApi = {
     sendRequest<{ ok: boolean }>(`/api/apps/${id}/edit-backup-file?name=${encodeURIComponent(name)}&scope=${scope}&ts=${ts}`, {
       method: 'DELETE',
     }),
-  hostDir: (id: string) => sendRequest<{ path: string | null; url: string | null }>(`/api/apps/${id}/host-dir`),
+  hostDir: (id: string, name?: string, scope: 'desktop' | 'shared' = 'desktop') => {
+    const q = new URLSearchParams();
+    if (name) {
+      q.set('name', name);
+      q.set('scope', scope);
+    }
+    const s = q.toString();
+    return sendRequest<{ path: string | null; url: string | null; dir: string | null }>(`/api/apps/${id}/host-dir${s ? `?${s}` : ''}`);
+  },
   sharedFiles: (id: string) =>
     sendRequest<{ files: { name: string; size: number; mtime: number }[]; enabled: boolean }>(`/api/apps/${id}/shared`),
   deleteFile: (id: string, name: string) => sendRequest(`/api/apps/${id}/storage?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),

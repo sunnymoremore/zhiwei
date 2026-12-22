@@ -16,6 +16,12 @@
   - 文件列表的预览（眼睛）按钮移到行首，且从"仅图片"扩展为图片 / 文本 / PDF / 音视频统一在线预览（fetch + Blob URL 实现，cookie 鉴权不受 octet-stream 下载头影响，后端零改动）；文本类支持在线编辑并保存（原名重新上传覆盖，复用既有上传端点）。
   - 私有目录与跨应用共享区的文件行均支持预览 / 编辑；预览设上限（文本 1MB、PDF 50MB、音视频 200MB），超限或二进制文件提示下载查看。
   - **在线编辑完整落地**（`docs/online-edit-design.md`）：三步安全保存管道（备份原件 → /tmp 暂存 → `mv -fT` 原子改名）、mtime+size 冲突乐观锁指纹（409 弹重载/强制覆盖/取消）、CodeMirror 6 懒加载编辑器（行号/语法高亮/查找替换/Ctrl+S）、UTF-8 严格解码与 GB18030 只读降级、CRLF/BOM 保真、未保存守卫、编辑历史（每文件 10 份自动轮转，支持恢复/下载/删除）。编辑入口分层适配客户形态（内置在线编辑兜底 / NAS 文件管理深链 / SMB 直挂），Office 等重型编辑借 NAS 编辑器补足。
+  - **新标签页全屏预览 / 编辑**：新增 `/file-view` 独立路由与全屏布局；Office 文档与 >32MB 大文件点眼睛自动新标签页打开，普通文件弹窗也提供「新标签页打开」；全屏态继承在线编辑、历史回滚、未保存守卫（含 `beforeunload`）。
+  - **Office 分层入口**：识别 doc/docx/xls/xlsx/ppt/pptx/odt/ods/odp/rtf；`GET /api/apps/{id}/host-dir` 支持 `?name=&scope=` 解析到具体文件深链，配置了 `ZW_HOST_FILEAPP_URL` 时可一键跳转 NAS 文件管理 / Office 应用编辑，未配置时提供下载本机编辑与 SMB/WebDAV 直挂引导，避免面板内直接改写二进制格式造成公式/样式失真。
+
+**修复**
+
+- PDF 在线预览空白 / 强制下载：下载端点固定 `application/octet-stream` + `Content-Disposition: attachment`，导致 `res.blob()` 得到的 blob 类型为 `application/octet-stream`，浏览器内置 PDF 查看器拒绝渲染；同时 SPA CSP `frame-src 'self'` 拦截 `blob:` iframe。现 `export-file` / `shared-file` 支持 `?inline=1` 按扩展名返回准确 MIME 与 `Content-Disposition: inline`，CSP 同步放行 `blob:` frame，PDF / 图片 / 音视频统一改为同源内联直连（不再整文件读入内存生成 Blob URL）。
 
 ## [1.1.0] - 2026-12-21
 
