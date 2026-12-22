@@ -110,6 +110,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
     });
 
   const subs = users.filter((u) => u.role !== 'admin');
+  const admins = users.filter((u) => u.role === 'admin');
   const timer = useRef<number | undefined>(undefined);
 
   const load = async () => {
@@ -497,6 +498,37 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
             )}
 
             {isAdmin && tab === 'users' && (
+              <>
+              {/* 管理员账号：此前只列成员账号，主管理员的用户名无处可改；改名接口本就支持所有账号（会话绑 userId，改名不掉登录）。 */}
+              <section className="panel-card">
+                <div className="section-row">
+                  <span className="section-title">管理员账号</span>
+                </div>
+                <p className="section-desc">系统管理员拥有全部权限；改名后用新用户名重新登录即可（当前登录态不受影响）。</p>
+                <ul className="entry-table no-av" aria-label="管理员账号">
+                  {admins.map((u) => (
+                    <li key={u.id} className="entry">
+                      <div className="entry-main">
+                        <div className="entry-body">
+                          <GridName name={u.username} className="entry-name" />
+                          <div className="entry-meta">
+                            <span className="tag tag-on">系统管理员</span>
+                            <span>{u.lastLoginAt ? `最近登录 ${fmtDate(Date.parse(u.lastLoginAt))}` : '从未登录'}</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="entry-state" />
+                      <div className="entry-act">
+                        <RowMenu
+                          items={[
+                            { label: '改名', onClick: () => setRenameUserTarget(u) },
+                          ]}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </section>
               <section className="panel-card">
                 <div className="section-row">
                   <span className="section-title">成员账号</span>
@@ -560,6 +592,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
                   </ul>
                 )}
               </section>
+              </>
             )}
 
             {/* Don't render an empty card when there are no leftover containers or orphan volumes (the old version left a blank block) */}
