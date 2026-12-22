@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api } from '../../client';
+import { isAppTunnelHost } from '../fnConnect';
 import {
   decodeTextPreserving,
   encodeTextPreserving,
@@ -321,7 +322,9 @@ export default function FilePreviewModal({
   const deepLinkUnreachable = (() => {
     try {
       const h = new URL(officeLinks?.web || '').hostname;
-      return /\.fnos\.net$/i.test(h) && h === window.location.hostname;
+      // 仅面板应用隧道子域名（<hash>-<n>.<user>.fnos.net）只代理面板、深链必然 403；
+      // 桌面主域名（<user>.fnos.net）代理整个 5666 网关，是合法深链目标
+      return isAppTunnelHost(h);
     } catch {
       return false;
     }
@@ -396,8 +399,9 @@ export default function FilePreviewModal({
         )}
         {officeLinks?.web && deepLinkUnreachable && (
           <p className="muted small" style={{ marginTop: 12, color: 'var(--danger)' }}>
-            当前网页深链指向 FN Connect 远程代理域名，它只代理面板、无法访问 NAS 的文件网关——点击大概率提示无法访问。 请管理员在「系统管理 →
-            运维 → 文件打开方式」把 NAS 地址改为<b>局域网 IP</b> 后重新保存。
+            当前网页深链指向面板应用的 FN Connect 隧道子域名，它只代理面板、无法访问飞牛文件网关——点击必然无法访问。 请管理员在「系统管理 →
+            运维 → 文件打开方式」把 NAS 地址改为 <b>FN Connect 桌面主域名</b>（外网可用，如 your.fnos.net）或 <b>NAS 局域网 IP</b>{' '}
+            后重新保存。
           </p>
         )}
       </div>

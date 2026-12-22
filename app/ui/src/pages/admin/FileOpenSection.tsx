@@ -1,26 +1,27 @@
 // 外部文件打开配置（系统管理 → 运维 → 文件打开方式）：
 // - 三类深链模板：网页（飞牛文件管理 / 万能编辑器等）、Mac SMB、Windows 资源管理器；
 // - 占位符：{path}=绝对路径（http 模板自动 URL 编码）、{rel}=去前导 / 的路径、{name}=文件名；
-// - 预设基于「NAS 地址」输入框推导：默认取当前访问主机名，但 FN Connect 远程代理域名
-//   （*.fnos.net）只代理面板应用、无法路由到 NAS 本机 5666 网关，此时必须手工填 NAS 局域网 IP；
+// - 预设基于「NAS 地址」输入框推导。三类可用地址（实测结论）：
+//   · NAS 局域网 IP：http://<IP>:5666/…，局域网内最直接；
+//   · FN Connect 桌面主域名 <user>.fnos.net：统一代理整个 5666 网关，外网深链可用（浏览器需已登录该域名的飞牛桌面）；
+//   · 面板应用隧道子域名 <hash>-<n>.<user>.fnos.net：只代理面板，深链必然 403——自动降级为桌面主域名；
 //   网页深链指向飞牛 web 网关（默认 5666），不是面板端口——面板端口上的 /app/* 会落到面板 SPA；
 // - 已实测探明：万能编辑器 SPA 读取 ?path=（app/all.editor/index.cgi），系统文件管理读取 hash ?path=（#/trim.file-manager）。
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../client';
+import { desktopDomainFrom, isAppTunnelHost, isFnosHost } from '../fnConnect';
 
 type Cfg = { webTemplate: string; smbTemplate: string; fileTemplate: string; envFallback?: boolean };
 
-const FNOS_REMOTE = /\.fnos\.net$/i;
 const FNOS_GATEWAY_PORT = 5666;
 
 const currentHostname = () => window.location.hostname || '192.168.1.1';
-const isRemoteProxy = (host: string) => FNOS_REMOTE.test(host.trim());
-/** 局域网访问面板时记住主机名：远程域名访问时预设默认值才有意义（远程代理域名做深链必然 403）。 */
-const LAN_HOST_KEY = 'zw-nas-lan-host';
-const rememberLanHost = (h: string) => {
-  if (h && !isRemoteProxy(h)) {
+/** 记住可用作深链的主机名（局域网 IP 或 FN Connect 桌面主域名），隧道子域名不记。 */
+const NAS_HOST_KEY = 'zw-nas-lan-host';
+const rememberNasHost = (h: string) => {
+  if (h && !isAppTunnelHost(h)) {
     try {
-      localStorage.setItem(LAN_HOST_KEY, h);
+      localStorage.setItem(NAS_HOST_KEY, h);
     } catch {
       /* 隐私模式等场景忽略 */
     }
@@ -28,24 +29,23 @@ const rememberLanHost = (h: string) => {
 };
 const initialNasAddr = () => {
   const cur = currentHostname();
-  if (!isRemoteProxy(cur)) {
-    rememberLanHost(cur);
-    return cur;
-  }
-  try {
-    return localStorage.getItem(LAN_HOST_KEY) || cur;
-  } catch {
-    return cur;
-  }
+  // 面板应用隧道子域名：自动降级为桌面主域名（外网深链可用），其次用记住的地址
+  const derived = desktopDomainFrom(cur) || cur;
+  const pick = isAppTunnelHost(cur) ? derived : cur;
+  rememberNasHost(pick);
+  return pick;
 };
-/** 网页深链 origin：不带端口自动补飞牛网关 5666，带了端口/协议则尊重用户输入。 */
+/** 网页深链 origin：fnos.net 桌面主域名走 FN Connect 的 https 443 代理（不能拼 :5666，隧道只收 https）；
+ * 其余（局域网 IP 等）不带端口时自动补飞牛网关 5666。 */
 const webOriginOf = (addr: string) => {
   const a = addr
     .trim()
     .replace(/^https?:\/\//, '')
     .replace(/\/+$/, '');
   if (!a) return '';
-  return a.includes(':') ? `http://${a}` : `http://${a}:${FNOS_GATEWAY_PORT}`;
+  if (a.includes(':')) return `http://${a}`;
+  if (isFnosHost(a)) return `https://${a}`;
+  return `http://${a}:${FNOS_GATEWAY_PORT}`;
 };
 const hostOf = (addr: string) =>
   addr
@@ -69,11 +69,12 @@ export function FileOpenSection() {
       .finally(() => setLoading(false));
   }, []);
 
-  const remoteWarn = useMemo(() => isRemoteProxy(nasAddr), [nasAddr]);
+  const tunnelWarn = useMemo(() => isAppTunnelHost(nasAddr), [nasAddr]);
+  const fnosDesktop = useMemo(() => isFnosHost(nasAddr) && !tunnelWarn, [nasAddr, tunnelWarn]);
 
-  // 用户填入局域网地址后记住，下次（包括远程域名访问时）默认沿用
+  // 用户填入可用地址后记住，下次（包括隧道子域名访问时）默认沿用
   useEffect(() => {
-    rememberLanHost(nasAddr);
+    rememberNasHost(nasAddr);
   }, [nasAddr]);
 
   const buildPresets = (a: string) => {
@@ -133,7 +134,7 @@ export function FileOpenSection() {
     </div>
   );
 
-  const webPlaceholder = `${webOriginOf(currentHostname()) || 'http://192.168.1.1:5666'}/app/all.editor/index.cgi?path={path}`;
+  const webPlaceholder = `${webOriginOf(desktopDomainFrom(currentHostname()) || '192.168.1.1')}/app/all.editor/index.cgi?path={path}`;
 
   return (
     <section className="panel-card" aria-label="文件打开方式">
@@ -149,21 +150,26 @@ export function FileOpenSection() {
         <>
           <div style={{ marginBottom: 12 }}>
             <div className="muted small" style={{ marginBottom: 4 }}>
-              <b>NAS 地址</b> · 预设按此推导；默认取当前访问主机名
+              <b>NAS 地址</b> · 预设按此推导：局域网 IP（如 192.168.31.160）或 FN Connect 桌面主域名（如 zx6658.fnos.net，外网可用）
             </div>
             <input
               type="text"
               className="input"
               style={{ width: '100%', fontFamily: 'ui-monospace, monospace', fontSize: 12 }}
               value={nasAddr}
-              placeholder="如 192.168.31.160（NAS 局域网 IP）"
+              placeholder="如 192.168.31.160（局域网）或 your.fnos.net（外网）"
               onChange={(e) => setNasAddr(e.target.value)}
             />
-            {remoteWarn && (
+            {tunnelWarn && (
               <div className="muted small" style={{ marginTop: 4, color: 'var(--danger)' }}>
-                当前是 FN Connect 远程代理域名，它只代理面板、对 5666 文件网关与 SMB 一律 403——用这个地址的深链点开必然无效。 请改成 NAS 的
-                <b>局域网 IP</b>（如 192.168.31.160，可在飞牛控制台或路由器后台查看）。填好后会自动记住， 深链在<b>局域网内的浏览器</b>
-                中打开（浏览器需已登录飞牛 web 桌面）。
+                当前是面板应用的 FN Connect 隧道子域名，只代理面板、深链必然 403。已自动改用桌面主域名{' '}
+                <b>{desktopDomainFrom(nasAddr) || '…'}</b>（它代理整个飞牛 web 网关，外网深链可用，浏览器需先登录该域名的飞牛桌面）；也可改
+                NAS <b>局域网 IP</b>。
+              </div>
+            )}
+            {fnosDesktop && (
+              <div className="muted small" style={{ marginTop: 4 }}>
+                当前是 FN Connect 桌面主域名，网页深链在外网同样可用；前提是浏览器已登录此域名的飞牛桌面。SMB / file:// 模板仅局域网有效。
               </div>
             )}
           </div>

@@ -173,3 +173,12 @@
 - 正确用法：局域网内浏览器访问面板 → NAS 地址填局域网 IP（如 192.168.31.160）→ 点预设保存。
 
 **文件面板列宽与文件名显示**：`.iv-files` 330px → 420px；`.files-name` 单行省略 → 最多两行折行（`-webkit-line-clamp: 2` + `word-break: break-all`），完整名悬停 title 可见。
+
+### 6.6 外网（FN Connect 统一代理）深链实测（1.2.0 snapshot 增补四）
+
+**结论：外网 Office 深链可行，目标是 FN Connect 桌面主域名**。实测区分两种 fnos.net 域名形态（`app/ui/src/pages/fnConnect.ts`）：
+
+- **桌面主域名 `<user>.fnos.net`**（如 zx6658.fnos.net）：FN Connect 统一代理整个 5666 web 网关，`/app/all.editor/index.cgi`、`/#/trim.file-manager` 全部可达（未登录时返回应用层「invalid token」，浏览器登录桌面后即可），https 443 直达、**不能拼 ：5666**；外网 Office 深链用这个。
+- **面板应用隧道子域名 `<hash>-<n>.<user>.fnos.net`**（如 863e…-0.zx6658.fnos.net）：只代理面板应用，访问网关一律 403「FN Connect 访问提示」，不能做深链主机。
+
+实现：配置页 NAS 地址默认值遇到隧道子域名自动降级为桌面主域名；`webOriginOf` 对 fnos.net 主域名生成 `https://` 无端口、对局域网 IP 生成 `http://:5666`；Office 预览页只对隧道子域名告警，桌面主域名不再误报。生产配置已改为 `https://zx6658.fnos.net/app/all.editor/index.cgi?path={path}`（局域网 + 外网统一走代理）。
