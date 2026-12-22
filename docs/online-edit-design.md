@@ -191,3 +191,14 @@
 - 顺带修正 ZW_DATA_ROOT 分支与 provision 的口径不一致（建卷 device=`{root}/{卷名}`，host-dir 原来算成 `{root}/volumes/{卷名}`）。
 
 另：`/file-view` 是面板自身路由，只存在于面板地址（含 FN Connect 面板隧道子域名）上；在飞牛桌面主域名下访问必然 404——外链的正确用法是在面板 Office 预览页点「在外部编辑器（网页）中打开」，由 host-dir 按模板生成桌面主域名深链，而不是手改面板 URL。
+
+### 6.8 host-dir 宿主路径口径修复：深链 not found（1.2.0 snapshot 增补六）
+
+6.7 兜底上线后按钮出现、能跳到万能编辑器了，但编辑器报 **not found**：`host-dir` 的路径口径错了两处——
+
+- **desktop**：数据卷在微信容器内整体挂 `/config`（`volume.rs VOL_ROOT`），容器 `/config/Desktop/x` 对应宿主 `<卷挂载点>/Desktop/x`；此前拼成 `<挂载点>/config/Desktop/x`，多了一层 `config/`，宿主上不存在该路径 → 深链必然 not found。修复：`vol_sub(TRANSFER_DIR)` = `TRANSFER_DIR.strip_prefix("/config")` = `Desktop`（ZW_DATA_ROOT bind 型卷同口径：bind 源直接映射 `/config`）。
+- **shared**：`/shared` 是独立 bind（`ZW_SHARED_DIR[/created_by] → /shared`），与数据卷无关；此前拼成「卷挂载点 + /shared」。修复：取 `expected_shared_bind` 的 bind 源（`shared_host_dir`）；未配置共享时返回 None，前端优雅降级不出死链。
+
+生产实测（fnOS，卷挂载点 `/vol1/docker/volumes/<卷>/_data`）：修复前深链 `path=…/_data/config/Desktop/金保信.docx` → not found；修复后 `path=…/_data/Desktop/金保信.docx` → 万能编辑器正常打开。回归测试 `vol_sub_strips_config_prefix_not_keeps_extra_level` / `shared_host_dir_uses_bind_source_not_volume_mountpoint`。
+
+另：版本保护 `guard_not_downgrade` 对同版本重复升级会拦截，snapshot 迭代用 CI 构建的 `dev-<sha7>` tag（不可解析版本放行）或递增 `-snapshot.N` 序号。

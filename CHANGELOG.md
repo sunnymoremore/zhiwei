@@ -21,10 +21,12 @@
   - **打开方式映射**（`openModes`）：md=渲染（marked 沙箱 iframe）/文本编辑、html=网页（blob + sandbox 沙箱）/文本编辑、svg=图像/文本，其余文本=查看+编辑；预览头部分段按钮切换，默认取首选方式。
   - **外部文件打开配置**（系统管理 → 运维 → 文件打开方式）：`GET/POST /api/admin/file-open-config` 持久化网页深链 / Mac SMB / Windows 模板（`{path}/{rel}/{name}` 占位符，http 模板自动 URL 编码），内置飞牛·万能编辑器 / 飞牛·系统文件管理 / Mac SMB / Windows 资源管理器一键预设；实探确认飞牛深链（文件管理 `#/trim.file-manager?path=`、万能编辑器 `app/all.editor/index.cgi?path=`，SPA 从 URL 参数唤起并直开对应文件）。`host-dir` 返回 `url/smb/win` 多候选，Office 预览页按客户端 OS 呈现入口，未配置时提示到系统管理配置；`ZW_HOST_FILEAPP_URL` 仍作 web 深链兜底。
   - **修复新标签页双跳转**：`window.open(url,'_blank','noopener')` 恒返回 null 导致误判被拦截而 `location.assign`，原页面跟着跳转；改为锚点点击打开（详见 `docs/online-edit-design.md` 6.4）。
+  - **用户页新增「管理员账号」卡片**：主管理员的用户名此前无处可改（成员列表只列 `role!=admin`），现在系统管理 → 用户页可直接改名（接口本就支持所有账号，会话绑 userId 改名不掉登录）。
 
 **修复**
 
 - PDF 在线预览空白 / 强制下载：下载端点固定 `application/octet-stream` + `Content-Disposition: attachment`，导致 `res.blob()` 得到的 blob 类型为 `application/octet-stream`，浏览器内置 PDF 查看器拒绝渲染；同时 SPA CSP `frame-src 'self'` 拦截 `blob:` iframe。现 `export-file` / `shared-file` 支持 `?inline=1` 按扩展名返回准确 MIME 与 `Content-Disposition: inline`，CSP 同步放行 `blob:` frame，PDF / 图片 / 音视频统一改为同源内联直连（不再整文件读入内存生成 Blob URL）。
+- **Office 外链深链 not found**：`host-dir` 宿主路径口径错误——数据卷容器内挂 `/config`，desktop 文件误拼成「卷挂载点 + config/Desktop/文件」（多一层 `config/`），shared 误拼「卷挂载点 + /shared」（/shared 实为独立 bind）；万能编辑器因此打不开文件。现 desktop 取 `TRANSFER_DIR` 去 `/config` 前缀（`Desktop`），shared 取 `/shared` 的 bind 源（未配置共享优雅降级），详见 `docs/online-edit-design.md` 6.8。
 
 ## [1.1.0] - 2026-12-21
 
