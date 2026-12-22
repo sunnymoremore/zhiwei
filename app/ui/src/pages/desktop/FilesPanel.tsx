@@ -7,7 +7,6 @@ import { FILE_KIND_ICON, FILE_KIND_LABEL, fileKind, humanSize, previewKind, relT
 import { IcArchive, IcCheck, IcClipboard, IcClose, IcDownload, IcEye, IcSearch, IcTrash, IcUpload } from '../../glyphs';
 import FilePreviewModal from './FilePreviewModal';
 import { openFileViewInNewTab, shouldOpenFileViewInNewTab } from './filePreviewUrl';
-import { FileOpenSection } from '../admin/FileOpenSection';
 import { OfficeEditorCard } from './OfficeEditorCard';
 
 export function FilesPanel({
@@ -78,7 +77,7 @@ export function FilesPanel({
   });
   const [collectOnUpload, setCollectOnUpload] = useState(false); // 上传后是否顺带入库（复制到共享库）
   const [helpOpen, setHelpOpen] = useState(false); // 「?」入库说明展开
-  const [openCfgOpen, setOpenCfgOpen] = useState(false); // 「打开方式」配置区（外部编辑器深链 + 内置 Office 编辑器）
+  const [openCfgOpen, setOpenCfgOpen] = useState(false); // 内置 Office 编辑器配置区
   const [sharedPreview, setSharedPreview] = useState<string | null>(null); // 共享区在线预览的文件名
   const refreshShared = () => {
     api
@@ -162,8 +161,8 @@ export function FilesPanel({
             </button>
           </span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button type="button" className="btn-text btn-text-sm" title="外部编辑器深链与内置 Office 编辑器配置" onClick={() => setOpenCfgOpen((v) => !v)}>
-              打开方式
+            <button type="button" className="btn-text btn-text-sm" title="内置 Office 编辑器：启用开关与插件安装" onClick={() => setOpenCfgOpen((v) => !v)}>
+              Office 编辑
             </button>
             <button type="button" className="btn-text btn-text-sm" title="立即刷新文件列表" onClick={refreshFiles}>
               刷新
@@ -203,7 +202,6 @@ export function FilesPanel({
         {openCfgOpen && (
           <div style={{ margin: '10px 0', display: 'flex', flexDirection: 'column' }}>
             <OfficeEditorCard toast={toast} />
-            <FileOpenSection />
           </div>
         )}
         <input

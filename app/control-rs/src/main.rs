@@ -312,25 +312,25 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             tower_http::services::ServeDir::new(&ui_dir)
                 .fallback(tower_http::services::ServeFile::new(&index))
         })
-        // 静态/接口响应 gzip 压缩（编辑器 app.js 2.1MB、code.js 1.2MB 裸传是远程加载慢的
-        // 主因之一，gzip 后约 1/4）。DefaultPredicate 已跳过图片/SSE/<32B；再排除常见大二进制
-        // （容器文件下载、压缩包）省 CPU。已带 Content-Encoding 的响应（如 .br 的 gzip 声明）
-        // tower-http 自身会跳过不二次压缩；本层在 cache_headers 内侧，编码头先于本层设置。
-        .layer({
-            use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate as _};
-            tower_http::compression::CompressionLayer::new().compress_when(
-                DefaultPredicate::new()
-                    .and(NotForContentType::const_new("application/octet-stream"))
-                    .and(NotForContentType::const_new("application/zip"))
-                    .and(NotForContentType::const_new("video/"))
-                    .and(NotForContentType::const_new("audio/")),
-            )
-        })
         // 静态缓存策略（修"WebView 刷新仍加载旧版 UI/页面嵌套"）：此前无任何 Cache-Control 头，
         // 飞牛 App/微信内置 WebView 按启发式（Last-Modified 年龄×10%）缓存 index.html 与 sw.js，
         // 旧 SW 又锁死旧 index.html → 用户刷新也拿不到新前端。入口一律 no-cache（协商校验），
         // 带 hash 的 /assets/* immutable 长缓存；/api 与 /remote 反代透传不在此处置缓存头。
         .layer(middleware::from_fn(cache_headers))
+        // 静态/接口响应 gzip 压缩（编辑器 app.js 2.1MB→480KB、code.js 1.2MB→226KB、中文字体
+        // 10MB→6MB：远程隧道下裸传是加载慢的主因）。注意层级：本层在 cache_headers 外侧，
+        // 响应路径上 cache_headers 先跑——① /remote 大文件下载由其插入 NoCompress 标记，
+        // 压缩层看到标记即跳过（否则 gzip 整个下载白白烧 CPU）；② .br 的 Content-Encoding
+        // 先设置，tower-http 见已有编码头也自动跳过不二次压缩。字体等 octet-stream 参与压缩。
+        .layer({
+            use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate as _};
+            tower_http::compression::CompressionLayer::new().compress_when(
+                SkipNoCompress
+                    .and(DefaultPredicate::new())
+                    .and(NotForContentType::const_new("video/"))
+                    .and(NotForContentType::const_new("audio/")),
+            )
+        })
         // 全局安全闸（对齐 Node onRequest 钩子，最外层）：①应用隔离子网来源 403；
         // ②Host 白名单/DNS-rebind 全局生效（此前只护 /remote，/api 裸奔可被 rebind 读数据）。
         // 同时计算"真实客户端 IP"（可信代理解析 XFF）插入扩展，供登录限速使用。
@@ -502,6 +502,24 @@ async fn editor_entry(entry: std::path::PathBuf) -> axum::response::Response {
 
 /// 静态缓存头：`/assets/*`（文件名含内容 hash）→ immutable；其余静态路径（含 SPA 回退的
 /// /login、/i/:id 等 HTML）→ no-cache；/api、/remote 原样放行。
+/// 压缩豁免标记：cache_headers 给 /remote（容器大文件下载反代）响应插入，
+/// 压缩层（外层）据此跳过，避免对整个下载做无谓的 gzip 烧 CPU。
+#[derive(Clone, Copy)]
+struct NoCompress;
+
+/// 压缩谓词：响应带 NoCompress 标记（/remote 下载）则跳过。
+#[derive(Clone)]
+struct SkipNoCompress;
+
+impl tower_http::compression::Predicate for SkipNoCompress {
+    fn should_compress<B>(&self, res: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        res.extensions().get::<NoCompress>().is_none()
+    }
+}
+
 async fn cache_headers(req: Request, next: middleware::Next) -> Response {
     let path = req.uri().path().to_string();
     let passthrough = path.starts_with("/api/") || path.starts_with("/remote/");
@@ -517,6 +535,9 @@ async fn cache_headers(req: Request, next: middleware::Next) -> Response {
     let is_asset = path.starts_with("/assets/") || path.starts_with("/editor/assets/");
     let mut resp = next.run(req).await;
     if passthrough {
+        if path.starts_with("/remote/") {
+            resp.extensions_mut().insert(NoCompress);
+        }
         return resp;
     }
     let value = if is_asset {

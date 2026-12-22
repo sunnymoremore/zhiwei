@@ -39,7 +39,6 @@ import { ChipMultiSelect } from './admin/ChipMultiSelect';
 
 import { FeedbackSection } from './admin/FeedbackSection';
 import { FilesTab } from './admin/FilesTab';
-import { FileOpenSection } from './admin/FileOpenSection';
 import { OfficeEditorCard } from './desktop/OfficeEditorCard';
 import { PermissionsTab } from './admin/PermissionsTab';
 import { ModelManagerSection } from './admin/ModelManagerSection';
@@ -705,15 +704,14 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
             {isAdmin && tab === 'models' && <ModelManagerSection />}
             {isAdmin && tab === 'files' && (
               <>
-                {/* 文件预览与编辑：内置 Office 编辑器开关/安装 + 外部编辑器深链配置。
-                    文件库面板「打开方式」区为同一组组件（FilesPanel），两处入口等价。 */}
+                {/* 文件预览与编辑：内置 Office 编辑器开关/安装。外部编辑器深链配置已下线
+                    （内置 OnlyOffice 内核已覆盖 docx/xlsx/pptx/pdf 的预览与编辑）。 */}
                 <section className="admin-file-edit">
                   <div className="section-row">
                     <span className="section-title">文件预览与编辑</span>
                   </div>
-                  <p className="section-desc">Office 文件（docx/xlsx/pptx 等）在浏览器内直接编辑保存的内置编辑器，以及外部编辑器深链的打开方式配置。</p>
+                  <p className="section-desc">Office 文件（docx/xlsx/pptx/pdf）在浏览器内直接编辑保存的内置编辑器：启用开关与插件安装管理。</p>
                   <OfficeEditorCard toast={toast} />
-                  <FileOpenSection />
                 </section>
                 <FilesTab />
               </>
