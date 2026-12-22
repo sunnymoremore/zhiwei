@@ -182,3 +182,12 @@
 - **面板应用隧道子域名 `<hash>-<n>.<user>.fnos.net`**（如 863e…-0.zx6658.fnos.net）：只代理面板应用，访问网关一律 403「FN Connect 访问提示」，不能做深链主机。
 
 实现：配置页 NAS 地址默认值遇到隧道子域名自动降级为桌面主域名；`webOriginOf` 对 fnos.net 主域名生成 `https://` 无端口、对局域网 IP 生成 `http://:5666`；Office 预览页只对隧道子域名告警，桌面主域名不再误报。生产配置已改为 `https://zx6658.fnos.net/app/all.editor/index.cgi?path={path}`（局域网 + 外网统一走代理）。
+
+### 6.7 host-dir 宿主路径兜底修复（1.2.0 snapshot 增补五）
+
+**未设 ZW_DATA_ROOT 的部署（如 fnOS 生产）host-dir 恒为空**：`app_host_data_dir` 只覆盖 bind 型卷场景，普通命名卷（Docker 自动建在 `{docker_root}/volumes/<卷>/_data`）返回 None，Office 预览页因此永远显示「尚未配置外部编辑器」，外链按钮不出现。修复：
+
+- `app_host_data_dir` 在 ZW_DATA_ROOT 分支失败后，经 Docker API `inspect_volume` 取 **local 驱动卷的 Mountpoint**（即宿主真实路径，如 `/vol1/docker/volumes/<卷>/_data`）作为兜底，仅信任 `driver=local` 且路径以 `/` 开头；
+- 顺带修正 ZW_DATA_ROOT 分支与 provision 的口径不一致（建卷 device=`{root}/{卷名}`，host-dir 原来算成 `{root}/volumes/{卷名}`）。
+
+另：`/file-view` 是面板自身路由，只存在于面板地址（含 FN Connect 面板隧道子域名）上；在飞牛桌面主域名下访问必然 404——外链的正确用法是在面板 Office 预览页点「在外部编辑器（网页）中打开」，由 host-dir 按模板生成桌面主域名深链，而不是手改面板 URL。

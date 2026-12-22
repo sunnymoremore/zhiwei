@@ -374,21 +374,39 @@ pub async fn download_all_from_instance(container: &str) -> Result<FileDownload,
 /// 宿主数据目录 + NAS 文件管理深链（对齐 provision.appHostDataDir / hostFileAppUrl）。
 /// DATA_ROOT bind 型命名卷 → <DATA_ROOT>/volumes/<vol>；否则 null。
 pub async fn app_host_data_dir(volume_name: &str) -> Option<String> {
-    let root = std::env::var("ZW_DATA_ROOT").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())?;
-    // 卷名只允许安全字符（与 is_volume_name 一致），防路径穿越
+    // 优先 ZW_DATA_ROOT（bind 型命名卷：宿主目录 = {root}/{volume_name}，见 ensure_instance_volume）
+    if let Some(root) = std::env::var("ZW_DATA_ROOT").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        // 卷名只允许安全字符（与 is_volume_name 一致），防路径穿越
+        if !crate::docker_provision::is_volume_name(volume_name) {
+            return None;
+        }
+        // 与 ensure_instance_volume 一致：bind 型卷宿主目录 = {root}/{volume_name}
+        let dir = format!("{root}/{volume_name}");
+        // 目录真实存在才返回（Node 端 stat 后再返回）
+        let exists = tokio::task::spawn_blocking({
+            let dir = dir.clone();
+            move || std::path::Path::new(&dir).is_dir()
+        })
+        .await
+        .ok()
+        .unwrap_or(false);
+        if exists {
+            return Some(dir);
+        }
+    }
+    // 兜底：未设 ZW_DATA_ROOT 时应用卷是 Docker 普通命名卷，宿主路径以 local 驱动卷的
+    // Mountpoint 为准（如 /vol1/docker/volumes/<卷>/_data）——Docker API 返回的是
+    // 宿主上的真实路径，比猜测 docker 根目录可靠。仅信任 local 驱动。
     if !crate::docker_provision::is_volume_name(volume_name) {
         return None;
     }
-    let dir = format!("{root}/volumes/{volume_name}");
-    // 目录真实存在才返回（Node 端 stat 后再返回）
-    let exists = tokio::task::spawn_blocking({
-        let dir = dir.clone();
-        move || std::path::Path::new(&dir).is_dir()
-    })
-    .await
-    .ok()
-    .unwrap_or(false);
-    exists.then_some(dir)
+    match crate::docker_shared::docker().inspect_volume(volume_name).await {
+        Ok(v) if v.driver == "local" => {
+            let mp = v.mountpoint.trim_end_matches('/').to_string();
+            (mp.starts_with('/')).then_some(mp)
+        }
+        _ => None,
+    }
 }
 
 /// NAS 文件管理器深链（对齐 hostFileAppUrl：模板含 {path} 占位）。
