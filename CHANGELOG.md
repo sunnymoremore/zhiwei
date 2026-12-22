@@ -4,6 +4,9 @@
 
 ## [1.2.0] - 开发中（snapshot）
 
+- **内置 Office 编辑器（插件式）**：集成开源 ranuts/document（OnlyOffice 本地 wasm 版）。docx/xlsx/pptx/pdf 等在浏览器内直接编辑保存，局域网与远程一致可用，不再依赖 NAS 应用深链。文件库 →「打开方式」一键下载安装（约 430MB 静态资源）+ 启用开关；/file-view 对 Office 文件内嵌编辑器（open-buffer 注入、保存回传安全保存管道含冲突指纹）；/editor 与 /file-view 加 COOP/COEP 跨源隔离头；EDIT_SAVE_LIMIT 10MB→100MB。
+- **文件打开配置移位**：「打开方式」（外部编辑器深链配置）从系统管理移到文件库面板顶部「打开方式」入口。
+
 **变更**
 
 - **发布模式改为「版本分支 + 快照」**：新版本分支一律从 `main` 切出（`vx.y.z`），在该分支上开发打磨，正式发布后 `--no-ff` 合回 `main`；正式 tag 用裸版本号、一经发布永不覆盖。流程详见 `RELEASE.md`。

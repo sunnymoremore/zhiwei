@@ -202,3 +202,15 @@
 生产实测（fnOS，卷挂载点 `/vol1/docker/volumes/<卷>/_data`）：修复前深链 `path=…/_data/config/Desktop/金保信.docx` → not found；修复后 `path=…/_data/Desktop/金保信.docx` → 万能编辑器正常打开。回归测试 `vol_sub_strips_config_prefix_not_keeps_extra_level` / `shared_host_dir_uses_bind_source_not_volume_mountpoint`。
 
 另：版本保护 `guard_not_downgrade` 对同版本重复升级会拦截，snapshot 迭代用 CI 构建的 `dev-<sha7>` tag（不可解析版本放行）或递增 `-snapshot.N` 序号。
+
+### 6.9 内置 Office 编辑器（ranuts/document 同源 iframe；替代跨域深链）
+
+**为什么换方案**：all.editor 深链依赖 `/app/<app>/` 路由 + `fnos-token` + 飞牛 `multiple-download` 服务。实测 FN Connect 边缘代理对**已登录会话**的 `/app/*` 请求直接 404（NAS 侧 trim_http_cgi / multiple-downloads 均无任何日志，请求根本没到达 NAS），远程场景无法闭环；不带登录态的请求反而能透传到 NAS（返回 invalid token）。已排除：深链格式正确（编辑器 UI 会读 `?path=`）、文件路径正确（CGI 直读实测 OK）、multiple-download 白名单（正则 `^/volN/` 放行 /vol1）。
+
+**新方案**：开源编辑器（OnlyOffice 本地 wasm 版，AGPL-3.0，ghcr.io/ranuts/document）作为**插件式静态站点**部署在面板 `web-dist/editor/`，由 `/editor` 路由（`editor_entry`）同源承载；`/file-view` 对 Office 文件内嵌 iframe：`document:open-buffer` 注入文件字节（面板 `export-file?inline=1` 拉取），`document:saved` 回调写回面板安全保存管道（expect 指纹冲突保护 + 空闲自动保存）。局域网与远程（隧道子域名）行为一致，不再依赖 NAS 应用深链。
+
+**要点**：
+- COOP=same-origin + COEP=require-corp 只加在 `/editor` 与 `/file-view`（wasm 线程依赖 SharedArrayBuffer，顶层页面必须隔离）；`/editor*` 跳过面板 CSP（编辑器自带 meta CSP 含 wasm-unsafe-eval，交集会拦 wasm）。
+- 安装为后台任务：`POST /api/admin/office-editor/install` 拉取 `ghcr.io/ranuts/document:latest` → 临时容器 → bollard `download_from_container` 取 /public tar → `tar_read::extract_reader` 解包到 `web-dist/editor/`（路径穿越防护）。默认不随面板镜像分发（约 431MB），管理员在文件库按需一键安装。
+- 入口：文件库面板 →「打开方式」（内置编辑器启用开关 + 一键安装 + 外部编辑器深链配置），系统管理旧入口移除。
+- 保存上限 `EDIT_SAVE_LIMIT` 10MB → 100MB（整份二进制文档流式落盘，不占内存）。
