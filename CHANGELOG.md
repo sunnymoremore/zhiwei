@@ -4,8 +4,16 @@
 
 ## [1.2.0] - 开发中（snapshot）
 
-- **内置 Office 编辑器（插件式）**：集成开源 ranuts/document（OnlyOffice 本地 wasm 版）。docx/xlsx/pptx/pdf 等在浏览器内直接编辑保存，局域网与远程一致可用，不再依赖 NAS 应用深链。文件库 →「打开方式」一键下载安装（约 430MB 静态资源）+ 启用开关；/file-view 对 Office 文件内嵌编辑器（open-buffer 注入、保存回传安全保存管道含冲突指纹）；/editor 与 /file-view 加 COOP/COEP 跨源隔离头；EDIT_SAVE_LIMIT 10MB→100MB。
+- **内置 Office 编辑器（插件式）**：集成开源 ranuts/document（OnlyOffice 本地 wasm 版）。docx/xlsx/pptx/pdf 等在浏览器内直接编辑保存，局域网与远程一致可用，不再依赖 NAS 应用深链。文件库 →「打开方式」一键下载安装（约 430MB 静态资源）+ 启用开关；/file-view 对 Office 文件内嵌编辑器（open-buffer 注入、保存回传安全保存管道含冲突指纹）；/editor 与 /file-view 加 COOP/COEP 跨源隔离头；EDIT_SAVE_LIMIT 10MB→100MB。端到端已验证（Playwright 真浏览器：docx 渲染 + 保存接口 200）。
 - **文件打开配置移位**：「打开方式」（外部编辑器深链配置）从系统管理移到文件库面板顶部「打开方式」入口。
+
+**修复**
+
+- **内置编辑器三处启动阻断**（逐一定位、真浏览器复现验证）：
+  1. **嵌套 iframe 被 COEP 拦截**：COEP=require-corp 父文档下嵌套 iframe（navigable）即使同源也必须自带 COEP 头，内层 OnlyOffice（`/editor/web-apps/**`）被 `ERR_BLOCKED_BY_RESPONSE` 拦截（仅补 CORP 无效）。现 `/editor` 前缀全部响应统一带 COEP=require-corp + CORP=same-origin，SAB 继承不受影响。
+  2. **X2T 转换 worker 路径落空**：编辑器 bundle 硬编码根绝对路径 `/sdkjs/common/wasm/x2t/x2t.worker.js`（不挂 /editor 前缀），不路由则落到 SPA 回退返回 text/html，报 "X2T module failed to instantiate: worker error"。新增 `/sdkjs` nest_service 直出 `editor/sdkjs`。
+  3. **wasm 魔数错误**：分发包 `x2t.wasm.br` 实为 gzip（魔数 1f 8b）且客户端 fetch 后直接喂 `instantiateStreaming`、不解压（官方站靠 CDN 声明 Content-Encoding 透明解码）。对 `.br` 响应声明 `Content-Encoding: gzip`，浏览器自动解出 wasm。
+- **document:ready 竞态**：编辑器的 ready 事件挂在 window load 上，而其 message 监听在异步初始化后才注册；缓存命中时 load 先到，ready 永远不发出、页面"挂死"。前端改为 `document:get-state` 轮询握手（处理器可响应即就绪）+ 单次 open-buffer（重发会被 "Document open superseded" 取消在途打开）+ 45s 超时重试（≤3 次）+ 就绪超时报错。
 
 **变更**
 

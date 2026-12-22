@@ -19,12 +19,20 @@ type SaveState = '' | 'saving' | 'saved' | 'conflict' | 'fail';
 
 export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose }: Props) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  // 编辑器命令处理器就绪标记：不依赖 document:ready —— 该事件挂在 window load 上，
+  // 编辑器自身的 message 监听在异步初始化后才注册，缓存命中时 load 先到，ready 永远不会发出。
+  // 改用 document:get-state 轮询握手：处理器可响应即视为就绪（与编辑器初始化进度解耦）。
   const readyRef = useRef(false);
+  const openedSentRef = useRef(false);
+  const openAttemptsRef = useRef(0);
   const pendingRef = useRef<ArrayBuffer | null>(null);
   const fpRef = useRef<{ mtime: number; size: number } | null>(null);
   const forceRef = useRef(false);
   const dirtyRef = useRef(false);
+  const handshakeTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sendOpenRef = useRef<() => void>(() => {});
   const [phase, setPhase] = useState<'load' | 'editor' | 'error'>('load');
   const [error, setError] = useState('');
   const [saveState, setSaveState] = useState<SaveState>('');
@@ -86,14 +94,7 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
         const buf = await resp.arrayBuffer();
         if (!alive) return;
         pendingRef.current = buf;
-        if (readyRef.current) {
-          // iframe 已就绪（后加载完成场景）立即注入
-          iframeRef.current?.contentWindow?.postMessage(
-            makeCommand('document:open-buffer', { fileName: name, buffer: buf, readonly: false }),
-            window.location.origin,
-          );
-          setPhase('editor');
-        }
+        if (readyRef.current) sendOpenRef.current();
       } catch (e) {
         if (alive) {
           setError(e instanceof Error ? e.message : String(e));
@@ -108,21 +109,28 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
 
   // 编辑器消息协议
   useEffect(() => {
+    const clearHandshake = () => {
+      if (handshakeTimer.current) clearInterval(handshakeTimer.current);
+      handshakeTimer.current = null;
+    };
+    const clearRetry = () => {
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    };
     const onMsg = (ev: MessageEvent) => {
       if (ev.origin !== window.location.origin || ev.source !== iframeRef.current?.contentWindow) return;
       if (!isEditorEvent(ev.data)) return;
       const { type, payload } = ev.data;
-      if (type === 'document:ready') {
-        readyRef.current = true;
-        const buf = pendingRef.current;
-        if (buf) {
-          iframeRef.current?.contentWindow?.postMessage(
-            makeCommand('document:open-buffer', { fileName: name, buffer: buf, readonly: false }),
-            window.location.origin,
-          );
-          setPhase('editor');
+      if (type === 'document:ready' || type === 'document:state') {
+        // 就绪握手命中：get-state 有响应（或兜底收到 ready）→ 单次注入文档。
+        // 只发一次：编辑器把后到的 open-buffer 视为 "Document open superseded" 取消前一次。
+        if (!readyRef.current) {
+          readyRef.current = true;
+          clearHandshake();
+          sendOpenRef.current();
         }
       } else if (type === 'document:opened') {
+        clearRetry();
         setPhase('editor');
       } else if (type === 'document:dirty-changed') {
         dirtyRef.current = !!payload?.dirty;
@@ -130,18 +138,56 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
       } else if (type === 'document:saved') {
         if (payload?.file) void writeBack(payload.file);
       } else if (type === 'document:error') {
-        if (payload?.message && phase === 'load') {
-          setError(payload.message);
+        const msg = payload?.message ?? '';
+        if (phase === 'load') {
+          if (/superseded/i.test(msg)) return; // 重试与在途打开竞争，首次打开仍在进行，等 opened 即可
+          setError(msg || '编辑器打开文档失败');
           setPhase('error');
         }
       }
     };
     window.addEventListener('message', onMsg);
+    // 握手：每 800ms 探测一次命令处理器，60s 未就绪则报错
+    handshakeTimer.current = setInterval(() => {
+      iframeRef.current?.contentWindow?.postMessage(makeCommand('document:get-state'), window.location.origin);
+    }, 800);
+    const handshakeDeadline = setTimeout(() => {
+      if (!readyRef.current) {
+        clearHandshake();
+        setError('编辑器初始化超时，请刷新重试');
+        setPhase('error');
+      }
+    }, 60000);
     return () => {
       window.removeEventListener('message', onMsg);
+      clearHandshake();
+      clearRetry();
+      clearTimeout(handshakeDeadline);
       if (idleTimer.current) clearTimeout(idleTimer.current);
     };
   }, [name, phase, scheduleIdleSave, writeBack]);
+
+  // 注入文档：编辑器引擎加载可能耗时 15s+，期间命令若丢失/被取消则超时重发（最多 3 次）
+  useEffect(() => {
+    sendOpenRef.current = () => {
+      if (openedSentRef.current) return;
+      const buf = pendingRef.current;
+      if (!buf) return;
+      openedSentRef.current = true;
+      openAttemptsRef.current += 1;
+      iframeRef.current?.contentWindow?.postMessage(
+        makeCommand('document:open-buffer', { fileName: name, buffer: buf, readonly: false }),
+        window.location.origin,
+      );
+      const attempt = openAttemptsRef.current;
+      retryTimer.current = setTimeout(() => {
+        if (attempt === openAttemptsRef.current && openAttemptsRef.current < 3) {
+          openedSentRef.current = false;
+          sendOpenRef.current();
+        }
+      }, 45000);
+    };
+  }, [name]);
 
   if (phase === 'error') {
     return (

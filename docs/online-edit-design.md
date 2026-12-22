@@ -214,3 +214,9 @@
 - 安装为后台任务：`POST /api/admin/office-editor/install` 拉取 `ghcr.io/ranuts/document:latest` → 临时容器 → bollard `download_from_container` 取 /public tar → `tar_read::extract_reader` 解包到 `web-dist/editor/`（路径穿越防护）。默认不随面板镜像分发（约 431MB），管理员在文件库按需一键安装。
 - 入口：文件库面板 →「打开方式」（内置编辑器启用开关 + 一键安装 + 外部编辑器深链配置），系统管理旧入口移除。
 - 保存上限 `EDIT_SAVE_LIMIT` 10MB → 100MB（整份二进制文档流式落盘，不占内存）。
+- 端到端验证与三处启动阻断修复（6.9.1，Playwright 真浏览器逐一定位）：
+  1. **嵌套 iframe 被 COEP 拦截**：COEP=require-corp 父文档下嵌套 iframe（navigable）**即使同源**也必须自带 COEP 头，内层 OnlyOffice（`/editor/web-apps/**`，由 `document:opened` 后动态创建）被 `ERR_BLOCKED_BY_RESPONSE` 拦截；仅补 CORP 无效。修复：`/editor` 前缀全部响应统一 COEP=require-corp + CORP=same-origin（`is_editor_scope`），顶层导航文档（/editor、/editor/、/file-view）额外 COOP。SAB 继承不受影响（实测 coi/sab 全 true）。
+  2. **X2T 转换 worker 路径落空**：编辑器 bundle 硬编码根绝对路径 `/sdkjs/common/wasm/x2t/x2t.worker.js`，不挂 `/editor` 前缀；不路由则落 SPA 回退返回 text/html → "X2T module failed to instantiate: worker error"。修复：`nest_service("/sdkjs", ServeDir(editor/sdkjs))`（nest 自动剥前缀；route_service + 通配会把整个路径再拼进 root 导致 404）。
+  3. **wasm 魔数错误**：分发包 `x2t.wasm.br` 实为 **gzip**（魔数 1f 8b），客户端 fetch 后直接把响应体喂 `WebAssembly.instantiateStreaming`、不做任何解压（官方站靠 Cloudflare 声明 `Content-Encoding` 让浏览器透明解码）。修复：对 `.br` 响应声明 `Content-Encoding: gzip`，浏览器自动解出 wasm。
+  4. **document:ready 竞态**：编辑器的 ready 事件挂 window load，而 message 监听在异步初始化后才注册；缓存命中时 load 先到，ready 永远不发出。且重发 open-buffer 会以 "Document open superseded" 取消在途打开。前端握手改为 `document:get-state` 轮询（处理器可响应即就绪）→ 单次 open-buffer → 45s 超时重试（≤3 次）→ 就绪超时报错。
+  验证结果（局域网 28888 生产容器）：docx 完整渲染（中文工具栏 + 文档内容）、保存接口 `/api/apps/{id}/save-file` 200、UI 状态"已保存"。

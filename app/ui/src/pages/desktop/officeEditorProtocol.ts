@@ -16,8 +16,8 @@ export interface EditorEvent {
   };
 }
 
-/** 编辑器 iframe 静态地址（面板同源 /editor，由后端 editor_entry 提供）。 */
-export const EDITOR_IFRAME_SRC = '/editor';
+/** 编辑器 iframe 静态地址（面板同源 /editor，由后端 editor_entry 提供；embed=1 强制嵌入模式，否则会跳转自家落地页）。 */
+export const EDITOR_IFRAME_SRC = '/editor?embed=1';
 
 /** 构造一条发给编辑器的 postMessage 命令（带 id 便于配对响应）。 */
 export function makeCommand(type: string, payload: Record<string, unknown> = {}, id = `${Date.now()}-${Math.random().toString(16).slice(2)}`): { id: string; type: string; payload: Record<string, unknown> } {

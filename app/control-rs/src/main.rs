@@ -276,14 +276,32 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/remote/{id}", any(routes_remote::remote_proxy))
         .route("/remote/{id}/{*rest}", any(routes_remote::remote_proxy))
         // 内置 Office 编辑器（ranuts/document 静态站点，AGPL-3.0；部署到 web-dist/editor/）：
-        // /editor → editor.html（coi 隔离头见 cache_headers），/editor/* 静态文件由 SPA ServeDir 直接命中。
+        // /editor → 308 到 /editor/（编辑器资源是相对路径 ./assets/*，必须挂在目录 URL 下才能命中
+        // /editor/assets/*，否则解析到根路径被 SPA 回退劫持成 text/html）；/editor/* 静态文件由 SPA ServeDir 直接命中。
         .route(
             "/editor",
+            get(|uri: axum::http::Uri| async move {
+                let q = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+                axum::response::Redirect::to(&format!("/editor/{q}"))
+            }),
+        )
+        .route(
+            "/editor/",
             get({
                 let ui_dir = std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string());
                 let entry = std::path::PathBuf::from(&ui_dir).join("editor/editor.html");
                 move || editor_entry(entry.clone())
             }),
+        )
+        // OnlyOffice X2T 转换 worker 用根绝对路径 `/sdkjs/common/wasm/x2t/x2t.worker.js` 创建
+        // （编辑器 bundle 硬编码），不挂 /editor 前缀；不路由会落到 SPA 回退返回 text/html，
+        // worker 实例化报 "X2T module failed to instantiate: worker error"。直出 editor/sdkjs。
+        .nest_service(
+            "/sdkjs",
+            {
+                let ui_dir = std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string());
+                tower_http::services::ServeDir::new(std::path::PathBuf::from(&ui_dir).join("editor/sdkjs"))
+            },
         )
         // /api 未匹配 → JSON 404（避免把 SPA index.html 当 JSON 返回，误导前端调试）。
         .route("/api/{*path}", axum::routing::any(api_not_found))
@@ -487,10 +505,24 @@ async fn cache_headers(req: Request, next: middleware::Next) -> Response {
     if let Ok(v) = HeaderValue::from_str(value) {
         resp.headers_mut().insert(header::CACHE_CONTROL, v);
     }
-    // 内置编辑器跨源隔离（wasm 线程需要 SharedArrayBuffer）：/editor 文档与 /file-view
-    // 顶层页面都要 COOP=same-origin + COEP=require-corp（iframe 同源，子资源无需 CORP 标头）。
-    // 顶层页面必须是 /file-view（全屏标签页），面板其它页面不隔离以免误伤外链子资源。
-    let needs_coi = (is_editor && path == "/editor") || path == "/file-view";
+    // 内置编辑器跨源隔离（wasm 线程需要 SharedArrayBuffer）：
+    // - 顶层导航文档（/editor、/editor/、/file-view）：COOP=same-origin + COEP=require-corp。
+    // - /editor 前缀的所有响应：COEP 父文档嵌套 iframe（navigable）即使同源也必须自带 COEP 头，
+    //   否则内层 OnlyOffice iframe（web-apps/**）被 ERR_BLOCKED_BY_RESPONSE 拦截（实测仅补
+    //   CORP 无效）；给全部 /editor/* 响应统一加 COEP=require-corp + CORP=same-origin，
+    //   资源与文档一并通过检查且不影响 SAB 继承。
+    let is_editor_scope = path == "/editor" || path.starts_with("/editor/") || path.starts_with("/sdkjs/");
+    let needs_coi = path == "/editor" || path == "/editor/" || path == "/file-view";
+    if is_editor_scope {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("cross-origin-embedder-policy"),
+            HeaderValue::from_static("require-corp"),
+        );
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+    }
     if needs_coi {
         resp.headers_mut().insert(
             axum::http::HeaderName::from_static("cross-origin-opener-policy"),
@@ -499,6 +531,15 @@ async fn cache_headers(req: Request, next: middleware::Next) -> Response {
         resp.headers_mut().insert(
             axum::http::HeaderName::from_static("cross-origin-embedder-policy"),
             HeaderValue::from_static("require-corp"),
+        );
+    }
+    // 编辑器分发的 x2t.wasm.br 实为 gzip（魔数 1f 8b，分发包命名误导），且客户端 fetch 后
+    // 直接把响应体喂给 WebAssembly.instantiateStreaming、不做任何解压；官方站点靠 CDN 声明
+    // Content-Encoding 让浏览器透明解码。这里对同款文件声明 gzip，浏览器自动解出 wasm 原始字节。
+    if is_editor_scope && path.ends_with(".br") {
+        resp.headers_mut().insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static("gzip"),
         );
     }
     // 面板 SPA 的 CSP（对齐 Node helmet securityHeaders；/api、/remote 反代透传不套）：
@@ -911,7 +952,7 @@ mod integration_tests {
         let app = build_router(test_state("spa"));
         std::env::remove_var("ZW_UI_DIR");
         let resp = app.clone().oneshot(
-            Request::builder().uri("/editor").body(Body::empty()).unwrap(),
+            Request::builder().uri("/editor/").body(Body::empty()).unwrap(),
         ).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(

@@ -24,7 +24,7 @@ describe('office editor embed protocol', () => {
   });
 
   it('iframe src is same-origin editor route', () => {
-    expect(EDITOR_IFRAME_SRC).toBe('/editor');
+    expect(EDITOR_IFRAME_SRC).toBe('/editor?embed=1');
   });
 
   it('enable toggle persists to localStorage', () => {
