@@ -312,6 +312,20 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             tower_http::services::ServeDir::new(&ui_dir)
                 .fallback(tower_http::services::ServeFile::new(&index))
         })
+        // 静态/接口响应 gzip 压缩（编辑器 app.js 2.1MB、code.js 1.2MB 裸传是远程加载慢的
+        // 主因之一，gzip 后约 1/4）。DefaultPredicate 已跳过图片/SSE/<32B；再排除常见大二进制
+        // （容器文件下载、压缩包）省 CPU。已带 Content-Encoding 的响应（如 .br 的 gzip 声明）
+        // tower-http 自身会跳过不二次压缩；本层在 cache_headers 内侧，编码头先于本层设置。
+        .layer({
+            use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate as _};
+            tower_http::compression::CompressionLayer::new().compress_when(
+                DefaultPredicate::new()
+                    .and(NotForContentType::const_new("application/octet-stream"))
+                    .and(NotForContentType::const_new("application/zip"))
+                    .and(NotForContentType::const_new("video/"))
+                    .and(NotForContentType::const_new("audio/")),
+            )
+        })
         // 静态缓存策略（修"WebView 刷新仍加载旧版 UI/页面嵌套"）：此前无任何 Cache-Control 头，
         // 飞牛 App/微信内置 WebView 按启发式（Last-Modified 年龄×10%）缓存 index.html 与 sw.js，
         // 旧 SW 又锁死旧 index.html → 用户刷新也拿不到新前端。入口一律 no-cache（协商校验），
@@ -492,6 +506,14 @@ async fn cache_headers(req: Request, next: middleware::Next) -> Response {
     let path = req.uri().path().to_string();
     let passthrough = path.starts_with("/api/") || path.starts_with("/remote/");
     let is_editor = path == "/editor" || path.starts_with("/editor/");
+    // 编辑器静态资源（web-apps/sdkjs/fonts/dictionaries 等大体积 JS/wasm/字体）走长缓存：
+    // 远程隧道下单文件可达 2MB，每次打开数百个请求逐个 revalidate 是加载慢的主因。
+    // 文件名不带 hash，但只在插件重装时才会变更（重装后浏览器强刷一次即可）；
+    // 入口 HTML（editor.html、web-apps */index.html）保持 no-cache 协商校验。
+    let is_editor_static = (path.starts_with("/editor/") || path.starts_with("/sdkjs/"))
+        && !path.ends_with(".html")
+        && path != "/editor/"
+        && !path.ends_with('/');
     let is_asset = path.starts_with("/assets/") || path.starts_with("/editor/assets/");
     let mut resp = next.run(req).await;
     if passthrough {
@@ -499,6 +521,8 @@ async fn cache_headers(req: Request, next: middleware::Next) -> Response {
     }
     let value = if is_asset {
         "public, max-age=31536000, immutable"
+    } else if is_editor_static {
+        "public, max-age=2592000"
     } else {
         "no-cache"
     };

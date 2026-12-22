@@ -4,6 +4,7 @@
 
 ## [1.2.0] - 开发中（snapshot）
 
+- **编辑器加载提速**：静态/接口响应 gzip 压缩（编辑器 app.js 2.1MB→480KB、code.js 1.2MB→226KB，已带编码头的响应自动跳过）；编辑器静态资源（web-apps/sdkjs/fonts 等，文件名不带 hash）加 30 天长缓存，入口 HTML 保持 no-cache——远程隧道下首开后二次打开大幅加速。系统管理「文件」页加回「文件预览与编辑」区（内置 Office 编辑器开关/安装 + 外部编辑器深链），与文件库「打开方式」入口等价。
 - **内置 Office 编辑器（插件式）**：集成开源 ranuts/document（OnlyOffice 本地 wasm 版）。docx/xlsx/pptx/pdf 等在浏览器内直接编辑保存，局域网与远程一致可用，不再依赖 NAS 应用深链。文件库 →「打开方式」一键下载安装（约 430MB 静态资源）+ 启用开关；/file-view 对 Office 文件内嵌编辑器（open-buffer 注入、保存回传安全保存管道含冲突指纹）；/editor 与 /file-view 加 COOP/COEP 跨源隔离头；EDIT_SAVE_LIMIT 10MB→100MB。端到端已验证（Playwright 真浏览器：docx 渲染 + 保存接口 200）。
 - **文件打开配置移位**：「打开方式」（外部编辑器深链配置）从系统管理移到文件库面板顶部「打开方式」入口。
 
