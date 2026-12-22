@@ -184,7 +184,13 @@ pub async fn host_dir(
     }
     // 宿主目录（scope 各自的口径）+ 具体文件子路径
     let dir = match scope {
-        "desktop" => dtrans::app_host_data_dir(&inst.volume_name).await,
+        // desktop：数据卷挂容器 /config，宿主目录加 vol_sub(TRANSFER_DIR)=Desktop 层（文件实际在卷内 Desktop/ 下）
+        "desktop" => {
+            let sub = vol_sub(dtrans::TRANSFER_DIR);
+            dtrans::app_host_data_dir(&inst.volume_name)
+                .await
+                .map(|root| if sub.is_empty() { root } else { format!("{root}/{sub}") })
+        }
         _ => shared_host_dir(&inst),
     };
     let target = match (&dir, &name) {
