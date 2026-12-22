@@ -64,6 +64,7 @@ mod routes_instances;
 mod routes_instances_admin;
 mod routes_link;
 mod routes_ops;
+mod office_editor;
 mod routes_readonly;
 mod routes_volume;
 mod sessions;
@@ -119,6 +120,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/admin/file-open-config",
             get(routes_ops::file_open_config_get).post(routes_ops::file_open_config_set),
         )
+        // 内置 Office 编辑器（插件式安装；状态/安装入口挂在文件库面板的「打开方式」区）
+        .route("/api/admin/office-editor", get(office_editor::editor_status))
+        .route("/api/admin/office-editor/install", post(office_editor::editor_install))
+        .route("/api/admin/office-editor/jobs/{job}", get(office_editor::editor_job))
         .route("/api/public/panel-config", get(routes_ops::panel_config_get))
         .route("/api/admin/panel-config", post(routes_ops::panel_config_set))
         .route("/api/admin/feature-flags", get(routes_ops::feature_flags_get))
@@ -270,6 +275,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // http://{containerName}:3000。注册为显式路由，故不再被 ServeDir SPA 回退吞掉（修"打开应用变嵌套"）。
         .route("/remote/{id}", any(routes_remote::remote_proxy))
         .route("/remote/{id}/{*rest}", any(routes_remote::remote_proxy))
+        // 内置 Office 编辑器（ranuts/document 静态站点，AGPL-3.0；部署到 web-dist/editor/）：
+        // /editor → editor.html（coi 隔离头见 cache_headers），/editor/* 静态文件由 SPA ServeDir 直接命中。
+        .route(
+            "/editor",
+            get({
+                let ui_dir = std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string());
+                let entry = std::path::PathBuf::from(&ui_dir).join("editor/editor.html");
+                move || editor_entry(entry.clone())
+            }),
+        )
         // /api 未匹配 → JSON 404（避免把 SPA index.html 当 JSON 返回，误导前端调试）。
         .route("/api/{*path}", axum::routing::any(api_not_found))
         .with_state(state)
@@ -431,12 +446,35 @@ async fn normalize_slashes(mut req: axum::extract::Request, next: middleware::Ne
     next.run(req).await
 }
 
+/// ZW_UI_DIR 环境变量在多个 router 构建测试中临时覆盖，必须串行化（进程级全局态）。
+pub static UI_DIR_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// GET /editor —— 内置 Office 编辑器入口（ranuts/document，静态站点部署于 {ZW_UI_DIR}/editor/）。
+/// 以面板同源 iframe 承载：文件经 /file-view 用 document:open-buffer 注入，保存经 document:saved
+/// 写回面板接口，全程不依赖 NAS 应用深链与 FN Connect 边缘代理（远程可用）。
+async fn editor_entry(entry: std::path::PathBuf) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    match tokio::fs::read(&entry).await {
+        Ok(bytes) => (
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (
+            axum::http::StatusCode::NOT_FOUND,
+            "内置 Office 编辑器未安装：请将 document 静态站点部署到 web-dist/editor/（见 docs/online-edit-design.md 6.9）",
+        )
+            .into_response(),
+    }
+}
+
 /// 静态缓存头：`/assets/*`（文件名含内容 hash）→ immutable；其余静态路径（含 SPA 回退的
 /// /login、/i/:id 等 HTML）→ no-cache；/api、/remote 原样放行。
 async fn cache_headers(req: Request, next: middleware::Next) -> Response {
-    let path = req.uri().path();
+    let path = req.uri().path().to_string();
     let passthrough = path.starts_with("/api/") || path.starts_with("/remote/");
-    let is_asset = path.starts_with("/assets/");
+    let is_editor = path == "/editor" || path.starts_with("/editor/");
+    let is_asset = path.starts_with("/assets/") || path.starts_with("/editor/assets/");
     let mut resp = next.run(req).await;
     if passthrough {
         return resp;
@@ -449,15 +487,31 @@ async fn cache_headers(req: Request, next: middleware::Next) -> Response {
     if let Ok(v) = HeaderValue::from_str(value) {
         resp.headers_mut().insert(header::CACHE_CONTROL, v);
     }
+    // 内置编辑器跨源隔离（wasm 线程需要 SharedArrayBuffer）：/editor 文档与 /file-view
+    // 顶层页面都要 COOP=same-origin + COEP=require-corp（iframe 同源，子资源无需 CORP 标头）。
+    // 顶层页面必须是 /file-view（全屏标签页），面板其它页面不隔离以免误伤外链子资源。
+    let needs_coi = (is_editor && path == "/editor") || path == "/file-view";
+    if needs_coi {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("cross-origin-opener-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("cross-origin-embedder-policy"),
+            HeaderValue::from_static("require-corp"),
+        );
+    }
     // 面板 SPA 的 CSP（对齐 Node helmet securityHeaders；/api、/remote 反代透传不套）：
     // 限定脚本/样式/图片/连接来源，frame-ancestors 'self' 防跨站嵌套面板。
     // 注意容器内页面（/remote iframe）由 KasmVNC 自带头控制，此处不动。
-    if resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|ct| ct.starts_with("text/html"))
-        .unwrap_or(false)
+    // /editor* 自带 meta CSP（含 wasm-unsafe-eval），跳过面板 CSP 以免取交集后拦掉 wasm。
+    if !is_editor
+        && resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.starts_with("text/html"))
+            .unwrap_or(false)
     {
         resp.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
@@ -844,8 +898,47 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    async fn editor_entry_serves_html_with_coi() {
+        // /editor → editor.html（未部署时 404 提示），且必须带跨源隔离头（wasm 线程依赖）；
+        // 面板 CSP 不得套在编辑器 HTML 上（其自带 meta CSP 含 wasm-unsafe-eval，交集会拦 wasm）。
+        let _ui_lock = UI_DIR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ui = std::env::temp_dir().join(format!("zw-rs-ui-ed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ui);
+        std::fs::create_dir_all(ui.join("editor")).unwrap();
+        std::fs::write(ui.join("editor/editor.html"), "<html>doc-editor</html>").unwrap();
+        std::fs::write(ui.join("index.html"), "<html><body>zhiwei-spa</body></html>").unwrap();
+        std::env::set_var("ZW_UI_DIR", &ui);
+        let app = build_router(test_state("spa"));
+        std::env::remove_var("ZW_UI_DIR");
+        let resp = app.clone().oneshot(
+            Request::builder().uri("/editor").body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(axum::http::HeaderName::from_static("cross-origin-opener-policy")).and_then(|v| v.to_str().ok()),
+            Some("same-origin"),
+        );
+        assert_eq!(
+            resp.headers().get(axum::http::HeaderName::from_static("cross-origin-embedder-policy")).and_then(|v| v.to_str().ok()),
+            Some("require-corp"),
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        assert!(std::str::from_utf8(&body).unwrap().contains("doc-editor"));
+        // /file-view 顶层页面同样要隔离（iframe 才能拿到 SharedArrayBuffer）。
+        let resp2 = app.oneshot(
+            Request::builder().uri("/file-view?app=x&name=y").body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(
+            resp2.headers().get(axum::http::HeaderName::from_static("cross-origin-embedder-policy")).and_then(|v| v.to_str().ok()),
+            Some("require-corp"),
+        );
+    }
+
+    #[tokio::test]
     async fn spa_fallback_serves_index_html() {
         // 非 /api 路径 → ServeDir 服务静态文件；SPA 未命中文件回退 index.html。
+        let _ui_lock = UI_DIR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ui = std::env::temp_dir().join(format!("zw-rs-ui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ui);
         std::fs::create_dir_all(&ui).unwrap();

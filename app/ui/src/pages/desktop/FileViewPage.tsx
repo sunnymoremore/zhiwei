@@ -1,17 +1,24 @@
 // /file-view 全屏标签页：大文件、Office 文档及弹窗内「新标签页打开」的落地页。
-// 与弹窗共用同一个 FilePreviewModal 组件（layout='page'），继承在线编辑、历史回滚与未保存守卫。
+// Office 文件在内置编辑器（ranuts/document 同源 iframe，open-buffer 注入 + 保存回传）可用且启用时
+// 走内置编辑器；未安装/未启用时回退 FilePreviewModal（NAS 应用深链等分层入口）。
+// 其余类型沿用 FilePreviewModal（layout='page'），继承在线编辑、历史回滚与未保存守卫。
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../../client';
 import FilePreviewModal from './FilePreviewModal';
+import OfficeEditorEmbed from './OfficeEditorEmbed';
+import { officeEditorUsable } from './OfficeEditorCard';
+import { previewKind } from '../desktopUtils';
 
 export default function FileViewPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const [size, setSize] = useState(0);
+  const [embedReady, setEmbedReady] = useState<boolean | null>(null); // null=判定中
   const id = params.get('app') || '';
   const name = params.get('name') || '';
   const scope = params.get('scope') === 'shared' ? 'shared' : 'desktop';
+  const isOffice = previewKind(name) === 'office';
 
   useEffect(() => {
     if (!id || !name) return;
@@ -28,6 +35,17 @@ export default function FileViewPage() {
     };
   }, [id, name, scope]);
 
+  useEffect(() => {
+    if (!isOffice) return;
+    let alive = true;
+    officeEditorUsable().then((ok) => {
+      if (alive) setEmbedReady(ok);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [isOffice]);
+
   if (!id || !name) {
     return (
       <div className="center-screen">
@@ -40,6 +58,21 @@ export default function FileViewPage() {
   }
 
   const url = scope === 'shared' ? api.sharedFileUrl(id, name) : api.downloadFileUrl(id, name);
+  if (isOffice && embedReady) {
+    return (
+      <OfficeEditorEmbed
+        id={id}
+        name={name}
+        scope={scope}
+        url={url}
+        size={size}
+        onClose={() => {
+          if (window.opener) window.close();
+          else navigate(`/i/${encodeURIComponent(id)}`);
+        }}
+      />
+    );
+  }
   return (
     <FilePreviewModal
       id={id}

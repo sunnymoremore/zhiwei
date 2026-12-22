@@ -33,7 +33,6 @@ import {
 
 import { AboutSection } from './admin/AboutSection';
 
-import { FileOpenSection } from './admin/FileOpenSection';
 
 import { ChatBackupPanel } from './admin/ChatBackupPanel';
 import { ChipMultiSelect } from './admin/ChipMultiSelect';
@@ -704,7 +703,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
             {isAdmin && tab === 'models' && <ModelManagerSection />}
             {isAdmin && tab === 'files' && <FilesTab />}
             {isAdmin && tab === 'perms' && <PermissionsTab />}
-            {isAdmin && tab === 'system' && <FileOpenSection />}
+            {/* 「文件打开方式」已移至文件库面板的「打开方式」区（FilesPanel），系统管理不再重复展示 */}
             {isAdmin && tab === 'system' && <FeedbackSection apps={instances} />}
             {(!isAdmin || tab === 'about') && <AboutSection isAdmin={isAdmin} />}
           </div>

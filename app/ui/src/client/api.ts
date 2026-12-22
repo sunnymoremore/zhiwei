@@ -322,6 +322,13 @@ const filesApi = {
     sendRequest<{ webTemplate: string; smbTemplate: string; fileTemplate: string; envFallback: boolean }>('/api/admin/file-open-config'),
   fileOpenConfigSet: (cfg: { webTemplate: string; smbTemplate: string; fileTemplate: string }) =>
     sendRequest<{ ok: boolean }>('/api/admin/file-open-config', { method: 'POST', body: JSON.stringify(cfg) }),
+  // 内置 Office 编辑器（ranuts/document 插件式安装）
+  officeEditorStatus: () =>
+    sendRequest<{ installed: boolean; image: string }>('/api/admin/office-editor'),
+  officeEditorInstall: () =>
+    sendRequest<{ job: string }>('/api/admin/office-editor/install', { method: 'POST' }),
+  officeEditorJob: (job: string) =>
+    sendRequest<{ state: 'running' | 'done' | 'error'; stage: string; error: string | null }>(`/api/admin/office-editor/jobs/${encodeURIComponent(job)}`),
   sharedFiles: (id: string) =>
     sendRequest<{ files: { name: string; size: number; mtime: number }[]; enabled: boolean }>(`/api/apps/${id}/shared`),
   deleteFile: (id: string, name: string) => sendRequest(`/api/apps/${id}/storage?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),

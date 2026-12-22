@@ -13,7 +13,7 @@ const UPLOAD_TMP_DIR: &str = "/config/.zw-upload";
 /// 在线编辑的历史备份目录：放在应用自身数据卷里，共享库目录保持干净，
 /// 且位于 TRANSFER_DIR/SHARED_PATH 的子目录——find -maxdepth 1 天然不可见。
 const BACKUP_DIR: &str = "/config/.zw-edit-backups";
-pub const EDIT_SAVE_LIMIT: u64 = 10 * 1024 * 1024; // 在线编辑单次保存上限 10MB
+pub const EDIT_SAVE_LIMIT: u64 = 100 * 1024 * 1024; // 在线编辑单次保存上限 100MB（内置 Office 编辑器保存整份二进制文档；流式落盘不占内存）
 pub const EDIT_BACKUP_KEEP: usize = 10; // 每个文件保留最近 10 份历史
 pub const SHARED_DIR_ENV: &str = "ZW_SHARED_DIR";
 
