@@ -134,6 +134,11 @@ pub fn shared_dir() -> String {
     }
     env_or("ZW_SHARED_DIR", "").trim().to_string()
 }
+
+/// 测试专用：共享配置是进程级全局态（SHARED_CFG 覆盖 + env），涉它的测试必须持锁串行，
+/// 否则并行测试互相覆盖导致偶发失败（v1.2.0-snapshot 实测）。
+#[cfg(test)]
+pub static SHARED_CFG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn shared_ro() -> bool {
     if let Some(ro) = shared_cfg_override().and_then(|c| c.ro) {
         return ro;

@@ -140,8 +140,30 @@ pub async fn storage(
     }
 }
 
+/// 容器内绝对路径 → 相对数据卷根的子路径。数据卷整体挂容器 /config（volume.rs VOL_ROOT），
+/// 故 /config/Desktop/x → Desktop/x；非 /config 前缀的路径退化为去前导 / 的原路径。
+fn vol_sub(container_path: &str) -> String {
+    let s = container_path
+        .strip_prefix(crate::volume::VOL_ROOT)
+        .unwrap_or_else(|| container_path.trim_start_matches('/'));
+    s.trim_matches('/').to_string()
+}
+
+/// /shared 的宿主 bind 源（ZW_SHARED_DIR[/created_by] → /shared，见 expected_shared_bind）。
+/// 与数据卷无关——此前误拼成「卷挂载点 + /shared」导致共享文件深链指向不存在的路径。
+fn shared_host_dir(inst: &AppRecord) -> Option<String> {
+    crate::docker_lifecycle::expected_shared_bind(&inst.created_by)
+        .and_then(|bind| bind.split_once(':').map(|(h, _)| h.to_string()))
+        .filter(|h| h.starts_with('/') && !h.is_empty())
+}
+
 /// GET /api/apps/{id}/host-dir（宿主数据目录 + NAS 文件管理深链）
 /// 可选 ?name=&scope=desktop|shared：解析到具体文件而非目录，供 Office 等重型文件借 NAS 文件管理/文档应用直接打开编辑。
+///
+/// 宿主路径口径（此前两处拼错，万能编辑器深链报 not found）：
+/// - desktop：数据卷容器内挂 /config，宿主目录 = 卷挂载点（ZW_DATA_ROOT bind 源 / 普通命名卷 Mountpoint），
+///   文件子路径 = vol_sub(TRANSFER_DIR)=Desktop——此前误拼 config/Desktop 多一层，宿主上并不存在；
+/// - shared：宿主目录 = /shared 的 bind 源。
 pub async fn host_dir(
     State(s): State<Arc<AppState>>,
     current: CurrentUser,
@@ -149,22 +171,26 @@ pub async fn host_dir(
     Query(q): Q,
 ) -> ApiResult<Json<Value>> {
     let inst = find_accessible(&s, &current, &id)?;
-    let path = dtrans::app_host_data_dir(&inst.volume_name).await;
+    let scope = q.get("scope").map(|v| v.as_str()).unwrap_or("desktop");
+    if scope != "desktop" && scope != "shared" {
+        return Err(ApiError::BadRequest("scope 不合法".into()));
+    }
     let name = q.get("name").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    let target = if let Some(name) = name {
-        // 文件名白名单 + scope 校验，避免把深链拼成路径穿越
-        if name.len() > 255 || name.contains('/') || name.contains('\0') || name == "." || name == ".." {
+    if let Some(n) = &name {
+        // 文件名白名单，避免把深链拼成路径穿越
+        if n.len() > 255 || n.contains('/') || n.contains('\0') || n == "." || n == ".." {
             return Err(ApiError::BadRequest("文件名不合法".into()));
         }
-        let scope = q.get("scope").map(|v| v.as_str()).unwrap_or("desktop");
-        let sub = match scope {
-            "desktop" => dtrans::TRANSFER_DIR.trim_start_matches('/'),
-            "shared" => dtrans::SHARED_PATH.trim_start_matches('/'),
-            _ => return Err(ApiError::BadRequest("scope 不合法".into())),
-        };
-        path.as_ref().map(|root| format!("{root}/{sub}/{name}"))
-    } else {
-        path.clone()
+    }
+    // 宿主目录（scope 各自的口径）+ 具体文件子路径
+    let dir = match scope {
+        "desktop" => dtrans::app_host_data_dir(&inst.volume_name).await,
+        _ => shared_host_dir(&inst),
+    };
+    let target = match (&dir, &name) {
+        (Some(d), Some(n)) => Some(format!("{d}/{n}")),
+        (Some(d), None) => Some(d.clone()),
+        _ => None,
     };
     // 外部打开多候选：管理端配置优先，ZW_HOST_FILEAPP_URL 环境变量作为网页深链兜底
     let (target_name, url, smb, win) = match target.as_ref() {
@@ -185,7 +211,7 @@ pub async fn host_dir(
         "smb": smb,
         "win": win,
         "name": target_name,
-        "dir": path,
+        "dir": dir,
     })))
 }
 
@@ -951,5 +977,58 @@ mod tests {
         assert!(!is_inline_preview(&q3));
         let q4: Q = Query(HashMap::from([("inline".into(), "1".into())]));
         assert!(is_inline_preview(&q4));
+    }
+
+    #[test]
+    fn vol_sub_strips_config_prefix_not_keeps_extra_level() {
+        // 数据卷挂容器 /config：TRANSFER_DIR=/config/Desktop → 宿主子路径 Desktop（此前误拼 config/Desktop）
+        assert_eq!(vol_sub(dtrans::TRANSFER_DIR), "Desktop");
+        assert_eq!(vol_sub("/config/Desktop/a b/金保信.docx"), "Desktop/a b/金保信.docx");
+        assert_eq!(vol_sub("/config"), "");
+        // 非 /config 前缀：退化为去前导 /
+        assert_eq!(vol_sub("/other/x.txt"), "other/x.txt");
+    }
+
+    #[test]
+    fn shared_host_dir_uses_bind_source_not_volume_mountpoint() {
+        let _g = crate::docker_shared::SHARED_CFG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let inst = AppRecord {
+            id: "seed-app".into(),
+            name: "微信".into(),
+            app_type: None,
+            icon: None,
+            container_name: "zhiwei-app-seed-app".into(),
+            volume_name: "zhiwei-data-seed-app".into(),
+            kasm_user: "u1234".into(),
+            kasm_password: "deadbeef".into(),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            created_by: "user1".into(),
+            custom_launch: None,
+            mem_soft_limit_mb: None,
+            mem_hard_limit_mb: None,
+            night_restart: None,
+            create_error: None,
+            create_error_hint: None,
+            create_error_at: None,
+        };
+        // 保存现场，测完恢复（共享配置是全局态，不动 env，只动内存覆盖）
+        let saved = crate::docker_shared::shared_cfg_override();
+        // 共享未配置（覆盖清空 + env 清空）→ 无 /shared bind → None（前端优雅降级，不出现死链）
+        std::env::remove_var("ZW_SHARED_DIR");
+        crate::docker_shared::set_shared_override(crate::docker_shared::SharedCfg { dir: None, isolation: None, ro: None });
+        assert_eq!(shared_host_dir(&inst), None);
+        // 配置共享目录 + 按用户隔离 → bind 源 {dir}/{created_by}（=容器 /shared 的宿主路径）
+        let dir = std::env::temp_dir().join(format!("zw-test-shared-host-{}", std::process::id()));
+        crate::docker_shared::set_shared_override(crate::docker_shared::SharedCfg {
+            dir: Some(dir.to_str().unwrap().into()),
+            isolation: Some("user".into()),
+            ro: None,
+        });
+        let got = shared_host_dir(&inst);
+        match saved {
+            Some(c) => crate::docker_shared::set_shared_override(c),
+            None => crate::docker_shared::set_shared_override(crate::docker_shared::SharedCfg { dir: None, isolation: None, ro: None }),
+        }
+        assert_eq!(got, Some(format!("{}/user1", dir.to_str().unwrap())));
     }
 }
