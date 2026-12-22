@@ -136,3 +136,30 @@
 | **复用 NAS 自带 Office / 文件管理 + SMB/WebDAV** | 飞牛 fnOS「Office 应用 / 预览应用」已支持 Word/Excel/PPT 在线预览与编辑 | 同左；或 SMB 直挂后用本机 WPS/Office 编辑，容器内实时生效 | **零新增容器，推荐** |
 
 本版本落地第 4 层：`GET /api/apps/{id}/host-dir` 增加 `?name=&scope=`（文件名白名单 + scope 校验防穿越），返回具体文件的宿主路径与 `ZW_HOST_FILEAPP_URL` 深链；Office 预览页据此提供「在 NAS 文件管理中打开 / 编辑」「下载后用本机 Office / WPS 编辑」，未配置深链时给出 `ZW_HOST_FILEAPP_URL` 与 SMB/WebDAV 引导。若后续需要面板内自有 Office 编辑，再以可选 ONLYOFFICE 服务接入，不影响现有分层。
+
+### 6.4 打开方式映射与飞牛深链实探（1.2.0 snapshot 增补二）
+
+**打开方式映射（`openModes(name)`，按扩展名）**：每个文件可有一种或多种打开方式，预览头部以分段按钮切换，第一位为默认：
+
+| 扩展名 | 打开方式 | 实现 |
+|---|---|---|
+| md / markdown | 渲染（默认）/ 文本 | marked（懒加载独立 chunk）→ `sandbox=""` 沙箱 iframe，脚本与导航全禁 |
+| html / htm | 网页（默认）/ 文本 | 文本 → `text/html` Blob → `sandbox="allow-scripts allow-popups"`（opaque origin，脚本可跑但触不到面板 Cookie/接口） |
+| svg | 预览（默认）/ 文本 | 图像与 XML 文本双形态 |
+| 其余文本 | 文本 | 查看 + CodeMirror 编辑 |
+| 图片 / PDF / 音视频 | 预览 | 同源 inline 端点流式加载 |
+| Office | 外部编辑器分层 | 见 6.3；`blob.bin` 等无模式，提示下载 |
+
+**飞牛 fnOS 深链实探结论**（对本机 fnOS 6.x 网关逆向确认，非社区猜测）：
+
+- 系统 web 桌面 = nginx 5666 网关 SPA，启动时解析 `location.hash` 中 `?` 后参数调用 `openApp(appName, {params})`；系统文件管理应用名为 `trim.file-manager` → 深链 `http://<NAS>:5666/#/trim.file-manager?path=<URL编码绝对路径>`。
+- 第三方应用经 `/app/<appname>/` 由 trim_http_cgi 分发（需浏览器已有 fnOS 登录会话）；`app/ui/index.cgi` 直接输出 SPA HTML，SPA 用 `URLSearchParams` 读 `path` → 万能编辑器（all.editor v2.1.5，内置 OnlyOffice 内核，支持 doc/docx/xls/xlsx/ppt/pptx + pdf + 几十种文本/代码格式预览与编辑）深链 `http://<NAS>:5666/app/all.editor/index.cgi?path=<URL编码绝对路径>`。
+- 记事本（techfunway-notepad）为多用户笔记应用、自管存储，不适合打开 NAS 任意文件，不适配。
+
+**管理端配置（系统管理 → 运维 → 文件打开方式）**：
+
+- `GET/POST /api/admin/file-open-config`（系统管理员）：`webTemplate` / `smbTemplate` / `fileTemplate`，占位符 `{path}`=绝对路径、`{rel}`=去前导 `/` 的路径、`{name}`=文件名；http/https 模板占位符自动 URL 编码，smb/file 保持原样。校验：仅允许 `http:// https:// smb:// file://` 前缀、禁 `..`、≤500 字符。持久化于数据目录 `file-open-config.json`。
+- 预设按钮一键填入：飞牛·万能编辑器 / 飞牛·系统文件管理（基于面板当前访问地址自动推导 NAS 主机）/ Mac SMB / Windows 资源管理器；`ZW_HOST_FILEAPP_URL` 环境变量仍作 web 深链兜底，配置面板值优先。
+- `GET /api/apps/{id}/host-dir` 返回 `url / smb / win / name` 多候选，Office 预览页按客户端 OS 呈现对应入口并提示 smb/file:// 可能被浏览器拦截；未配置时提示「前往系统管理 → 运维 → 文件打开方式」。
+
+**新标签页修复**：`window.open(url, '_blank', 'noopener')` 按规范恒返回 `null`，旧实现误判「被拦截」降级 `window.location.assign`，导致原页面也跳转；已改为锚点元素点击（`target=_blank` + `rel=noopener noreferrer`）打开。

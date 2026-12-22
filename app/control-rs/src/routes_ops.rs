@@ -370,6 +370,41 @@ async fn shared_config_payload(s: &AppState) -> Value {
 }
 
 /// GET /api/admin/shared-config —— 共享文件库当前生效配置 + 各应用挂载实况。
+/// GET /api/admin/file-open-config —— 外部文件打开配置（系统管理员）。
+pub async fn file_open_config_get(State(_s): State<Arc<AppState>>, _admin: AdminUser) -> Json<Value> {
+    let cfg = crate::file_open::load();
+    let env_set = std::env::var("ZW_HOST_FILEAPP_URL").ok().is_some_and(|v| !v.trim().is_empty());
+    Json(json!({
+        "webTemplate": cfg.web_template,
+        "smbTemplate": cfg.smb_template,
+        "fileTemplate": cfg.file_template,
+        "envFallback": env_set,
+    }))
+}
+
+/// POST /api/admin/file-open-config —— 保存外部文件打开配置（系统管理员）。
+pub async fn file_open_config_set(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let get = |k: &str| {
+        body.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let cfg = crate::file_open::FileOpenConfig {
+        web_template: get("webTemplate"),
+        smb_template: get("smbTemplate"),
+        file_template: get("fileTemplate"),
+    };
+    crate::file_open::save(&cfg).map_err(ApiError::BadRequest)?;
+    crate::journal::append_panel("INFO", "外部文件打开配置已更新（网页深链 / Mac SMB / Windows 模板）");
+    Ok(Json(json!({ "ok": true })))
+}
+
 pub async fn shared_config_get(
     State(s): State<Arc<AppState>>,
     _admin: AdminUser,

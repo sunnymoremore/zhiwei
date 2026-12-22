@@ -618,6 +618,35 @@ export function previewKind(name: string): PreviewKind {
   return 'none';
 }
 
+// 按扩展名映射「打开方式」清单（第一位为默认方式）：
+// - md → 渲染预览（marked 沙箱 iframe，禁脚本）/ 文本编辑；
+// - html/htm → 网页渲染（blob + sandbox 沙箱 iframe，脚本跑在 opaque origin）/ 文本编辑；
+// - svg → 图像预览 / 文本编辑（svg 本身是 XML 文本）；
+// - 其余文本 → 文本查看 / 编辑；图片 / PDF / 音视频 → 内联预览；Office → 外部编辑器分层入口。
+export type OpenMode = 'view' | 'render' | 'web' | 'text';
+const OPEN_MODE_LABEL: Record<OpenMode, string> = { view: '预览', render: '渲染', web: '网页', text: '文本' };
+export function openModeLabel(m: OpenMode): string {
+  return OPEN_MODE_LABEL[m];
+}
+export function openModes(name: string): OpenMode[] {
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  if (ext === 'md' || ext === 'markdown') return ['render', 'text'];
+  if (ext === 'html' || ext === 'htm') return ['web', 'text'];
+  if (ext === 'svg') return ['view', 'text'];
+  switch (previewKind(name)) {
+    case 'image':
+    case 'pdf':
+    case 'video':
+    case 'audio':
+    case 'office':
+      return ['view'];
+    case 'text':
+      return ['text'];
+    default:
+      return [];
+  }
+}
+
 // 在线编辑保真：UTF-8 严格解码、非 UTF-8 降级 GB18030 只读预览（绝不静默改写编码）；
 // 记录 BOM 与 CRLF/LF/CR 并在保存时原样写回。
 export type TextEncoding = 'utf-8' | 'gb18030';

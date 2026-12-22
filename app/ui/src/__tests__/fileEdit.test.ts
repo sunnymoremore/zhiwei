@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeTextPreserving, encodeTextPreserving, previewKind } from '../pages/desktopUtils';
+import { decodeTextPreserving, encodeTextPreserving, openModeLabel, openModes, previewKind } from '../pages/desktopUtils';
 import { buildFileViewUrl, buildInlineUrl, shouldOpenFileViewInNewTab } from '../pages/desktop/filePreviewUrl';
 
 describe('previewKind', () => {
@@ -14,6 +14,30 @@ describe('previewKind', () => {
     expect(previewKind('clip.mp4')).toBe('video');
     expect(previewKind('song.mp3')).toBe('audio');
     expect(previewKind('archive.zip')).toBe('none');
+  });
+});
+
+describe('openModes', () => {
+  it('maps multi-mode types with default first', () => {
+    expect(openModes('README.md')).toEqual(['render', 'text']);
+    expect(openModes('index.html')).toEqual(['web', 'text']);
+    expect(openModes('page.htm')).toEqual(['web', 'text']);
+    expect(openModes('logo.svg')).toEqual(['view', 'text']);
+  });
+
+  it('maps single-mode types', () => {
+    expect(openModes('code.py')).toEqual(['text']);
+    expect(openModes('report.docx')).toEqual(['view']);
+    expect(openModes('photo.png')).toEqual(['view']);
+    expect(openModes('video.mp4')).toEqual(['view']);
+    expect(openModes('blob.bin')).toEqual([]);
+  });
+
+  it('labels every mode', () => {
+    expect(openModeLabel('render')).toBe('渲染');
+    expect(openModeLabel('web')).toBe('网页');
+    expect(openModeLabel('text')).toBe('文本');
+    expect(openModeLabel('view')).toBe('预览');
   });
 });
 

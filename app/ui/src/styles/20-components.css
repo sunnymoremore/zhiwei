@@ -363,6 +363,27 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.file-preview-modes {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.file-preview-mode {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.file-preview-mode.is-active {
+  background: var(--accent-weak-bg);
+  color: var(--accent-text);
+  font-weight: 600;
+}
 .file-preview-body {
   flex: 1;
   min-height: 0;

@@ -4,13 +4,28 @@
 // - 文本类走 fetch + Blob URL 解码并支持在线编辑（CodeMirror 6 懒加载）：UTF-8 严格解码 / GB18030 只读降级 /
 //   CRLF+BOM 保真；保存走后端安全管道（备份原件 → /tmp 暂存 → mv -fT 原子改名），携带 mtime+size 指纹防并发覆盖；
 // - 每次保存自动生成可回滚历史（每文件保留最近 10 份）；
+// - 打开方式映射（desktopUtils.openModes）：md=渲染/文本、html=网页/文本、svg=图像/文本；
+//   md 用 marked 渲染进 sandbox="" 沙箱 iframe（脚本与导航全禁）；html 用 blob + sandbox="allow-scripts"
+//   （脚本跑在 opaque origin，无法触达面板同源凭据）；
+// - Office 文件给外部编辑器分层入口：网页深链（飞牛文件管理 / 万能编辑器）/ Mac SMB / Windows file:// / 下载本机编辑；
+//   未配置时提示管理员到「系统管理 → 运维 → 文件打开方式」配置；
 // - layout='modal' 为弹窗，layout='page' 为 /file-view 全屏标签页（大文件 / Office 自动走此布局）。
 import { createPortal } from 'react-dom';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api } from '../../client';
-import { decodeTextPreserving, encodeTextPreserving, humanSize, previewKind, type DecodedText } from '../desktopUtils';
+import {
+  decodeTextPreserving,
+  encodeTextPreserving,
+  humanSize,
+  openModeLabel,
+  openModes,
+  previewKind,
+  type DecodedText,
+  type OpenMode,
+} from '../desktopUtils';
 import CodeEditor from './CodeEditor';
+import { buildMarkdownDoc } from './mdRender';
 import { buildInlineUrl, openFileViewInNewTab } from './filePreviewUrl';
 
 const TEXT_PREVIEW_LIMIT = 10 * 1024 * 1024; // 与后端 EDIT_SAVE_LIMIT 对齐（10MB）
@@ -28,6 +43,53 @@ function fmtBackupTime(ts: number): string {
   const d = new Date(ts);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+// marked 懒加载：只在首次渲染 md 时拉取（独立 chunk，不进主包）
+let markedLoader: Promise<typeof import('marked')['marked']> | null = null;
+function loadMarked() {
+  markedLoader ||= import('marked').then((m) => m.marked);
+  return markedLoader;
+}
+
+/** Markdown 渲染：marked → 沙箱 iframe（sandbox="" 全禁脚本/导航），样式内联，随主题变量配色。 */
+function MarkdownFrame({ md, name }: { md: string; name: string }) {
+  const [html, setHtml] = useState('');
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let alive = true;
+    loadMarked()
+      .then((marked) => {
+        if (alive) setHtml(marked.parse(md, { async: false }) as string);
+      })
+      .catch((e) => alive && setErr(String(e?.message || e)));
+    return () => {
+      alive = false;
+    };
+  }, [md]);
+  if (err) {
+    return (
+      <div className="muted small" style={{ padding: 24, color: 'crimson' }}>
+        渲染失败：{err}
+      </div>
+    );
+  }
+  const doc = html && buildMarkdownDoc(html);
+  return <iframe className="file-preview-frame" srcDoc={doc} sandbox="" title={`${name} 渲染预览`} style={{ background: '#fff' }} />;
+}
+
+/** HTML 网页预览：文本 → text/html blob → 沙箱 iframe。allow-scripts 让页面自带脚本可跑，
+ *  但 sandbox 未给 allow-same-origin → opaque origin，无法触达面板 Cookie/接口。 */
+function HtmlFrame({ text, name }: { text: string; name: string }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    const blob = new Blob([text], { type: 'text/html' });
+    const u = URL.createObjectURL(blob);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [text]);
+  if (!url) return null;
+  return <iframe className="file-preview-frame" src={url} sandbox="allow-scripts allow-popups" title={`${name} 网页预览`} />;
 }
 
 export default function FilePreviewModal({
@@ -52,11 +114,13 @@ export default function FilePreviewModal({
   toast: (msg: string, kind?: 'ok' | 'error' | 'info') => void;
 }) {
   const kind = previewKind(name);
+  const modes = useMemo(() => openModes(name), [name]);
+  const [mode, setMode] = useState<OpenMode>(modes[0] ?? 'view');
   const inlineUrl = buildInlineUrl(url);
-  const [loading, setLoading] = useState(kind === 'text');
+  const [loading, setLoading] = useState(modes.includes('text'));
   const [err, setErr] = useState('');
   const [decoded, setDecoded] = useState<DecodedText | null>(null);
-  const [officeDeepLink, setOfficeDeepLink] = useState<string | null>(null);
+  const [officeLinks, setOfficeLinks] = useState<{ web: string | null; smb: string | null; win: string | null } | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
@@ -126,14 +190,14 @@ export default function FilePreviewModal({
     void loadBackups();
   }, [loadBackups]);
 
-  // Office 文件：若配置了 ZW_HOST_FILEAPP_URL，解析到该文件的 NAS 文件管理深链
+  // Office 文件：解析外部打开多候选（网页深链 / Mac SMB / Windows file://）
   useEffect(() => {
     if (kind !== 'office') return;
     let alive = true;
     api
       .hostDir(id, name, scope)
-      .then((r) => alive && setOfficeDeepLink(r.url || null))
-      .catch(() => {});
+      .then((r) => alive && setOfficeLinks({ web: r.url || null, smb: r.smb || null, win: r.win || null }))
+      .catch(() => alive && setOfficeLinks({ web: null, smb: null, win: null }));
     return () => {
       alive = false;
     };
@@ -246,6 +310,14 @@ export default function FilePreviewModal({
     }
   };
 
+  // —— Office 外部打开入口（网页深链 / Mac SMB / Windows file:// + 下载兜底）——
+  const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent);
+  const isWin = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent);
+  const externalLinks: { href: string; label: string }[] = [];
+  if (officeLinks?.web) externalLinks.push({ href: officeLinks.web, label: '在外部编辑器（网页）中打开 / 编辑' });
+  if (officeLinks?.smb) externalLinks.push({ href: officeLinks.smb, label: isMac ? '用 Finder（SMB）打开' : '用 SMB 打开（Mac 路径）' });
+  if (officeLinks?.win) externalLinks.push({ href: officeLinks.win, label: isWin ? '用资源管理器打开' : '用 Windows 资源管理器打开' });
+
   let body: ReactNode;
   if (loading) {
     body = (
@@ -288,11 +360,11 @@ export default function FilePreviewModal({
           WPS 打开编辑，改完回传覆盖即可；共享库与桌面文件互为独立副本。
         </p>
         <div className="file-preview-office-actions">
-          {officeDeepLink && (
-            <a className="btn btn-primary" href={officeDeepLink} target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>
-              在 NAS 文件管理中打开 / 编辑
+          {externalLinks.map((l) => (
+            <a key={l.href} className="btn btn-primary" href={l.href} target="_blank" rel="noreferrer" style={{ textDecoration: 'none' }}>
+              {l.label}
             </a>
-          )}
+          ))}
           <a className="btn" href={url} download={name} style={{ textDecoration: 'none' }}>
             下载后用本机 Office / WPS 编辑
           </a>
@@ -302,19 +374,28 @@ export default function FilePreviewModal({
             </button>
           )}
         </div>
-        {!officeDeepLink && (
+        {externalLinks.some((l) => l.href.startsWith('smb:') || l.href.startsWith('file:')) && (
+          <p className="muted small" style={{ marginTop: 8 }}>
+            提示：部分浏览器会拦截 smb:// 与 file:// 协议；若点击无反应，可复制链接到浏览器地址栏打开（需已能访问 NAS 共享目录）。
+          </p>
+        )}
+        {!officeLinks?.web && (
           <p className="muted small" style={{ marginTop: 12 }}>
-            提示：设置 <code>ZW_HOST_FILEAPP_URL</code> 深链模板后，可直接从此处跳到 NAS 文件管理按文件打开； 也可把数据目录通过 SMB /
-            WebDAV 直挂到本机，用桌面 Office 编辑并实时生效。
+            尚未配置外部编辑器：请管理员前往「系统管理 → 运维 → 文件打开方式」一键配置（内置 <b>飞牛 fnOS 文件管理</b> 与 <b>万能编辑器</b>{' '}
+            预设，也支持 Mac SMB / Windows 资源管理器）。
           </p>
         )}
       </div>
     );
   } else if (kind === 'text' && decoded) {
-    body =
-      editing && decoded.editable ? (
-        <CodeEditor key={name} value={draft} name={name} onChange={setDraft} onSave={() => void doSave()} />
-      ) : (
+    if (mode === 'render' && !editing) {
+      body = <MarkdownFrame md={decoded.text} name={name} />;
+    } else if (mode === 'web' && !editing) {
+      body = <HtmlFrame text={decoded.text} name={name} />;
+    } else if (editing && decoded.editable) {
+      body = <CodeEditor key={name} value={draft} name={name} onChange={setDraft} onSave={() => void doSave()} />;
+    } else {
+      body = (
         <div style={{ display: 'flex', flexDirection: 'column', width: '100%', minHeight: 0 }}>
           {!decoded.editable && (
             <div className="files-hint" style={{ marginBottom: 8 }}>
@@ -324,6 +405,7 @@ export default function FilePreviewModal({
           <pre className="file-preview-text">{decoded.text}</pre>
         </div>
       );
+    }
   } else if (kind === 'none') {
     body = (
       <div className="muted small" style={{ padding: 24 }}>
@@ -366,7 +448,23 @@ export default function FilePreviewModal({
             )}
           </span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
-            {kind === 'text' && decoded?.editable && !editing && (
+            {modes.length > 1 && !editing && (
+              <span className="file-preview-modes" role="tablist" aria-label="打开方式">
+                {modes.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === m}
+                    className={'file-preview-mode' + (mode === m ? ' is-active' : '')}
+                    onClick={() => setMode(m)}
+                  >
+                    {openModeLabel(m)}
+                  </button>
+                ))}
+              </span>
+            )}
+            {modes.includes('text') && kind === 'text' && decoded?.editable && !editing && (
               <button
                 type="button"
                 className="btn-text btn-text-sm"

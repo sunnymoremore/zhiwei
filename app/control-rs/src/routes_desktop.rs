@@ -166,8 +166,27 @@ pub async fn host_dir(
     } else {
         path.clone()
     };
-    let url = target.as_ref().and_then(|p| dtrans::host_file_app_url(p, &inst.id));
-    Ok(Json(json!({ "path": target, "url": url, "dir": path })))
+    // 外部打开多候选：管理端配置优先，ZW_HOST_FILEAPP_URL 环境变量作为网页深链兜底
+    let (target_name, url, smb, win) = match target.as_ref() {
+        Some(p) => {
+            let cfg = crate::file_open::load();
+            let name = p.rsplit('/').next().unwrap_or("");
+            let url = crate::file_open::resolve(&cfg.web_template, p, name)
+                .or_else(|| dtrans::host_file_app_url(p, &inst.id));
+            let smb = crate::file_open::resolve(&cfg.smb_template, p, name);
+            let win = crate::file_open::resolve(&cfg.file_template, p, name);
+            (Some(name.to_string()), url, smb, win)
+        }
+        None => (None, None, None, None),
+    };
+    Ok(Json(json!({
+        "path": target,
+        "url": url,
+        "smb": smb,
+        "win": win,
+        "name": target_name,
+        "dir": path,
+    })))
 }
 
 /// GET /api/apps/{id}/shared（全局共享目录列表；未配置/失败优雅返回空）

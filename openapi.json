@@ -1,0 +1,4900 @@
+{
+  "components": {
+    "schemas": {
+      "AccountView": {
+        "description": "账号视图。",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "role",
+          "disabled",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "AccountsResponse": {
+        "description": "账号列表响应。",
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AccountView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "accounts"
+        ],
+        "type": "object"
+      },
+      "AppView": {
+        "description": "应用公开视图（对齐 AppRecord::public_view）。",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "custom_launch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "icon": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "mem_hard_limit_mb": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "mem_soft_limit_mb": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "created_at",
+          "created_by"
+        ],
+        "type": "object"
+      },
+      "AppsResponse": {
+        "description": "应用列表响应。",
+        "properties": {
+          "apps": {
+            "items": {
+              "$ref": "#/components/schemas/AppView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "apps"
+        ],
+        "type": "object"
+      },
+      "ErrorBody": {
+        "description": "统一错误响应。",
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "LoginBody": {
+        "description": "登录请求体。",
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ],
+        "type": "object"
+      },
+      "PublicUser": {
+        "description": "公开用户视图（对齐 PublicUser）。",
+        "properties": {
+          "disabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "role",
+          "disabled"
+        ],
+        "type": "object"
+      },
+      "WhoamiResponse": {
+        "description": "whoami / 登录成功响应。",
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/PublicUser"
+          }
+        },
+        "required": [
+          "user"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "cookie": {
+        "description": "登录会话 cookie",
+        "in": "cookie",
+        "name": "zhiwei_sess",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "自托管应用面板（微信 / QQ / Chromium 等）的 HTTP 接口。所有错误响应统一为 { error: string }。",
+    "title": "知微面板 API",
+    "version": "dev"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/api/account/credentials": {
+      "post": {
+        "operationId": "post_api_account_credentials",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/accounts": {
+      "get": {
+        "operationId": "accounts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountsResponse"
+                }
+              }
+            },
+            "description": "账号列表"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "无权限"
+          }
+        },
+        "tags": [
+          "annotated"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_admin_accounts",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/accounts/{id}": {
+      "delete": {
+        "operationId": "delete_api_admin_accounts_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/accounts/{id}/apps": {
+      "post": {
+        "operationId": "post_api_admin_accounts_byId_apps",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/accounts/{id}/disable": {
+      "post": {
+        "operationId": "post_api_admin_accounts_byId_disable",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/accounts/{id}/rename": {
+      "post": {
+        "operationId": "post_api_admin_accounts_byId_rename",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/accounts/{id}/reset": {
+      "post": {
+        "operationId": "post_api_admin_accounts_byId_reset",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/accounts/{id}/role": {
+      "post": {
+        "operationId": "post_api_admin_accounts_byId_role",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/adaptive-poll": {
+      "get": {
+        "operationId": "get_api_admin_adaptive-poll",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_admin_adaptive-poll",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/ai-models": {
+      "get": {
+        "operationId": "get_api_admin_ai-models",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_admin_ai-models",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/ai-models/verify": {
+      "post": {
+        "operationId": "post_api_admin_ai-models_verify",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/apps": {
+      "post": {
+        "operationId": "post_api_admin_apps",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/update-all": {
+      "post": {
+        "operationId": "post_api_admin_apps_update-all",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/update-status": {
+      "get": {
+        "operationId": "get_api_admin_apps_update-status",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}": {
+      "delete": {
+        "operationId": "delete_api_admin_apps_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/avatar": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_avatar",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/chat-backup": {
+      "get": {
+        "operationId": "get_api_admin_apps_byId_chat-backup",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_admin_apps_byId_chat-backup",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/chat-backup/jobs/{job}": {
+      "get": {
+        "operationId": "get_api_admin_apps_byId_chat-backup_jobs_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/chat-backup/{entryId}": {
+      "delete": {
+        "operationId": "delete_api_admin_apps_byId_chat-backup_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/chat-backup/{entryId}/download": {
+      "get": {
+        "operationId": "get_api_admin_apps_byId_chat-backup_byId_download",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/chat-backup/{entryId}/restore": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_chat-backup_byId_restore",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/launch": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_launch",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/logs": {
+      "get": {
+        "operationId": "get_api_admin_apps_byId_logs",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/night-restart": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_night-restart",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/pull-update": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_pull-update",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/rename": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_rename",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/reset-device-id": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_reset-device-id",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/resources": {
+      "put": {
+        "operationId": "put_api_admin_apps_byId_resources",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/restart": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_restart",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/start": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_start",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/stop": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_stop",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/users": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_users",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/volume": {
+      "delete": {
+        "operationId": "delete_api_admin_apps_byId_volume",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      },
+      "get": {
+        "operationId": "get_api_admin_apps_byId_volume",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/volume/backup": {
+      "get": {
+        "operationId": "get_api_admin_apps_byId_volume_backup",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/volume/download": {
+      "get": {
+        "operationId": "get_api_admin_apps_byId_volume_download",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/volume/extract": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_volume_extract",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/volume/jobs/{job}": {
+      "get": {
+        "operationId": "get_api_admin_apps_byId_volume_jobs_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/volume/mkdir": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_volume_mkdir",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/volume/move": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_volume_move",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/volume/restore": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_volume_restore",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/volume/upload": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_volume_upload",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/wechat/install": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_wechat_install",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/apps/{id}/wechat/update": {
+      "post": {
+        "operationId": "post_api_admin_apps_byId_wechat_update",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用管理"
+        ]
+      }
+    },
+    "/api/admin/auto-reply-enabled": {
+      "post": {
+        "operationId": "post_api_admin_auto-reply-enabled",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/feature-flags": {
+      "get": {
+        "operationId": "get_api_admin_feature-flags",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/feedback/categories": {
+      "get": {
+        "operationId": "get_api_admin_feedback_categories",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/feedback/config": {
+      "delete": {
+        "operationId": "delete_api_admin_feedback_config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      },
+      "get": {
+        "operationId": "get_api_admin_feedback_config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_admin_feedback_config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/feedback/issue": {
+      "post": {
+        "operationId": "post_api_admin_feedback_issue",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/feedback/preview": {
+      "get": {
+        "operationId": "get_api_admin_feedback_preview",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/file-open-config": {
+      "get": {
+        "operationId": "get_api_admin_file-open-config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_admin_file-open-config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/host-tree": {
+      "get": {
+        "operationId": "get_api_admin_host-tree",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/inspect": {
+      "get": {
+        "operationId": "get_api_admin_inspect",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/leftover-containers": {
+      "get": {
+        "operationId": "get_api_admin_leftover-containers",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/leftover-containers/{idOrName}": {
+      "delete": {
+        "operationId": "delete_api_admin_leftover-containers_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/models": {
+      "get": {
+        "operationId": "get_api_admin_models",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_admin_models",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/models/infer-tags": {
+      "get": {
+        "operationId": "get_api_admin_models_infer-tags",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/models/selection": {
+      "post": {
+        "operationId": "post_api_admin_models_selection",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/models/verify": {
+      "post": {
+        "operationId": "post_api_admin_models_verify",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/models/{mid}": {
+      "delete": {
+        "operationId": "delete_api_admin_models_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_api_admin_models_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/panel-config": {
+      "post": {
+        "operationId": "post_api_admin_panel-config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/panel/auto-upgrade": {
+      "get": {
+        "operationId": "get_api_admin_panel_auto-upgrade",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_admin_panel_auto-upgrade",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/panel/rollback-stable": {
+      "post": {
+        "operationId": "post_api_admin_panel_rollback-stable",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/panel/upgrade": {
+      "post": {
+        "operationId": "post_api_admin_panel_upgrade",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/panel/upgrade-result": {
+      "get": {
+        "operationId": "get_api_admin_panel_upgrade-result",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/service-log": {
+      "get": {
+        "operationId": "get_api_admin_service-log",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/shared-config": {
+      "get": {
+        "operationId": "get_api_admin_shared-config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_admin_shared-config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/unread-notify": {
+      "post": {
+        "operationId": "post_api_admin_unread-notify",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/unused-volumes": {
+      "get": {
+        "operationId": "get_api_admin_unused-volumes",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/unused-volumes/{name}": {
+      "delete": {
+        "operationId": "delete_api_admin_unused-volumes_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/admin/updates/latest": {
+      "post": {
+        "operationId": "post_api_admin_updates_latest",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/ai-alerts/events": {
+      "get": {
+        "operationId": "get_api_ai-alerts_events",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/ai-alerts/test": {
+      "post": {
+        "operationId": "post_api_ai-alerts_test",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/apps": {
+      "get": {
+        "operationId": "apps",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppsResponse"
+                }
+              }
+            },
+            "description": "应用列表"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "未登录"
+          }
+        },
+        "tags": [
+          "annotated"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/check": {
+      "post": {
+        "operationId": "post_api_apps_byId_auto-reply_check",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/config": {
+      "get": {
+        "operationId": "get_api_apps_byId_auto-reply_config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_apps_byId_auto-reply_config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/draft": {
+      "post": {
+        "operationId": "post_api_apps_byId_auto-reply_draft",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/history": {
+      "delete": {
+        "operationId": "delete_api_apps_byId_auto-reply_history",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "get": {
+        "operationId": "get_api_apps_byId_auto-reply_history",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/history/{rid}": {
+      "delete": {
+        "operationId": "delete_api_apps_byId_auto-reply_history_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/learn-style": {
+      "post": {
+        "operationId": "post_api_apps_byId_auto-reply_learn-style",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/models": {
+      "post": {
+        "operationId": "post_api_apps_byId_auto-reply_models",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/personas": {
+      "get": {
+        "operationId": "get_api_apps_byId_auto-reply_personas",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/send": {
+      "post": {
+        "operationId": "post_api_apps_byId_auto-reply_send",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/style-samples": {
+      "delete": {
+        "operationId": "delete_api_apps_byId_auto-reply_style-samples",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "get": {
+        "operationId": "get_api_apps_byId_auto-reply_style-samples",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_apps_byId_auto-reply_style-samples",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/auto-reply/verify": {
+      "post": {
+        "operationId": "post_api_apps_byId_auto-reply_verify",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/collect": {
+      "post": {
+        "operationId": "post_api_apps_byId_collect",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/contacts": {
+      "get": {
+        "operationId": "get_api_apps_byId_contacts",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/edit-backup-file": {
+      "delete": {
+        "operationId": "delete_api_apps_byId_edit-backup-file",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "get": {
+        "operationId": "get_api_apps_byId_edit-backup-file",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/edit-backups": {
+      "get": {
+        "operationId": "get_api_apps_byId_edit-backups",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/edit-backups/restore": {
+      "post": {
+        "operationId": "post_api_apps_byId_edit-backups_restore",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/export-all": {
+      "get": {
+        "operationId": "get_api_apps_byId_export-all",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/export-file": {
+      "get": {
+        "operationId": "get_api_apps_byId_export-file",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/guest-log": {
+      "post": {
+        "operationId": "post_api_apps_byId_guest-log",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/host-dir": {
+      "get": {
+        "operationId": "get_api_apps_byId_host-dir",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/im/status": {
+      "get": {
+        "operationId": "get_api_apps_byId_im_status",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/import-file": {
+      "post": {
+        "operationId": "post_api_apps_byId_import-file",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/link-prompt/confirm": {
+      "post": {
+        "operationId": "post_api_apps_byId_link-prompt_confirm",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/link-prompt/dismiss": {
+      "post": {
+        "operationId": "post_api_apps_byId_link-prompt_dismiss",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/link-prompt/events": {
+      "get": {
+        "operationId": "get_api_apps_byId_link-prompt_events",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/link-prompt/status": {
+      "get": {
+        "operationId": "get_api_apps_byId_link-prompt_status",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/logs": {
+      "get": {
+        "operationId": "get_api_apps_byId_logs",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/open-url": {
+      "post": {
+        "operationId": "post_api_apps_byId_open-url",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/pilot": {
+      "get": {
+        "operationId": "get_api_apps_byId_pilot",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/pilot/beat": {
+      "post": {
+        "operationId": "post_api_apps_byId_pilot_beat",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/pilot/grab": {
+      "post": {
+        "operationId": "post_api_apps_byId_pilot_grab",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/push-image": {
+      "post": {
+        "operationId": "post_api_apps_byId_push-image",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/push-path": {
+      "post": {
+        "operationId": "post_api_apps_byId_push-path",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/push-text": {
+      "post": {
+        "operationId": "post_api_apps_byId_push-text",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/save-file": {
+      "post": {
+        "operationId": "post_api_apps_byId_save-file",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/save-shared-file": {
+      "post": {
+        "operationId": "post_api_apps_byId_save-shared-file",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/scheduled": {
+      "get": {
+        "operationId": "get_api_apps_byId_scheduled",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_apps_byId_scheduled",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/scheduled/compose": {
+      "post": {
+        "operationId": "post_api_apps_byId_scheduled_compose",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/scheduled/{tid}": {
+      "delete": {
+        "operationId": "delete_api_apps_byId_scheduled_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_api_apps_byId_scheduled_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/scheduled/{tid}/run": {
+      "post": {
+        "operationId": "post_api_apps_byId_scheduled_byId_run",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/selfcheck": {
+      "post": {
+        "operationId": "post_api_apps_byId_selfcheck",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/send-keys": {
+      "post": {
+        "operationId": "post_api_apps_byId_send-keys",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/share-image": {
+      "get": {
+        "operationId": "get_api_apps_byId_share-image",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/shared": {
+      "get": {
+        "operationId": "get_api_apps_byId_shared",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/shared-file": {
+      "delete": {
+        "operationId": "delete_api_apps_byId_shared-file",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "get": {
+        "operationId": "get_api_apps_byId_shared-file",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/shared-import": {
+      "post": {
+        "operationId": "post_api_apps_byId_shared-import",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/shares/history": {
+      "delete": {
+        "operationId": "delete_api_apps_byId_shares_history",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "get": {
+        "operationId": "get_api_apps_byId_shares_history",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_apps_byId_shares_history",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/shares/history/{key}": {
+      "delete": {
+        "operationId": "delete_api_apps_byId_shares_history_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "get": {
+        "operationId": "get_api_apps_byId_shares_history_byId",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/storage": {
+      "delete": {
+        "operationId": "delete_api_apps_byId_storage",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      },
+      "get": {
+        "operationId": "get_api_apps_byId_storage",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/ticket": {
+      "post": {
+        "operationId": "post_api_apps_byId_ticket",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/unread/check": {
+      "post": {
+        "operationId": "post_api_apps_byId_unread_check",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/unread/config": {
+      "get": {
+        "operationId": "get_api_apps_byId_unread_config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/unread/events": {
+      "get": {
+        "operationId": "get_api_apps_byId_unread_events",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/apps/{id}/unread/locate": {
+      "post": {
+        "operationId": "post_api_apps_byId_unread_locate",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "应用列表"
+        ]
+      }
+    },
+    "/api/build": {
+      "get": {
+        "operationId": "get_api_build",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/public/community": {
+      "get": {
+        "operationId": "get_api_public_community",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/public/panel-config": {
+      "get": {
+        "operationId": "get_api_public_panel-config",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/public/version": {
+      "get": {
+        "operationId": "get_api_public_version",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/session/close": {
+      "post": {
+        "operationId": "post_api_session_close",
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "400": {
+            "description": "请求不合法"
+          },
+          "401": {
+            "description": "未登录"
+          },
+          "403": {
+            "description": "无权限"
+          },
+          "500": {
+            "description": "内部错误"
+          }
+        },
+        "security": [
+          {
+            "cookie": []
+          }
+        ],
+        "tags": [
+          "桌面"
+        ]
+      }
+    },
+    "/api/session/open": {
+      "post": {
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhoamiResponse"
+                }
+              }
+            },
+            "description": "登录成功"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "凭据错误"
+          }
+        },
+        "tags": [
+          "annotated"
+        ]
+      }
+    },
+    "/api/session/whoami": {
+      "get": {
+        "operationId": "whoami",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhoamiResponse"
+                }
+              }
+            },
+            "description": "当前会话"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "未登录"
+          }
+        },
+        "tags": [
+          "annotated"
+        ]
+      }
+    }
+  }
+}

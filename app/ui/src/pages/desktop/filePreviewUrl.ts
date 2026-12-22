@@ -10,11 +10,15 @@ export function buildFileViewUrl(id: string, name: string, scope: 'desktop' | 's
 }
 
 export function openFileViewInNewTab(id: string, name: string, scope: 'desktop' | 'shared' = 'desktop', edit = false): void {
-  const w = window.open(buildFileViewUrl(id, name, scope, edit), '_blank', 'noopener');
-  if (!w) {
-    // 浏览器拦截弹窗时降级为同标签页跳转，不让用户点了没反应
-    window.location.assign(buildFileViewUrl(id, name, scope, edit));
-  }
+  // 用 anchor 点击方式开新标签页：window.open(url, '_blank', 'noopener') 按规范恒返回 null，
+  // 会误判为被拦截而降级 window.location.assign，导致原页面也跟着跳转（v1.2.0-snapshot 实测问题）。
+  const a = document.createElement('a');
+  a.href = buildFileViewUrl(id, name, scope, edit);
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 export function shouldOpenFileViewInNewTab(kind: PreviewKind, size: number): boolean {

@@ -18,6 +18,9 @@
   - **在线编辑完整落地**（`docs/online-edit-design.md`）：三步安全保存管道（备份原件 → /tmp 暂存 → `mv -fT` 原子改名）、mtime+size 冲突乐观锁指纹（409 弹重载/强制覆盖/取消）、CodeMirror 6 懒加载编辑器（行号/语法高亮/查找替换/Ctrl+S）、UTF-8 严格解码与 GB18030 只读降级、CRLF/BOM 保真、未保存守卫、编辑历史（每文件 10 份自动轮转，支持恢复/下载/删除）。编辑入口分层适配客户形态（内置在线编辑兜底 / NAS 文件管理深链 / SMB 直挂），Office 等重型编辑借 NAS 编辑器补足。
   - **新标签页全屏预览 / 编辑**：新增 `/file-view` 独立路由与全屏布局；Office 文档与 >32MB 大文件点眼睛自动新标签页打开，普通文件弹窗也提供「新标签页打开」；全屏态继承在线编辑、历史回滚、未保存守卫（含 `beforeunload`）。
   - **Office 分层入口**：识别 doc/docx/xls/xlsx/ppt/pptx/odt/ods/odp/rtf；`GET /api/apps/{id}/host-dir` 支持 `?name=&scope=` 解析到具体文件深链，配置了 `ZW_HOST_FILEAPP_URL` 时可一键跳转 NAS 文件管理 / Office 应用编辑，未配置时提供下载本机编辑与 SMB/WebDAV 直挂引导，避免面板内直接改写二进制格式造成公式/样式失真。
+  - **打开方式映射**（`openModes`）：md=渲染（marked 沙箱 iframe）/文本编辑、html=网页（blob + sandbox 沙箱）/文本编辑、svg=图像/文本，其余文本=查看+编辑；预览头部分段按钮切换，默认取首选方式。
+  - **外部文件打开配置**（系统管理 → 运维 → 文件打开方式）：`GET/POST /api/admin/file-open-config` 持久化网页深链 / Mac SMB / Windows 模板（`{path}/{rel}/{name}` 占位符，http 模板自动 URL 编码），内置飞牛·万能编辑器 / 飞牛·系统文件管理 / Mac SMB / Windows 资源管理器一键预设；实探确认飞牛深链（文件管理 `#/trim.file-manager?path=`、万能编辑器 `app/all.editor/index.cgi?path=`，SPA 从 URL 参数唤起并直开对应文件）。`host-dir` 返回 `url/smb/win` 多候选，Office 预览页按客户端 OS 呈现入口，未配置时提示到系统管理配置；`ZW_HOST_FILEAPP_URL` 仍作 web 深链兜底。
+  - **修复新标签页双跳转**：`window.open(url,'_blank','noopener')` 恒返回 null 导致误判被拦截而 `location.assign`，原页面跟着跳转；改为锚点点击打开（详见 `docs/online-edit-design.md` 6.4）。
 
 **修复**
 

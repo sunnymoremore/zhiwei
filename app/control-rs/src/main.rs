@@ -31,6 +31,7 @@ mod docker_shared;
 mod docker_transfer;
 mod error;
 mod feedback;
+mod file_open;
 mod journal;
 mod link_prompt;
 mod llm;
@@ -113,6 +114,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/admin/shared-config",
             get(routes_ops::shared_config_get).post(routes_ops::shared_config_set),
+        )
+        .route(
+            "/api/admin/file-open-config",
+            get(routes_ops::file_open_config_get).post(routes_ops::file_open_config_set),
         )
         .route("/api/public/panel-config", get(routes_ops::panel_config_get))
         .route("/api/admin/panel-config", post(routes_ops::panel_config_set))

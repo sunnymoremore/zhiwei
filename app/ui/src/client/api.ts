@@ -309,8 +309,19 @@ const filesApi = {
       q.set('scope', scope);
     }
     const s = q.toString();
-    return sendRequest<{ path: string | null; url: string | null; dir: string | null }>(`/api/apps/${id}/host-dir${s ? `?${s}` : ''}`);
+    return sendRequest<{
+      path: string | null;
+      url: string | null;
+      smb: string | null;
+      win: string | null;
+      name: string | null;
+      dir: string | null;
+    }>(`/api/apps/${id}/host-dir${s ? `?${s}` : ''}`);
   },
+  fileOpenConfigGet: () =>
+    sendRequest<{ webTemplate: string; smbTemplate: string; fileTemplate: string; envFallback: boolean }>('/api/admin/file-open-config'),
+  fileOpenConfigSet: (cfg: { webTemplate: string; smbTemplate: string; fileTemplate: string }) =>
+    sendRequest<{ ok: boolean }>('/api/admin/file-open-config', { method: 'POST', body: JSON.stringify(cfg) }),
   sharedFiles: (id: string) =>
     sendRequest<{ files: { name: string; size: number; mtime: number }[]; enabled: boolean }>(`/api/apps/${id}/shared`),
   deleteFile: (id: string, name: string) => sendRequest(`/api/apps/${id}/storage?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),
