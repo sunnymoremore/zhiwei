@@ -56,13 +56,30 @@ pub async fn updates_latest(
 }
 
 /// POST /api/admin/panel/upgrade —— 一键升级面板（系统管理员）。
+/// 可选 body `{ "target": "x.y.z[-snapshot[.N]] }"：显式指定目标版本（快照 / 预发布预览）；
+/// 缺省走更新检查的 latest（正式版运行时只看得到正式版）。
 /// 拉新镜像 + 派生一次性 updater 容器，由后者停旧面板并用新镜像重建（数据 / 登录保留、失败自动回滚）。
 /// 立即返回；面板在数秒后自动重启，前端轮询 /api/public/version 等待新版本就绪。
 pub async fn panel_upgrade(
     State(_s): State<Arc<AppState>>,
     _admin: AdminUser,
+    body: Option<Json<Value>>,
 ) -> ApiResult<Json<crate::panel_upgrade::UpgradeStart>> {
-    crate::panel_upgrade::trigger()
+    let target = body.and_then(|Json(v)| {
+        v.get("target").and_then(|t| t.as_str()).map(String::from)
+    });
+    crate::panel_upgrade::trigger(target)
+        .await
+        .map(Json)
+        .map_err(ApiError::BadRequest)
+}
+
+/// POST /api/admin/panel/rollback-stable —— 回滚到升级前最近一次稳定版（snapshot 出问题时用，允许降级）。
+pub async fn panel_rollback_stable(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+) -> ApiResult<Json<crate::panel_upgrade::UpgradeStart>> {
+    crate::panel_upgrade::trigger_rollback_stable()
         .await
         .map(Json)
         .map_err(ApiError::BadRequest)
@@ -353,6 +370,41 @@ async fn shared_config_payload(s: &AppState) -> Value {
 }
 
 /// GET /api/admin/shared-config —— 共享文件库当前生效配置 + 各应用挂载实况。
+/// GET /api/admin/file-open-config —— 外部文件打开配置（系统管理员）。
+pub async fn file_open_config_get(State(_s): State<Arc<AppState>>, _admin: AdminUser) -> Json<Value> {
+    let cfg = crate::file_open::load();
+    let env_set = std::env::var("ZW_HOST_FILEAPP_URL").ok().is_some_and(|v| !v.trim().is_empty());
+    Json(json!({
+        "webTemplate": cfg.web_template,
+        "smbTemplate": cfg.smb_template,
+        "fileTemplate": cfg.file_template,
+        "envFallback": env_set,
+    }))
+}
+
+/// POST /api/admin/file-open-config —— 保存外部文件打开配置（系统管理员）。
+pub async fn file_open_config_set(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let get = |k: &str| {
+        body.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let cfg = crate::file_open::FileOpenConfig {
+        web_template: get("webTemplate"),
+        smb_template: get("smbTemplate"),
+        file_template: get("fileTemplate"),
+    };
+    crate::file_open::save(&cfg).map_err(ApiError::BadRequest)?;
+    crate::journal::append_panel("INFO", "外部文件打开配置已更新（网页深链 / Mac SMB / Windows 模板）");
+    Ok(Json(json!({ "ok": true })))
+}
+
 pub async fn shared_config_get(
     State(s): State<Arc<AppState>>,
     _admin: AdminUser,

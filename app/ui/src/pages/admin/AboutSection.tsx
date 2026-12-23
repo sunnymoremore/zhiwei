@@ -30,6 +30,8 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
   const [targetVersion, setTargetVersion] = useState('');
   const [autoUpgrade, setAutoUpgrade] = useState(false);
   const [showManual, setShowManual] = useState(false); // 手动命令兜底（展开）
+  const [showTarget, setShowTarget] = useState(false); // 指定版本升级（快照 / 预发布）
+  const [targetInput, setTargetInput] = useState('');
   const pollRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -79,7 +81,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
     try {
       const r = await api.checkUpdate();
       setInfo(r);
-      const rel = /^v?\d+\.\d+\.\d+$/.test(r.current);
+      const rel = /^v?\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)?$/.test(r.current);
       if (r.error) toast('检查失败：' + r.error, 'error');
       else if (r.hasUpdate) toast(`发现新版本 ${r.latest}`, 'ok');
       else if (!rel) toast(`最新发布 ${r.latest ?? '未知'}（当前为开发版）`, 'ok');
@@ -112,10 +114,10 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
           if (pollRef.current) window.clearInterval(pollRef.current);
           pollRef.current = null;
           setPhase('done');
-          setPhaseNote(`面板已升级到 ${v.current} 并重新就绪`);
+          setPhaseNote(`面板已切换到 ${v.current} 并重新就绪`);
           // 刷新版本信息
           api.getVersion().then(setInfo).catch(() => {});
-          toast(`升级完成：面板已更新到 ${v.current}`, 'ok');
+          toast(`已完成：面板当前为 ${v.current}`, 'ok');
           return;
         }
         // 版本端点可达但不是目标版本——可能仍在旧容器，继续等
@@ -152,6 +154,59 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
     }
   };
 
+  /** 指定版本升级（snapshot / 预发布唯一更新入口）：按确切 tag 拉镜像，不走更新检查，版本保护（不降级）仍在。 */
+  const startUpgradeTarget = async () => {
+    const target = targetInput.trim().replace(/^v/, '');
+    if (!target) return;
+    const ok = await confirm({
+      title: `升级面板到 ${target}？`,
+      body: `将按确切镜像 tag 拉取并重建面板（数据 / 登录保留，失败自动回滚）。snapshot / 预发布只能通过此手动入口更新，不会进入检查更新或自动升级。期间面板会中断约十几秒并自动重启，页面会等待其恢复。`,
+      confirmText: '开始升级',
+    });
+    if (!ok) return;
+    setPhase('starting');
+    setTargetVersion(target);
+    setPhaseNote(`正在拉取 ${target} 并派生升级容器…`);
+    try {
+      const r = await api.panelUpgrade(target);
+      if (!r.ok) throw new Error(r.message || '升级启动失败');
+      setPhase('restarting');
+      setPhaseNote('新镜像已就绪，面板即将重建重启…');
+      toast('升级已开始，正在等待面板重启…', 'info');
+      waitForRestart(target);
+    } catch (e: any) {
+      setPhase('failed');
+      setPhaseNote(e.message || '升级启动失败');
+      toast(e.message || '升级启动失败', 'error');
+    }
+  };
+
+  /** 回滚到升级前最近稳定版（仅当当前跑 snapshot 时显示）：允许降级，由后端读取升级历史。 */
+  const startRollbackStable = async () => {
+    const ok = await confirm({
+      title: '回滚到升级前的稳定版？',
+      body: '将按升级前记录的正式版镜像重建面板（允许降级，数据与登录保留；1.1.0 起 SQLite 主存 + JSON 镜像双写，无需还原数据）。期间面板会中断约十几秒并自动重启，页面会等待其恢复。',
+      confirmText: '开始回滚',
+    });
+    if (!ok) return;
+    setPhase('starting');
+    setTargetVersion('');
+    setPhaseNote('正在拉取升级前稳定版镜像并派生升级容器…');
+    try {
+      const r = await api.panelRollbackStable();
+      if (!r.ok) throw new Error(r.message || '回滚启动失败');
+      setPhase('restarting');
+      setPhaseNote('稳定版镜像已就绪，面板即将重建重启…');
+      toast('回滚已开始，正在等待面板重启…', 'info');
+      const idx = r.target.lastIndexOf(':');
+      waitForRestart(idx >= 0 ? r.target.slice(idx + 1) : r.target);
+    } catch (e: any) {
+      setPhase('failed');
+      setPhaseNote(e.message || '回滚启动失败');
+      toast(e.message || '回滚启动失败', 'error');
+    }
+  };
+
   const toggleAuto = async (next: boolean) => {
     const prev = autoUpgrade;
     setAutoUpgrade(next); // 乐观更新
@@ -166,7 +221,8 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
   };
 
   const upgrading = phase === 'starting' || phase === 'restarting' || phase === 'verifying';
-  const manualCmd = 'cd <部署目录> && docker compose pull panel && docker compose up -d --force-recreate panel';
+  const manualCmd = 'cd <部署目录> && docker compose pull panel && docker compose up -d --no-deps panel';
+  const manualSnapshotCmd = 'docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.0-snapshot && docker compose up -d --no-deps panel';
 
   const updateNote = !info?.hasUpdate
     ? ''
@@ -233,7 +289,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               >
                 {upgrading ? '升级中…' : '一键升级'}
               </button>
-              <label className="upgrade-auto" title="开启后，检测到新版本将在后台自动升级（仅正式版，开发版永不自动升级）">
+              <label className="upgrade-auto" title="开启后，检测到新正式版将在后台自动升级（仅正式版；开发版与 snapshot 永不自动升级，snapshot 只能手动指定确切版本）">
                 <input
                   type="checkbox"
                   checked={autoUpgrade}
@@ -242,26 +298,51 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
                 />
                 <span>自动升级</span>
               </label>
+              {isAdmin && !upgrading && info?.current?.includes('snapshot') && (
+                <button type="button" className="btn btn-small" onClick={() => void startRollbackStable()}>
+                  回滚到稳定版
+                </button>
+              )}
               <button type="button" className="g-link upgrade-manual-toggle" onClick={() => setShowManual((v) => !v)}>
                 {showManual ? '收起手动命令' : '手动命令'}
               </button>
             </div>
             {showManual && (
-              <div className="upgrade-cmd-line" style={{ marginTop: 10 }}>
-                <code>{manualCmd}</code>
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  onClick={() => {
-                    navigator.clipboard.writeText(manualCmd).then(
-                      () => toast('升级命令已复制', 'ok'),
-                      () => toast('复制失败，请手动选择命令', 'error'),
-                    );
-                  }}
-                >
-                  复制
-                </button>
-              </div>
+              <>
+                <div className="upgrade-cmd-line" style={{ marginTop: 10 }}>
+                  <code>{manualCmd}</code>
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    onClick={() => {
+                      navigator.clipboard.writeText(manualCmd).then(
+                        () => toast('升级命令已复制', 'ok'),
+                        () => toast('复制失败，请手动选择命令', 'error'),
+                      );
+                    }}
+                  >
+                    复制
+                  </button>
+                </div>
+                <div className="upgrade-cmd-line" style={{ marginTop: 8 }}>
+                  <code>{manualSnapshotCmd}</code>
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    onClick={() => {
+                      navigator.clipboard.writeText(manualSnapshotCmd).then(
+                        () => toast('确切版本拉取命令已复制', 'ok'),
+                        () => toast('复制失败，请手动选择命令', 'error'),
+                      );
+                    }}
+                  >
+                    复制
+                  </button>
+                </div>
+                <p className="group-foot" style={{ marginTop: 6 }}>
+                  检查更新 / 自动升级只认正式版；snapshot 等预发布需把确切 tag 填进 compose 镜像 pin 后执行上面的拉取命令，或用「指定版本升级」。
+                </p>
+              </>
             )}
           </div>
         )}
@@ -271,6 +352,36 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
             <span className="g-label">{checking ? '检查中…' : '检查更新'}</span>
             <span className="g-value">{info ? (info.checkedAt ? `上次 ${fmtDate(info.checkedAt)}` : '尚未检查') : ''}</span>
           </button>
+        )}
+        {isAdmin && (
+          showTarget ? (
+            <div className="upgrade-target" role="group" aria-label="指定版本升级">
+              <input
+                type="text"
+                value={targetInput}
+                placeholder="确切镜像 tag，如 1.2.0-snapshot.2"
+                disabled={upgrading}
+                onChange={(e) => setTargetInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter' && targetInput.trim() && !upgrading) void startUpgradeTarget(); }}
+              />
+              <button
+                type="button"
+                className="btn btn-small btn-primary"
+                disabled={upgrading || !targetInput.trim()}
+                onClick={() => void startUpgradeTarget()}
+              >
+                升级
+              </button>
+              <button type="button" className="g-link upgrade-manual-toggle" onClick={() => setShowTarget(false)}>
+                取消
+              </button>
+            </div>
+          ) : (
+            <button type="button" className="g-row g-link" disabled={upgrading} onClick={() => setShowTarget(true)}>
+              <span className="g-label">指定版本升级</span>
+              <span className="g-value">手动拉取确切 tag（含 snapshot）</span>
+            </button>
+          )
         )}
       </div>
       {(updateNote || (isAdmin && (outdatedInst > 0 || remoteNewer)) || info?.error || info?.source) && (

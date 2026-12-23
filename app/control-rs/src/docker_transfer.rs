@@ -10,6 +10,11 @@ use http_body_util::StreamBody;
 pub const TRANSFER_DIR: &str = "/config/Desktop";
 pub const SHARED_PATH: &str = "/shared";
 const UPLOAD_TMP_DIR: &str = "/config/.zw-upload";
+/// 在线编辑的历史备份目录：放在应用自身数据卷里，共享库目录保持干净，
+/// 且位于 TRANSFER_DIR/SHARED_PATH 的子目录——find -maxdepth 1 天然不可见。
+const BACKUP_DIR: &str = "/config/.zw-edit-backups";
+pub const EDIT_SAVE_LIMIT: u64 = 100 * 1024 * 1024; // 在线编辑单次保存上限 100MB（内置 Office 编辑器保存整份二进制文档；流式落盘不占内存）
+pub const EDIT_BACKUP_KEEP: usize = 10; // 每个文件保留最近 10 份历史
 pub const SHARED_DIR_ENV: &str = "ZW_SHARED_DIR";
 
 /// 面板是否配置了共享目录挂载（settings.sharedConfig 优先、ZW_SHARED_DIR env 兜底）。
@@ -369,21 +374,39 @@ pub async fn download_all_from_instance(container: &str) -> Result<FileDownload,
 /// 宿主数据目录 + NAS 文件管理深链（对齐 provision.appHostDataDir / hostFileAppUrl）。
 /// DATA_ROOT bind 型命名卷 → <DATA_ROOT>/volumes/<vol>；否则 null。
 pub async fn app_host_data_dir(volume_name: &str) -> Option<String> {
-    let root = std::env::var("ZW_DATA_ROOT").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())?;
-    // 卷名只允许安全字符（与 is_volume_name 一致），防路径穿越
+    // 优先 ZW_DATA_ROOT（bind 型命名卷：宿主目录 = {root}/{volume_name}，见 ensure_instance_volume）
+    if let Some(root) = std::env::var("ZW_DATA_ROOT").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        // 卷名只允许安全字符（与 is_volume_name 一致），防路径穿越
+        if !crate::docker_provision::is_volume_name(volume_name) {
+            return None;
+        }
+        // 与 ensure_instance_volume 一致：bind 型卷宿主目录 = {root}/{volume_name}
+        let dir = format!("{root}/{volume_name}");
+        // 目录真实存在才返回（Node 端 stat 后再返回）
+        let exists = tokio::task::spawn_blocking({
+            let dir = dir.clone();
+            move || std::path::Path::new(&dir).is_dir()
+        })
+        .await
+        .ok()
+        .unwrap_or(false);
+        if exists {
+            return Some(dir);
+        }
+    }
+    // 兜底：未设 ZW_DATA_ROOT 时应用卷是 Docker 普通命名卷，宿主路径以 local 驱动卷的
+    // Mountpoint 为准（如 /vol1/docker/volumes/<卷>/_data）——Docker API 返回的是
+    // 宿主上的真实路径，比猜测 docker 根目录可靠。仅信任 local 驱动。
     if !crate::docker_provision::is_volume_name(volume_name) {
         return None;
     }
-    let dir = format!("{root}/volumes/{volume_name}");
-    // 目录真实存在才返回（Node 端 stat 后再返回）
-    let exists = tokio::task::spawn_blocking({
-        let dir = dir.clone();
-        move || std::path::Path::new(&dir).is_dir()
-    })
-    .await
-    .ok()
-    .unwrap_or(false);
-    exists.then_some(dir)
+    match crate::docker_shared::docker().inspect_volume(volume_name).await {
+        Ok(v) if v.driver == "local" => {
+            let mp = v.mountpoint.trim_end_matches('/').to_string();
+            (mp.starts_with('/')).then_some(mp)
+        }
+        _ => None,
+    }
 }
 
 /// NAS 文件管理器深链（对齐 hostFileAppUrl：模板含 {path} 占位）。
@@ -391,6 +414,140 @@ pub fn host_file_app_url(path: &str, app_id: &str) -> Option<String> {
     let tpl = std::env::var("ZW_HOST_FILEAPP_URL").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())?;
     let url = tpl.replace("{path}", path).replace("{appId}", app_id);
     Some(url)
+}
+
+// ---------- 在线编辑：安全保存管道 + 冲突指纹 + 可回滚历史 ----------
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FileFingerprint {
+    pub mtime: i64,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct EditBackup {
+    pub ts: i64,
+    pub size: u64,
+}
+
+pub enum SaveError {
+    BadRequest(String),
+    Http(u16, String),
+    /// 冲突：expect 指纹与当前文件不符（None = 文件已被删除）
+    Conflict(Option<FileFingerprint>),
+}
+
+pub fn scope_dir(scope: &str) -> Result<&'static str, String> {
+    match scope {
+        "desktop" => Ok(TRANSFER_DIR),
+        "shared" => Ok(SHARED_PATH),
+        _ => Err("scope 不合法".into()),
+    }
+}
+
+fn backup_scope_dir(scope: &str) -> Result<String, String> {
+    match scope {
+        "desktop" => Ok(format!("{BACKUP_DIR}/desktop")),
+        "shared" => Ok(format!("{BACKUP_DIR}/shared")),
+        _ => Err("scope 不合法".into()),
+    }
+}
+
+fn backup_file_path(scope: &str, name: &str, ts: i64) -> Result<String, String> {
+    assert_safe_name(name)?;
+    Ok(format!("{}/{name}.bak-{ts}", backup_scope_dir(scope)?))
+}
+
+/// 当前文件指纹（stat 整数秒 mtime + size，与列表 %T@ 四舍五入口径一致）。
+pub async fn file_fingerprint(container: &str, scope: &str, name: &str) -> Option<FileFingerprint> {
+    if !safe_name(name) {
+        return None;
+    }
+    let dir = scope_dir(scope).ok()?;
+    let out = exec_capture(container, &["stat", "-c", "%Y|%s", "--", &format!("{dir}/{name}")], "root")
+        .await
+        .ok()?;
+    let (mtime, size) = out.trim().split_once('|')?;
+    Some(FileFingerprint { mtime: mtime.parse().ok()?, size: size.parse().ok()? })
+}
+
+/// 列出某文件的历史备份（按 ts 降序，仅读子目录，不污染文件列表）。
+pub async fn list_edit_backups(container: &str, scope: &str, name: &str) -> Result<Vec<EditBackup>, String> {
+    assert_safe_name(name)?;
+    let bdir = backup_scope_dir(scope)?;
+    let out = exec_capture(container, &["find", &bdir, "-maxdepth", "1", "-type", "f", "-printf", "%f\t%s\n"], "root").await?;
+    let prefix = format!("{name}.bak-");
+    let mut list: Vec<EditBackup> = out
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(2, '\t');
+            let file = parts.next()?;
+            let size = parts.next()?.parse().unwrap_or(0);
+            let ts = file.strip_prefix(&prefix)?.parse().ok()?;
+            Some(EditBackup { ts, size })
+        })
+        .collect();
+    list.sort_by(|a, b| b.ts.cmp(&a.ts));
+    Ok(list)
+}
+
+async fn rotate_backups(container: &str, scope: &str, name: &str, bdir: &str) {
+    if let Ok(list) = list_edit_backups(container, scope, name).await {
+        for old in list.iter().skip(EDIT_BACKUP_KEEP) {
+            let path = format!("{bdir}/{name}.bak-{}", old.ts);
+            let _ = exec_capture(container, &["rm", "-f", "--", &path], "root").await;
+        }
+    }
+}
+
+/// 安全保存：冲突指纹校验 → 备份原件 → 复用 put_file_stream（/tmp 暂存 + mv -fT 原子改名）→ 备份轮转。
+/// 任一步失败即清理临时件，正文绝不直接覆盖目标文件。
+pub async fn save_file_stream(
+    container: &str,
+    scope: &str,
+    name: &str,
+    expect: Option<FileFingerprint>,
+    total: u64,
+    body: impl futures_util::Stream<Item = Result<Bytes, String>> + Send + Unpin + 'static,
+) -> Result<(), SaveError> {
+    assert_safe_name(name).map_err(SaveError::BadRequest)?;
+    let dir = scope_dir(scope).map_err(SaveError::BadRequest)?;
+    let bdir = backup_scope_dir(scope).map_err(SaveError::BadRequest)?;
+    let cur = file_fingerprint(container, scope, name).await;
+    if let Some(expect) = expect {
+        match cur {
+            None => return Err(SaveError::Conflict(None)),
+            Some(c) if c != expect => return Err(SaveError::Conflict(Some(c))),
+            _ => {}
+        }
+    }
+    // 备份原件：失败不阻断保存（磁盘满时仍允许用户尝试写回），但成功时保证可回滚
+    if let Some(_) = cur {
+        let ts = chrono::Utc::now().timestamp_millis();
+        let bak = format!("{bdir}/{name}.bak-{ts}");
+        let _ = exec_capture(container, &["mkdir", "-p", &bdir], "root").await;
+        let _ = exec_capture(container, &["cp", "-p", "--", &format!("{dir}/{name}"), &bak], "root").await;
+    }
+    put_file_stream(container, dir, name, total, body)
+        .await
+        .map_err(|(code, msg)| SaveError::Http(code, msg))?;
+    rotate_backups(container, scope, name, &bdir).await;
+    Ok(())
+}
+
+/// 流式下载某份历史备份（供「下载旧版本」入口）。
+pub async fn download_edit_backup(container: &str, scope: &str, name: &str, ts: i64) -> Result<FileDownload, String> {
+    stream_regular_file(container, &backup_file_path(scope, name, ts)?).await
+}
+
+/// 从历史备份恢复：把备份内容按安全保存管道写回（会先备份当前版本，恢复本身亦可再回滚）。
+pub async fn restore_edit_backup(container: &str, scope: &str, name: &str, ts: i64) -> Result<(), SaveError> {
+    let dl = download_edit_backup(container, scope, name, ts).await.map_err(SaveError::BadRequest)?;
+    save_file_stream(container, scope, name, None, dl.size, dl.stream).await
+}
+
+/// 删除单份历史备份。
+pub async fn delete_edit_backup(container: &str, scope: &str, name: &str, ts: i64) -> Result<(), String> {
+    exec_capture(container, &["rm", "-f", "--", &backup_file_path(scope, name, ts)?], "root").await.map(|_| ())
 }
 
 #[cfg(test)]
@@ -401,5 +558,16 @@ mod tests {
         assert!(!base.contains('/'), "tar 项名必须无路径分隔: {base}");
         assert!(base.starts_with("part-"));
         assert_eq!(stage, format!("/tmp/{base}"));
+    }
+
+    #[test]
+    fn edit_backup_paths_scope_isolated_and_safe() {
+        let desktop = super::backup_file_path("desktop", "a.txt", 123).unwrap();
+        let shared = super::backup_file_path("shared", "a.txt", 123).unwrap();
+        assert!(desktop.starts_with("/config/.zw-edit-backups/desktop/"));
+        assert!(shared.starts_with("/config/.zw-edit-backups/shared/"));
+        assert!(desktop.ends_with("/a.txt.bak-123"));
+        assert!(super::backup_file_path("desktop", "../evil", 1).is_err());
+        assert!(super::backup_file_path("other", "a.txt", 1).is_err());
     }
 }

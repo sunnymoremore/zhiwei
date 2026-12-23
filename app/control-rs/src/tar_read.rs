@@ -214,6 +214,111 @@ pub fn scan_archive(
     scan_reader(&mut reader, on_entry)
 }
 
+/// 逐条目解包 tar/tar.gz 流到目标目录（普通文件与目录；符号链接/设备等特殊条目跳过并回调）。
+/// 路径穿越防护：条目名逃出目标目录即报错中止（目标目录先清空由调用方负责）。
+/// 与 scan_reader 复用同一套头解析逻辑（PAX/长名/ustar prefix）；scan_reader 只扫元数据，
+/// 本函数还要写数据体，故独立成环（结构对齐，改头解析时需两边同步）。
+pub fn extract_reader<R: Read>(
+    r: &mut R,
+    dest: &std::path::Path,
+    on_entry: &mut dyn FnMut(&TarEntry) -> Result<(), String>,
+) -> Result<usize, String> {
+    let mut count = 0usize;
+    let mut carry_pax = std::collections::HashMap::<String, String>::new();
+    let mut long_name: Option<String> = None;
+    let mut long_link: Option<String> = None;
+    let dest = dest.canonicalize().unwrap_or_else(|_| dest.to_path_buf());
+    loop {
+        let mut header = [0u8; BLOCK];
+        if !read_block(r, &mut header)? {
+            break; // 干净 EOF
+        }
+        if header.iter().all(|&b| b == 0) {
+            break; // 尾部零块
+        }
+        if !checksum_matches(&header) {
+            return Err("不是有效的 tar 包（或文件已损坏）".to_string());
+        }
+        let typeflag = if header[156] == 0 { b'0' } else { header[156] };
+        let size = decode_number(&header[124..136])?;
+        let linkname = nul_string(&header[157..257]);
+
+        if typeflag == b'x' || typeflag == b'g' || typeflag == b'L' || typeflag == b'K' {
+            if size > 8 * 1024 * 1024 {
+                return Err("tar 扩展头过大（文件可能已损坏）".to_string());
+            }
+            let mut body = vec![0u8; size as usize];
+            let padded = ((size as usize + BLOCK - 1) / BLOCK) * BLOCK;
+            let mut pad_buf = vec![0u8; padded - size as usize];
+            if !read_block(r, &mut body)? { return Err("压缩包不完整".to_string()); }
+            if !pad_buf.is_empty() && !read_block(r, &mut pad_buf)? { return Err("压缩包不完整".to_string()); }
+            match typeflag {
+                b'x' => carry_pax = parse_pax_records(&body)?,
+                b'L' => long_name = Some(nul_string(&body)),
+                b'K' => long_link = Some(nul_string(&body)),
+                _ => {}
+            }
+            continue;
+        }
+
+        let magic = &header[257..263];
+        let base = nul_string(&header[0..100]);
+        let mut name = if magic == b"ustar\0" {
+            let prefix = nul_string(&header[345..500]);
+            if prefix.is_empty() { base } else { format!("{prefix}/{base}") }
+        } else { base };
+        if let Some(p) = carry_pax.get("path") { name = p.clone(); }
+        else if let Some(l) = &long_name { name = l.clone(); }
+        let mut ln = linkname;
+        if let Some(p) = carry_pax.get("linkpath") { ln = p.clone(); }
+        else if let Some(l) = &long_link { ln = l.clone(); }
+
+        carry_pax.clear();
+        long_name = None;
+        long_link = None;
+
+        let segs: Vec<&str> = name.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
+        if segs.contains(&"..") || (typeflag == b'1' && ln.split('/').any(|x| x == "..")) {
+            return Err(format!("压缩包里有越出目标目录的路径（{name}），已拒绝"));
+        }
+        let entry = TarEntry { name: name.clone(), typeflag, size, linkname: ln };
+        on_entry(&entry)?;
+        count += 1;
+
+        let has_data = !(typeflag == b'5' || typeflag == b'2' || typeflag == b'1' || typeflag == b'3' || typeflag == b'4' || typeflag == b'6');
+        let data_len = if has_data { size } else { 0 };
+        let target = dest.join(name.replace('\\', "/"));
+        if typeflag == b'5' {
+            std::fs::create_dir_all(&target).map_err(|e| format!("创建目录 {} 失败：{e}", target.display()))?;
+        } else if has_data {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("创建目录 {} 失败：{e}", parent.display()))?;
+            }
+            let mut out = std::fs::File::create(&target).map_err(|e| format!("创建文件 {} 失败：{e}", target.display()))?;
+            let mut remaining = data_len as usize;
+            let mut buf = vec![0u8; 256 * 1024];
+            while remaining > 0 {
+                let step = remaining.min(buf.len());
+                if !read_block(r, &mut buf[..step])? { return Err("压缩包不完整（数据区提前结束）".to_string()); }
+                std::io::Write::write_all(&mut out, &buf[..step]).map_err(|e| format!("写出 {} 失败：{e}", target.display()))?;
+                remaining -= step;
+            }
+        }
+
+        let total = data_len as usize + ((BLOCK - data_len as usize % BLOCK) % BLOCK);
+        let mut remaining = total;
+        let mut scratch = [0u8; 8192];
+        while remaining > 0 {
+            let step = remaining.min(scratch.len());
+            if !read_block(r, &mut scratch[..step])? {
+                return Err("压缩包不完整（数据区提前结束）".to_string());
+            }
+            remaining -= step;
+        }
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -15,19 +15,45 @@ pub fn panel_version() -> String {
         .to_string()
 }
 
-// ---------- semver 元组（对齐 core/semver.ts） ----------
+// ---------- semver 元组（对齐 core/semver.ts，扩展 prerelease） ----------
 pub type SemverTuple = (u32, u32, u32);
 
-/// 解析 "v1.2.3" / "1.2.3" 为元组；不完整 x.y.z 返回 None。
-fn to_triplet(raw: &str) -> Option<SemverTuple> {
+/// 全序版本：(base 三元组, prerelease 序号)。
+/// `1.2.3` -> ((1,2,3), None)；`1.2.3-snapshot` -> ((1,2,3), Some(0))；`1.2.3-snapshot.2` -> ((1,2,3), Some(2))。
+/// prerelease 只认 `-名字[.序号]` 形态，序号取最后一段数字（无则 0）；其余形态视为非版本号。
+pub(crate) fn parse_version(raw: &str) -> Option<(SemverTuple, Option<u32>)> {
     let t = raw.trim();
     let t = t.strip_prefix('v').unwrap_or(t);
-    let mut it = t.split('.');
+    let (base, pre) = match t.find('-') {
+        Some(i) => (&t[..i], Some(&t[i + 1..])),
+        None => (t, None),
+    };
+    let mut it = base.split('.');
     let a: u32 = it.next()?.parse().ok()?;
     let b: u32 = it.next()?.parse().ok()?;
     let c: u32 = it.next()?.parse().ok()?;
-    if it.next().is_some() { return None; } // 多余段（如 1.2.3.4 / 1.2.3-beta）
-    Some((a, b, c))
+    if it.next().is_some() { return None; } // 多余段（如 1.2.3.4）
+    let pre_num = pre.map(|p| {
+        p.rsplit('.')
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0)
+    });
+    Some(((a, b, c), pre_num))
+}
+
+/// 全序比较（semver 语义）：先比 base；base 相等时 正式版 > prerelease，
+/// 两个 prerelease 按序号比（snapshot.2 > snapshot.1 > snapshot）。
+/// 负 / 零 / 正。
+pub(crate) fn compare_full(a: &(SemverTuple, Option<u32>), b: &(SemverTuple, Option<u32>)) -> i32 {
+    let base = compare_versions(a.0, b.0);
+    if base != 0 { return base; }
+    match (a.1, b.1) {
+        (None, None) => 0,
+        (None, Some(_)) => 1,  // 正式版 > prerelease：1.2.0 > 1.2.0-snapshot
+        (Some(_), None) => -1,
+        (Some(x), Some(y)) => (x as i64 - y as i64).signum() as i32,
+    }
 }
 
 /// 比较两个元组：负 / 零 / 正。
@@ -37,17 +63,37 @@ fn compare_versions(a: SemverTuple, b: SemverTuple) -> i32 {
         + (a.2 as i64 - b.2 as i64).signum() as i32
 }
 
-/// tags 里最大的完整 x.y.z，忽略 latest / x / x.y 等。
-fn pick_best(tags: &[String]) -> Option<String> {
-    let mut best: Option<SemverTuple> = None;
+/// tags 里最大的**正式版** tag：snapshot / rc / beta 等 prerelease 一律排除。
+/// 返回裸版本号（拉镜像 / UI 展示都用它）；不做格式化改写之外的处理。
+fn pick_best_stable(tags: &[String]) -> Option<String> {
+    let mut best: Option<(SemverTuple, String)> = None;
     for t in tags {
-        if let Some(v) = to_triplet(t) {
-            if best.map_or(true, |b| compare_versions(v, b) > 0) {
-                best = Some(v);
-            }
+        let Some((base, pre)) = parse_version(t) else { continue };
+        if pre.is_some() {
+            continue; // 检查更新 / 自动更新永不命中预发布 tag
+        }
+        if best.as_ref().map_or(true, |(b, _)| compare_versions(base, *b) > 0) {
+            best = Some((base, t.trim().trim_start_matches('v').to_string()));
         }
     }
-    best.map(|(a, b, c)| format!("{a}.{b}.{c}"))
+    best.map(|(_, tag)| tag)
+}
+
+/// 解析「检查更新 / 自动更新」的目标与 has_update：只认正式版，无论当前运行的是正式版还是快照。
+/// 快照迭代与首次引导到快照一律走显式指定版本升级，不进入自动发现链路。
+fn resolve_update(tags: &[String], current: &str) -> (Option<String>, bool) {
+    let cur_full = parse_version(current);
+    let dev = cur_full.is_none();
+    let latest = pick_best_stable(tags);
+    let has_update = if dev {
+        latest.is_some()
+    } else {
+        match (latest.as_deref().and_then(parse_version), cur_full) {
+            (Some(l), Some(c)) => compare_full(&l, &c) > 0,
+            _ => false,
+        }
+    };
+    (latest, has_update)
 }
 
 // ---------- ReleaseInfo（对齐 Node ReleaseInfo 接口） ----------
@@ -64,7 +110,7 @@ pub struct ReleaseInfo {
 }
 
 fn is_dev() -> bool {
-    to_triplet(&panel_version()).is_none()
+    parse_version(&panel_version()).is_none()
 }
 
 // 镜像命名空间与 registry：由 ZW_WECHAT_IMAGE 推导（面板与应用镜像同账号同源）。
@@ -214,7 +260,8 @@ pub fn version_info() -> ReleaseInfo {
     }
 }
 
-/// 立即检查更新（并发去重）：查询 GHCR/Docker Hub tag，取最大 semver。
+/// 立即检查更新（并发去重）：查询 GHCR/Docker Hub tag，取最大**正式版** semver。
+/// snapshot 等预发布 tag 永不进入检查更新 / 自动更新结果（当前跑快照时同样如此）。
 pub async fn check_for_update() -> ReleaseInfo {
     // 并发去重：同一时刻只有一个检查在跑，其余共享结果。
     let cell = {
@@ -242,14 +289,8 @@ pub async fn check_for_update() -> ReleaseInfo {
     if let Some(t) = &hub { if !t.is_empty() { tags.extend(t.clone()); sources.push("dockerhub"); } }
     if let Some(t) = &ghcr { if !t.is_empty() { tags.extend(t.clone()); sources.push("ghcr"); } }
 
-    let latest_bare = pick_best(&tags);
-    let cur_t = to_triplet(&current);
-    let latest_t = latest_bare.as_deref().and_then(to_triplet);
-    let has_update = if dev {
-        latest_t.is_some()
-    } else {
-        matches!((latest_t, cur_t), (Some(l), Some(c)) if compare_versions(l, c) > 0)
-    };
+    // 无论当前跑正式版还是快照，自动发现只认正式版；快照升级必须显式指定版本。
+    let (latest_bare, has_update) = resolve_update(&tags, &current);
     let error = if tags.is_empty() {
         let src = if sources.is_empty() { "Docker Hub / GHCR".to_string() } else { sources.join("+") };
         Some(format!("无法连接镜像仓库（{src}）"))
@@ -287,21 +328,68 @@ mod tests {
 
     #[test]
     fn semver_parse_and_compare() {
-        assert_eq!(to_triplet("v1.2.3"), Some((1, 2, 3)));
-        assert_eq!(to_triplet("1.2.3"), Some((1, 2, 3)));
-        assert_eq!(to_triplet("latest"), None);
-        assert_eq!(to_triplet("1.2"), None);
-        assert_eq!(to_triplet("1.2.3-beta"), None);
-        assert!(compare_versions((2, 0, 0), (1, 9, 9)) > 0);
-        assert!(compare_versions((1, 2, 2), (1, 2, 3)) < 0);
-        assert_eq!(compare_versions((1, 2, 3), (1, 2, 3)), 0);
+        assert_eq!(parse_version("v1.2.3").map(|(t, _)| t), Some((1, 2, 3)));
+        assert_eq!(parse_version("1.2.3").map(|(t, _)| t), Some((1, 2, 3)));
+        assert_eq!(parse_version("latest"), None);
+        assert_eq!(parse_version("1.2"), None);
+        // prerelease 解析
+        assert_eq!(parse_version("1.2.3-snapshot"), Some(((1, 2, 3), Some(0))));
+        assert_eq!(parse_version("1.2.3-snapshot.2"), Some(((1, 2, 3), Some(2))));
+        assert_eq!(parse_version("1.2.3-rc.1"), Some(((1, 2, 3), Some(1))));
+        assert_eq!(parse_version("1.2.3.4"), None);
+        // 全序比较：正式版 > 同 base prerelease；prerelease 按序号
+        let snap0 = parse_version("1.2.0-snapshot").unwrap();
+        let snap2 = parse_version("1.2.0-snapshot.2").unwrap();
+        let rel = parse_version("1.2.0").unwrap();
+        let old = parse_version("1.1.0").unwrap();
+        assert!(compare_full(&rel, &snap0) > 0);
+        assert!(compare_full(&snap2, &snap0) > 0);
+        assert!(compare_full(&snap0, &rel) < 0);
+        assert_eq!(compare_full(&rel, &rel), 0);
+        assert!(compare_full(&rel, &old) > 0);
     }
 
     #[test]
-    fn pick_best_ignores_short_tags() {
-        let tags = vec!["latest".to_string(), "1.2.0".to_string(), "v1.10.0".to_string(), "1.9.9".to_string(), "x".to_string()];
-        assert_eq!(pick_best(&tags), Some("1.10.0".to_string()));
-        assert_eq!(pick_best(&[]), None);
+    fn pick_best_stable_ignores_short_and_prerelease_tags() {
+        let tags = vec![
+            "latest".to_string(), "1.2.0".to_string(), "v1.10.0".to_string(),
+            "1.9.9".to_string(), "x".to_string(), "2.0.0-snapshot".to_string(),
+            "2.0.0-snapshot.9".to_string(), "1.11.0-rc.1".to_string(), "1.12.0-beta".to_string(),
+        ];
+        assert_eq!(pick_best_stable(&tags), Some("1.10.0".to_string()));
+        assert_eq!(pick_best_stable(&[]), None);
+        // 只有 snapshot 时无正式版可发现
+        assert_eq!(pick_best_stable(&["1.2.0-snapshot".into(), "1.2.0-snapshot.3".into()]), None);
+    }
+
+    #[test]
+    fn resolve_update_never_returns_snapshot() {
+        let tags = vec![
+            "1.1.0".to_string(), "1.2.0".to_string(), "1.3.0-snapshot".to_string(),
+            "1.3.0-snapshot.7".to_string(), "latest".to_string(),
+        ];
+        // 正式版运行：只看到正式版 1.2.0
+        assert_eq!(resolve_update(&tags, "1.1.0"), (Some("1.2.0".to_string()), true));
+        assert_eq!(resolve_update(&tags, "1.2.0"), (Some("1.2.0".to_string()), false));
+        // 快照运行：仓库里的 1.3.0-snapshot / .7 永不被发现；这里唯一更高的是正式版 1.2.0
+        // （semver 下 1.2.0 > 1.2.0-snapshot），且自动更新仍被 auto_eligible 拦住，不会自动执行。
+        assert_eq!(resolve_update(&tags, "1.2.0-snapshot"), (Some("1.2.0".to_string()), true));
+        assert_eq!(resolve_update(&tags, "1.2.0-snapshot.3"), (Some("1.2.0".to_string()), true));
+        // 更高的正式版发布后，快照运行也只看到正式版，snapshot 仍不可见
+        let tags2 = vec!["1.2.0-snapshot".into(), "1.3.0".into(), "1.4.0-snapshot.2".into()];
+        assert_eq!(resolve_update(&tags2, "1.2.0-snapshot"), (Some("1.3.0".to_string()), true));
+        // 只有 snapshot 的仓库，快照运行不会报告任何更新
+        assert_eq!(
+            resolve_update(&["1.2.0-snapshot".into(), "1.2.0-snapshot.9".into()], "1.2.0-snapshot"),
+            (None, false),
+        );
+        // dev 构建同样只认正式版
+        assert_eq!(resolve_update(&tags, "dev"), (Some("1.2.0".to_string()), true));
+        // 仓库只有快照时，dev 也不报告有更新
+        assert_eq!(
+            resolve_update(&["1.2.0-snapshot".into()], "dev"),
+            (None, false),
+        );
     }
 
     #[test]

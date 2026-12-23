@@ -562,6 +562,132 @@ export function fileKind(name: string): FileKind {
   }
   return 'file';
 }
+
+// 在线预览/编辑能力分类（纯前端按扩展名判断，与后端无关）：
+// image 用 <img> 直连下载端点即可；text 走 fetch 解码并支持在线编辑保存（原名重传覆盖）；
+// pdf / video / audio 走同源 inline 端点或 Blob URL（下载端点默认 octet-stream+attachment，?inline=1 给准确 MIME）；
+// office 走新标签页全屏页 + NAS 文档应用/本机 Office 分层入口（见 docs/online-edit-design.md）。
+export type PreviewKind = 'image' | 'text' | 'pdf' | 'office' | 'video' | 'audio' | 'none';
+export const PREVIEW_OFFICE_EXT = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf'];
+const PREVIEW_IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'];
+const PREVIEW_TEXT_EXT = [
+  'txt',
+  'md',
+  'csv',
+  'log',
+  'json',
+  'conf',
+  'ini',
+  'yaml',
+  'yml',
+  'xml',
+  'html',
+  'htm',
+  'js',
+  'mjs',
+  'ts',
+  'tsx',
+  'jsx',
+  'py',
+  'sh',
+  'bat',
+  'css',
+  'java',
+  'c',
+  'cpp',
+  'h',
+  'go',
+  'rs',
+  'sql',
+  'toml',
+  'env',
+  'properties',
+  'srt',
+  'vtt',
+];
+const PREVIEW_VIDEO_EXT = ['mp4', 'webm', 'm4v', 'mov'];
+const PREVIEW_AUDIO_EXT = ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'];
+export function previewKind(name: string): PreviewKind {
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  if (PREVIEW_IMAGE_EXT.includes(ext)) return 'image';
+  if (ext === 'pdf') return 'pdf';
+  if (PREVIEW_OFFICE_EXT.includes(ext)) return 'office';
+  if (PREVIEW_TEXT_EXT.includes(ext)) return 'text';
+  if (PREVIEW_VIDEO_EXT.includes(ext)) return 'video';
+  if (PREVIEW_AUDIO_EXT.includes(ext)) return 'audio';
+  return 'none';
+}
+
+// 按扩展名映射「打开方式」清单（第一位为默认方式）：
+// - md → 渲染预览（marked 沙箱 iframe，禁脚本）/ 文本编辑；
+// - html/htm → 网页渲染（blob + sandbox 沙箱 iframe，脚本跑在 opaque origin）/ 文本编辑；
+// - svg → 图像预览 / 文本编辑（svg 本身是 XML 文本）；
+// - 其余文本 → 文本查看 / 编辑；图片 / PDF / 音视频 → 内联预览；Office → 外部编辑器分层入口。
+export type OpenMode = 'view' | 'render' | 'web' | 'text';
+const OPEN_MODE_LABEL: Record<OpenMode, string> = { view: '预览', render: '渲染', web: '网页', text: '文本' };
+export function openModeLabel(m: OpenMode): string {
+  return OPEN_MODE_LABEL[m];
+}
+export function openModes(name: string): OpenMode[] {
+  const ext = name.split('.').pop()?.toLowerCase() || '';
+  if (ext === 'md' || ext === 'markdown') return ['render', 'text'];
+  if (ext === 'html' || ext === 'htm') return ['web', 'text'];
+  if (ext === 'svg') return ['view', 'text'];
+  switch (previewKind(name)) {
+    case 'image':
+    case 'pdf':
+    case 'video':
+    case 'audio':
+    case 'office':
+      return ['view'];
+    case 'text':
+      return ['text'];
+    default:
+      return [];
+  }
+}
+
+// 在线编辑保真：UTF-8 严格解码、非 UTF-8 降级 GB18030 只读预览（绝不静默改写编码）；
+// 记录 BOM 与 CRLF/LF/CR 并在保存时原样写回。
+export type TextEncoding = 'utf-8' | 'gb18030';
+export type LineEnding = 'LF' | 'CRLF' | 'CR';
+export interface DecodedText {
+  encoding: TextEncoding;
+  lineEnding: LineEnding;
+  bom: boolean;
+  editable: boolean;
+  text: string; // 已剥离 BOM、统一为 \n 的编辑器文本
+}
+
+export function decodeTextPreserving(buf: ArrayBuffer): DecodedText {
+  const bytes = new Uint8Array(buf);
+  const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  const body = bom ? bytes.subarray(3) : bytes;
+  if (body.includes(0)) throw new Error('该文件是二进制内容，请下载后查看');
+  let encoding: TextEncoding = 'utf-8';
+  let raw: string;
+  try {
+    raw = new TextDecoder('utf-8', { fatal: true }).decode(body);
+  } catch {
+    encoding = 'gb18030';
+    raw = new TextDecoder('gb18030').decode(body);
+  }
+  const lineEnding: LineEnding = raw.includes('\r\n') ? 'CRLF' : raw.includes('\r') ? 'CR' : 'LF';
+  return {
+    encoding,
+    lineEnding,
+    bom,
+    editable: encoding === 'utf-8',
+    text: raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n'),
+  };
+}
+
+export function encodeTextPreserving(text: string, meta: Pick<DecodedText, 'lineEnding' | 'bom'>): Blob {
+  const eol = meta.lineEnding === 'CRLF' ? '\r\n' : meta.lineEnding === 'CR' ? '\r' : '\n';
+  const body = new TextEncoder().encode(text.replace(/\n/g, eol));
+  if (!meta.bom) return new Blob([body]);
+  return new Blob([new Uint8Array([0xef, 0xbb, 0xbf]), body]);
+}
 export const FILE_KIND_ICON: Record<FileKind, ReactNode> = {
   image: <IcImage size={20} />,
   video: <IcVideo size={20} />,

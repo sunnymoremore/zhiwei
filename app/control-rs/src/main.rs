@@ -31,6 +31,7 @@ mod docker_shared;
 mod docker_transfer;
 mod error;
 mod feedback;
+mod file_open;
 mod journal;
 mod link_prompt;
 mod llm;
@@ -63,6 +64,7 @@ mod routes_instances;
 mod routes_instances_admin;
 mod routes_link;
 mod routes_ops;
+mod office_editor;
 mod routes_readonly;
 mod routes_volume;
 mod sessions;
@@ -106,6 +108,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/feedback/issue", post(routes_feedback::issue))
         .route("/api/admin/openapi.json", get(routes_ops::openapi))
         .route("/api/admin/panel/upgrade", post(routes_ops::panel_upgrade))
+        .route("/api/admin/panel/rollback-stable", post(routes_ops::panel_rollback_stable))
         .route("/api/admin/panel/upgrade-result", get(routes_ops::panel_upgrade_result))
         .route("/api/admin/panel/auto-upgrade", get(routes_ops::panel_auto_upgrade_get).post(routes_ops::panel_auto_upgrade_set))
         .route("/api/admin/inspect", get(routes_ops::inspect))
@@ -113,6 +116,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/admin/shared-config",
             get(routes_ops::shared_config_get).post(routes_ops::shared_config_set),
         )
+        .route(
+            "/api/admin/file-open-config",
+            get(routes_ops::file_open_config_get).post(routes_ops::file_open_config_set),
+        )
+        // 内置 Office 编辑器（插件式安装；状态/安装入口挂在文件库面板的「打开方式」区）
+        .route("/api/admin/office-editor", get(office_editor::editor_status))
+        .route("/api/admin/office-editor/install", post(office_editor::editor_install))
+        .route("/api/admin/office-editor/jobs/{job}", get(office_editor::editor_job))
         .route("/api/public/panel-config", get(routes_ops::panel_config_get))
         .route("/api/admin/panel-config", post(routes_ops::panel_config_set))
         .route("/api/admin/feature-flags", get(routes_ops::feature_flags_get))
@@ -189,10 +200,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/apps/{id}/shared", get(routes_desktop::shared_list))
         .route("/api/apps/{id}/export-file", get(routes_desktop::export_file))
         .route("/api/apps/{id}/shared-file", get(routes_desktop::shared_file).delete(routes_desktop::shared_file_delete))
+        .route("/api/apps/{id}/save-file", post(routes_desktop::save_file))
+        .route("/api/apps/{id}/save-shared-file", post(routes_desktop::save_shared_file))
+        .route("/api/apps/{id}/edit-backups", get(routes_desktop::edit_backups_list))
+        .route("/api/apps/{id}/edit-backup-file", get(routes_desktop::edit_backup_file).delete(routes_desktop::edit_backup_file_delete))
+        .route("/api/apps/{id}/edit-backups/restore", post(routes_desktop::edit_backups_restore))
         .route("/api/apps/{id}/export-all", get(routes_desktop::export_all))
         .route("/api/apps/{id}/pilot/beat", post(routes_desktop::pilot_beat))
         .route("/api/apps/{id}/pilot", get(routes_desktop::pilot_get))
         .route("/api/apps/{id}//pilot", get(routes_desktop::pilot_get))
+        .route("/api/apps/{id}/pilot/viewers", get(routes_desktop::pilot_viewers))
         .route("/api/apps/{id}/pilot/grab", post(routes_desktop::pilot_grab))
         // 前端 controlTake 调 /pilot/take（强制接管，语义同 grab）；Node 也只有 grab，故 take→grab 别名。
         .route("/api/apps/{id}/pilot/take", post(routes_desktop::pilot_grab))
@@ -259,6 +276,34 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // http://{containerName}:3000。注册为显式路由，故不再被 ServeDir SPA 回退吞掉（修"打开应用变嵌套"）。
         .route("/remote/{id}", any(routes_remote::remote_proxy))
         .route("/remote/{id}/{*rest}", any(routes_remote::remote_proxy))
+        // 内置 Office 编辑器（ranuts/document 静态站点，AGPL-3.0；部署到 web-dist/editor/）：
+        // /editor → 308 到 /editor/（编辑器资源是相对路径 ./assets/*，必须挂在目录 URL 下才能命中
+        // /editor/assets/*，否则解析到根路径被 SPA 回退劫持成 text/html）；/editor/* 静态文件由 SPA ServeDir 直接命中。
+        .route(
+            "/editor",
+            get(|uri: axum::http::Uri| async move {
+                let q = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
+                axum::response::Redirect::to(&format!("/editor/{q}"))
+            }),
+        )
+        .route(
+            "/editor/",
+            get({
+                let ui_dir = std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string());
+                let entry = std::path::PathBuf::from(&ui_dir).join("editor/editor.html");
+                move || editor_entry(entry.clone())
+            }),
+        )
+        // OnlyOffice X2T 转换 worker 用根绝对路径 `/sdkjs/common/wasm/x2t/x2t.worker.js` 创建
+        // （编辑器 bundle 硬编码），不挂 /editor 前缀；不路由会落到 SPA 回退返回 text/html，
+        // worker 实例化报 "X2T module failed to instantiate: worker error"。直出 editor/sdkjs。
+        .nest_service(
+            "/sdkjs",
+            {
+                let ui_dir = std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string());
+                tower_http::services::ServeDir::new(std::path::PathBuf::from(&ui_dir).join("editor/sdkjs"))
+            },
+        )
         // /api 未匹配 → JSON 404（避免把 SPA index.html 当 JSON 返回，误导前端调试）。
         .route("/api/{*path}", axum::routing::any(api_not_found))
         .with_state(state)
@@ -273,6 +318,20 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // 旧 SW 又锁死旧 index.html → 用户刷新也拿不到新前端。入口一律 no-cache（协商校验），
         // 带 hash 的 /assets/* immutable 长缓存；/api 与 /remote 反代透传不在此处置缓存头。
         .layer(middleware::from_fn(cache_headers))
+        // 静态/接口响应 gzip 压缩（编辑器 app.js 2.1MB→480KB、code.js 1.2MB→226KB、中文字体
+        // 10MB→6MB：远程隧道下裸传是加载慢的主因）。注意层级：本层在 cache_headers 外侧，
+        // 响应路径上 cache_headers 先跑——① /remote 大文件下载由其插入 NoCompress 标记，
+        // 压缩层看到标记即跳过（否则 gzip 整个下载白白烧 CPU）；② .br 的 Content-Encoding
+        // 先设置，tower-http 见已有编码头也自动跳过不二次压缩。字体等 octet-stream 参与压缩。
+        .layer({
+            use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate as _};
+            tower_http::compression::CompressionLayer::new().compress_when(
+                SkipNoCompress
+                    .and(DefaultPredicate::new())
+                    .and(NotForContentType::const_new("video/"))
+                    .and(NotForContentType::const_new("audio/")),
+            )
+        })
         // 全局安全闸（对齐 Node onRequest 钩子，最外层）：①应用隔离子网来源 403；
         // ②Host 白名单/DNS-rebind 全局生效（此前只护 /remote，/api 裸奔可被 rebind 读数据）。
         // 同时计算"真实客户端 IP"（可信代理解析 XFF）插入扩展，供登录限速使用。
@@ -420,39 +479,132 @@ async fn normalize_slashes(mut req: axum::extract::Request, next: middleware::Ne
     next.run(req).await
 }
 
+/// ZW_UI_DIR 环境变量在多个 router 构建测试中临时覆盖，必须串行化（进程级全局态）。
+pub static UI_DIR_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// GET /editor —— 内置 Office 编辑器入口（ranuts/document，静态站点部署于 {ZW_UI_DIR}/editor/）。
+/// 以面板同源 iframe 承载：文件经 /file-view 用 document:open-buffer 注入，保存经 document:saved
+/// 写回面板接口，全程不依赖 NAS 应用深链与 FN Connect 边缘代理（远程可用）。
+async fn editor_entry(entry: std::path::PathBuf) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    match tokio::fs::read(&entry).await {
+        Ok(bytes) => (
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (
+            axum::http::StatusCode::NOT_FOUND,
+            "内置 Office 编辑器未安装：请到 系统管理 → 文件 → 内置 Office 编辑器 点击下载安装",
+        )
+            .into_response(),
+    }
+}
+
 /// 静态缓存头：`/assets/*`（文件名含内容 hash）→ immutable；其余静态路径（含 SPA 回退的
 /// /login、/i/:id 等 HTML）→ no-cache；/api、/remote 原样放行。
+/// 压缩豁免标记：cache_headers 给 /remote（容器大文件下载反代）响应插入，
+/// 压缩层（外层）据此跳过，避免对整个下载做无谓的 gzip 烧 CPU。
+#[derive(Clone, Copy)]
+struct NoCompress;
+
+/// 压缩谓词：响应带 NoCompress 标记（/remote 下载）则跳过。
+#[derive(Clone)]
+struct SkipNoCompress;
+
+impl tower_http::compression::Predicate for SkipNoCompress {
+    fn should_compress<B>(&self, res: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        res.extensions().get::<NoCompress>().is_none()
+    }
+}
+
 async fn cache_headers(req: Request, next: middleware::Next) -> Response {
-    let path = req.uri().path();
+    let path = req.uri().path().to_string();
     let passthrough = path.starts_with("/api/") || path.starts_with("/remote/");
-    let is_asset = path.starts_with("/assets/");
+    let is_editor = path == "/editor" || path.starts_with("/editor/");
+    // 编辑器静态资源（web-apps/sdkjs/fonts/dictionaries 等大体积 JS/wasm/字体）走长缓存：
+    // 远程隧道下单文件可达 2MB，每次打开数百个请求逐个 revalidate 是加载慢的主因。
+    // 文件名不带 hash，但只在插件重装时才会变更（重装后浏览器强刷一次即可）；
+    // 入口 HTML（editor.html、web-apps */index.html）保持 no-cache 协商校验。
+    let is_editor_static = (path.starts_with("/editor/") || path.starts_with("/sdkjs/"))
+        && !path.ends_with(".html")
+        && path != "/editor/"
+        && !path.ends_with('/');
+    let is_asset = path.starts_with("/assets/") || path.starts_with("/editor/assets/");
     let mut resp = next.run(req).await;
     if passthrough {
+        if path.starts_with("/remote/") {
+            resp.extensions_mut().insert(NoCompress);
+        }
         return resp;
     }
     let value = if is_asset {
         "public, max-age=31536000, immutable"
+    } else if is_editor_static {
+        "public, max-age=2592000"
     } else {
         "no-cache"
     };
     if let Ok(v) = HeaderValue::from_str(value) {
         resp.headers_mut().insert(header::CACHE_CONTROL, v);
     }
+    // 内置编辑器跨源隔离（wasm 线程需要 SharedArrayBuffer）：
+    // - 顶层导航文档（/editor、/editor/、/file-view）：COOP=same-origin + COEP=require-corp。
+    // - /editor 前缀的所有响应：COEP 父文档嵌套 iframe（navigable）即使同源也必须自带 COEP 头，
+    //   否则内层 OnlyOffice iframe（web-apps/**）被 ERR_BLOCKED_BY_RESPONSE 拦截（实测仅补
+    //   CORP 无效）；给全部 /editor/* 响应统一加 COEP=require-corp + CORP=same-origin，
+    //   资源与文档一并通过检查且不影响 SAB 继承。
+    let is_editor_scope = path == "/editor" || path.starts_with("/editor/") || path.starts_with("/sdkjs/");
+    let needs_coi = path == "/editor" || path == "/editor/" || path == "/file-view";
+    if is_editor_scope {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("cross-origin-embedder-policy"),
+            HeaderValue::from_static("require-corp"),
+        );
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+    }
+    if needs_coi {
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("cross-origin-opener-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+        resp.headers_mut().insert(
+            axum::http::HeaderName::from_static("cross-origin-embedder-policy"),
+            HeaderValue::from_static("require-corp"),
+        );
+    }
+    // 编辑器分发的 x2t.wasm.br 实为 gzip（魔数 1f 8b，分发包命名误导），且客户端 fetch 后
+    // 直接把响应体喂给 WebAssembly.instantiateStreaming、不做任何解压；官方站点靠 CDN 声明
+    // Content-Encoding 让浏览器透明解码。这里对同款文件声明 gzip，浏览器自动解出 wasm 原始字节。
+    if is_editor_scope && path.ends_with(".br") {
+        resp.headers_mut().insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static("gzip"),
+        );
+    }
     // 面板 SPA 的 CSP（对齐 Node helmet securityHeaders；/api、/remote 反代透传不套）：
     // 限定脚本/样式/图片/连接来源，frame-ancestors 'self' 防跨站嵌套面板。
     // 注意容器内页面（/remote iframe）由 KasmVNC 自带头控制，此处不动。
-    if resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|ct| ct.starts_with("text/html"))
-        .unwrap_or(false)
+    // /editor* 自带 meta CSP（含 wasm-unsafe-eval），跳过面板 CSP 以免取交集后拦掉 wasm。
+    if !is_editor
+        && resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.starts_with("text/html"))
+            .unwrap_or(false)
     {
         resp.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_static(
                 "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-                 img-src 'self' data: blob:; media-src blob:; worker-src blob:; frame-src 'self'; \
+                 img-src 'self' data: blob:; media-src blob:; worker-src blob:; frame-src 'self' blob:; \
                  connect-src 'self' ws: wss:; frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
             ),
         );
@@ -833,8 +985,47 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    async fn editor_entry_serves_html_with_coi() {
+        // /editor → editor.html（未部署时 404 提示），且必须带跨源隔离头（wasm 线程依赖）；
+        // 面板 CSP 不得套在编辑器 HTML 上（其自带 meta CSP 含 wasm-unsafe-eval，交集会拦 wasm）。
+        let _ui_lock = UI_DIR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ui = std::env::temp_dir().join(format!("zw-rs-ui-ed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ui);
+        std::fs::create_dir_all(ui.join("editor")).unwrap();
+        std::fs::write(ui.join("editor/editor.html"), "<html>doc-editor</html>").unwrap();
+        std::fs::write(ui.join("index.html"), "<html><body>zhiwei-spa</body></html>").unwrap();
+        std::env::set_var("ZW_UI_DIR", &ui);
+        let app = build_router(test_state("spa"));
+        std::env::remove_var("ZW_UI_DIR");
+        let resp = app.clone().oneshot(
+            Request::builder().uri("/editor/").body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(axum::http::HeaderName::from_static("cross-origin-opener-policy")).and_then(|v| v.to_str().ok()),
+            Some("same-origin"),
+        );
+        assert_eq!(
+            resp.headers().get(axum::http::HeaderName::from_static("cross-origin-embedder-policy")).and_then(|v| v.to_str().ok()),
+            Some("require-corp"),
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        assert!(std::str::from_utf8(&body).unwrap().contains("doc-editor"));
+        // /file-view 顶层页面同样要隔离（iframe 才能拿到 SharedArrayBuffer）。
+        let resp2 = app.oneshot(
+            Request::builder().uri("/file-view?app=x&name=y").body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(resp2.status(), StatusCode::OK);
+        assert_eq!(
+            resp2.headers().get(axum::http::HeaderName::from_static("cross-origin-embedder-policy")).and_then(|v| v.to_str().ok()),
+            Some("require-corp"),
+        );
+    }
+
+    #[tokio::test]
     async fn spa_fallback_serves_index_html() {
         // 非 /api 路径 → ServeDir 服务静态文件；SPA 未命中文件回退 index.html。
+        let _ui_lock = UI_DIR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ui = std::env::temp_dir().join(format!("zw-rs-ui-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ui);
         std::fs::create_dir_all(&ui).unwrap();
@@ -905,6 +1096,94 @@ mod integration_tests {
         ).await.unwrap();
         assert_ne!(resp.status(), StatusCode::UNAUTHORIZED, "上传路由鉴权回归：cookie 有效仍 401");
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn edit_endpoints_require_login_and_reject_bad_params() {
+        // 在线编辑 6 端点：未登录一律 401；带有效 cookie 但应用不存在 → 404（鉴权顺序正确）。
+        let app = build_router(test_state("edit401"));
+        let cases: [(&str, &str); 6] = [
+            ("POST", "/api/apps/abc123/save-file?name=a.txt"),
+            ("POST", "/api/apps/abc123/save-shared-file?name=a.txt"),
+            ("GET", "/api/apps/abc123/edit-backups?name=a.txt"),
+            ("GET", "/api/apps/abc123/edit-backup-file?name=a.txt&ts=1"),
+            ("POST", "/api/apps/abc123/edit-backups/restore?name=a.txt&ts=1"),
+            ("DELETE", "/api/apps/abc123/edit-backup-file?name=a.txt&ts=1"),
+        ];
+        for (method, uri) in cases {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{method} {uri} 未登录必须 401");
+        }
+        let cookie = login_cookie(&app, "test-secret-pw").await;
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/apps/abc123/edit-backups?name=a.txt")
+                    .header("cookie", &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "有效 cookie + 不存在应用应过鉴权门（can_open 拒绝）");
+        // 非法 ts 应先返回 400（参数校验在找实例之后，故用已种应用测试）
+        let (state, _path) = test_state_apps("editquery");
+        let app2 = build_router(state);
+        let cookie2 = login_cookie(&app2, "test-secret-pw").await;
+        let resp = app2
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/apps/seed-app/edit-backup-file?name=a.txt&ts=notanumber")
+                    .header("cookie", &cookie2)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn inline_preview_and_host_file_deeplink_guards() {
+        // 内联预览端点同样受登录门禁；host-dir 按文件深链拒绝路径穿越参数。
+        let (state, _path) = test_state_apps("inlinepreview");
+        let app = build_router(state);
+        let cookie = login_cookie(&app, "test-secret-pw").await;
+        for uri in [
+            "/api/apps/seed-app/export-file?name=a.pdf&inline=1",
+            "/api/apps/seed-app/shared-file?name=a.pdf&inline=1",
+        ] {
+            let r = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{uri} 未登录必须 401");
+        }
+        for uri in [
+            "/api/apps/seed-app/host-dir?name=../etc/passwd",
+            "/api/apps/seed-app/host-dir?name=a.docx&scope=../",
+        ] {
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header(COOKIE, &cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{uri} 非法路径参数必须 400");
+        }
     }
 
     #[tokio::test]

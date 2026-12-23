@@ -474,6 +474,8 @@ mod drift_tests {
 
     #[test]
     fn drift_detect_missing_and_ok() {
+        // 共享配置是进程级全局态：持锁串行，避免与其它涉共享配置的并行测试互相覆盖
+        let _g = crate::docker_shared::SHARED_CFG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 共享未配置 → 无预期=无漂移（静默）
         std::env::remove_var("ZW_SHARED_DIR");
         crate::docker_shared::set_shared_override(crate::docker_shared::SharedCfg { dir: None, isolation: None, ro: None });

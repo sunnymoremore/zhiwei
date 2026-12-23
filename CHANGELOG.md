@@ -2,15 +2,52 @@
 
 本项目以首个公开版本开始记录变更；此前的内部迭代不再逐条列出。
 
-## [1.2.0] - 开发中（snapshot）
+## [1.2.0] - 2026-12-23
+
+- **多端抢占改为确认制（12-23）**：同一应用仍只在一处显示桌面（单链接机制不变），但新页面打开前先查询当前 viewer 列表——有「别人」在看时弹窗列出（用户名/设备/已打开时长/已冻结旧窗口数），由用户点「在这里显示（接管）」才连接；「暂不打开」则本页停留在提示卡、不踢对方。预检完成前 iframe 保持 about:blank（否则首帧就带桌面地址连上去，变成「先踢人再弹窗」），预检失败自动回退旧行为（连接时服务端按单链接接管）。同时修复 Rust 移植遗漏：VNC 接管时补调 `pilot::mark_superseded`，被接管的旧页面 3s 轮询即可收到 superseded，正常显示「已在别处打开」冻结提示卡并可一键重连（此前旧页面只能冻在最后一帧、重连被 409）。新增 `GET /api/apps/{id}/pilot/viewers`，`remote_viewers` 登记补充设备标签与打开时间。
+- **接管一键直达（12-23）**：被顶替页的冻结卡点「在这里继续使用」后不再弹「正在其他窗口显示」二次确认——该点击已是明确的接管动作，写入 sessionStorage 意图标记后整页重载，预检读标记直接放行连接（服务端按单链接正常接管旧窗口），放行即清除标记避免残留导致下次静默跳过确认。修复点：`id` 切换复位 effect 在首次挂载也会执行，复位改为读意图而非置 null，防止 probing→showVnc 后预检重跑时意图被抹掉、二次确认又弹出的回归。
+- **文件送入会话防重与 Office 标签页关闭修复（12-23）**：「送入当前会话」按 `(应用, 目录, 文件名)` 加 1.5s 防重，弱网连点或缓存旧页面重复请求不再把同一文件送两份进聊天输入框；`/file-view` 关闭时直接 `window.close()`（若浏览器拒绝仅显示关闭态提示），不再 `navigate('/i/:id')` 把编辑器标签页变成第二个工作台抢占 VNC 通道。
+- **外网 Office 打开修复与文件库收口（12-23）**：
+  - 反代 / 动态隧道域名（如 `*.zw6658.cn`）加入 `ZW_ALLOWED_HOSTS` 白名单后，外网 `/editor/`、`/sdkjs/**` 与字体资源不再被静默 400 拒绝；PWA Service Worker 的 `navigateFallbackDenylist` 补 `/file-view`、`/editor`、`/sdkjs` 并提升 precache 版本，消除外网旧缓存返回失效 JS chunk 导致卡「正在打开文件…」的问题。
+  - 文件库移除「在文件管理打开」外部深链入口（依赖内置 Office 内核，不再跳转 NAS 应用）；文件面板头部按钮单行不换行；README 中英文同步补充「聊天文件永不丢失」「文件随时随地在线查看编辑」两项核心优势与外网访问/排障说明。
+- **Office 打开消除闪现**：/file-view 判定内置编辑器可用性期间改为加载占位，不再先渲染「万能编辑器 / SMB / 下载」旧打开方式页再跳转；编辑器状态栏加载阶段显示「正在打开文件…」。
+- **定时发送搜索定位修正**：AT 控件树搜索候选排除「搜索网络结果 / 收藏 / 公众号 / 文章」等非会话分区及文章型行名，避免命中同名资讯项点进资讯搜索页导致发送取消（12-23 早间事故）。
+- **打开提速二期**：编辑器中文字体（application/octet-stream，单枚 10-17MB）此前被压缩谓词排除裸传，现改为按响应标记豁免——/remote 大文件下载由 cache_headers 插 NoCompress 标记跳过压缩（gzip 层移至 cache_headers 外侧），字体等静态资源正常压缩（10.4MB→6.2MB）；实测冷打开资源收尾 9.3s→热缓存 3.9s。外部编辑器深链配置（文件打开方式）下线：内置 OnlyOffice 内核已覆盖 docx/xlsx/pptx/pdf，文件库入口改为「Office 编辑」，系统管理仅保留内置编辑器开关/安装。
+- **编辑器加载提速**：静态/接口响应 gzip 压缩（编辑器 app.js 2.1MB→480KB、code.js 1.2MB→226KB，已带编码头的响应自动跳过）；编辑器静态资源（web-apps/sdkjs/fonts 等，文件名不带 hash）加 30 天长缓存，入口 HTML 保持 no-cache——远程隧道下首开后二次打开大幅加速。系统管理「文件」页加回「文件预览与编辑」区（内置 Office 编辑器开关/安装 + 外部编辑器深链），与文件库「打开方式」入口等价。
+- **内置 Office 编辑器（插件式）**：集成开源 ranuts/document（OnlyOffice 本地 wasm 版）。docx/xlsx/pptx/pdf 等在浏览器内直接编辑保存，局域网与远程一致可用，不再依赖 NAS 应用深链。文件库 →「打开方式」一键下载安装（约 430MB 静态资源）+ 启用开关；/file-view 对 Office 文件内嵌编辑器（open-buffer 注入、保存回传安全保存管道含冲突指纹）；/editor 与 /file-view 加 COOP/COEP 跨源隔离头；EDIT_SAVE_LIMIT 10MB→100MB。端到端已验证（Playwright 真浏览器：docx 渲染 + 保存接口 200）。
+- **文件打开配置移位**：「打开方式」（外部编辑器深链配置）从系统管理移到文件库面板顶部「打开方式」入口。
+
+**修复**
+
+- **内置编辑器三处启动阻断**（逐一定位、真浏览器复现验证）：
+  1. **嵌套 iframe 被 COEP 拦截**：COEP=require-corp 父文档下嵌套 iframe（navigable）即使同源也必须自带 COEP 头，内层 OnlyOffice（`/editor/web-apps/**`）被 `ERR_BLOCKED_BY_RESPONSE` 拦截（仅补 CORP 无效）。现 `/editor` 前缀全部响应统一带 COEP=require-corp + CORP=same-origin，SAB 继承不受影响。
+  2. **X2T 转换 worker 路径落空**：编辑器 bundle 硬编码根绝对路径 `/sdkjs/common/wasm/x2t/x2t.worker.js`（不挂 /editor 前缀），不路由则落到 SPA 回退返回 text/html，报 "X2T module failed to instantiate: worker error"。新增 `/sdkjs` nest_service 直出 `editor/sdkjs`。
+  3. **wasm 魔数错误**：分发包 `x2t.wasm.br` 实为 gzip（魔数 1f 8b）且客户端 fetch 后直接喂 `instantiateStreaming`、不解压（官方站靠 CDN 声明 Content-Encoding 透明解码）。对 `.br` 响应声明 `Content-Encoding: gzip`，浏览器自动解出 wasm。
+- **document:ready 竞态**：编辑器的 ready 事件挂在 window load 上，而其 message 监听在异步初始化后才注册；缓存命中时 load 先到，ready 永远不发出、页面"挂死"。前端改为 `document:get-state` 轮询握手（处理器可响应即就绪）+ 单次 open-buffer（重发会被 "Document open superseded" 取消在途打开）+ 45s 超时重试（≤3 次）+ 就绪超时报错。
 
 **变更**
 
-- **发布模式改为「版本分支 + 快照」**：新版本分支一律从 `main` 切出（`vx.y.z`），在该分支上开发打磨，正式发布后 `--no-ff` 合回 `main`；正式 tag 用裸版本号、一经发布永不覆盖。流程详见 `RELEASE.md`。
+- **发布模式改为「版本分支 + 快照」**：新版本分支一律从 `main` 切出（`vx.y.z`），在该分支上开发打磨，正式发布后 `--no-ff` 合回 `main`；正式 tag 用裸版本号、一经发布永不覆盖。
 - **新增 snapshot（预发布）支持**，迭代期不再需要同版本覆盖发布：
   - 镜像可推 `x.y.z-snapshot[.N]` tag，**可反复覆盖**；semver 语义 `x.y.z-snapshot < x.y.z`，同 base 快照按序号递增。
-  - 运行正式版的面板看不到任何快照（更新检查 / 自动升级只跟正式版，不受快照干扰）；运行快照的面板能发现更高的 `snapshot.N` 与同 base 正式版，一键升级 / 自动升级即可跟进。
-  - 关于页新增「**指定版本升级**」入口，`POST /api/admin/panel/upgrade` 支持可选 `{"target": "x.y.z-snapshot.2"}` 显式指定目标 tag——用于从正式版首次引导到快照；版本保护（拒绝降级 / 重复升级）对快照同样生效。
+  - **检查更新 / 自动升级只认正式版**：无条件排除所有预发布 tag，运行在 snapshot 时同样不发现任何 snapshot；自动升级额外要求当前版与目标版均为正式版，未指定目标的一键升级不回退 `:latest`。
+  - **snapshot 只能通过手动确切版本更新**：关于页「指定版本升级」或 `POST /api/admin/panel/upgrade` body `{"target": "x.y.z-snapshot.2"}` 按确切 tag 精确拉取镜像；也可在 compose 中 pin 确切 tag 后 `docker compose pull panel && docker compose up -d --no-deps panel`。版本保护（拒绝降级 / 重复升级）对快照同样生效。
+  - **snapshot 回滚保障与跨版本数据迁移**：升级前记录最近正式版镜像 + 6 个 JSON 文档快照（保留 3 份）；snapshot 升级失败优先自动回滚到稳定版，另有关于页「回滚到稳定版」/ `POST /api/admin/panel/rollback-stable` 显式降级入口。1.0.0 直跳 1.2.0 自动完成 JSON→SQLite 迁移（Node 遗留库隔离、哈希水印防回滚增量丢失），详见 `docs/upgrade-data-migration.md`。
+- **文件库深化：通用在线预览与文本编辑**：
+  - 文件列表的预览（眼睛）按钮移到行首，且从"仅图片"扩展为图片 / 文本 / PDF / 音视频统一在线预览（fetch + Blob URL 实现，cookie 鉴权不受 octet-stream 下载头影响，后端零改动）；文本类支持在线编辑并保存（原名重新上传覆盖，复用既有上传端点）。
+  - 私有目录与跨应用共享区的文件行均支持预览 / 编辑；预览设上限（文本 1MB、PDF 50MB、音视频 200MB），超限或二进制文件提示下载查看。
+  - **在线编辑完整落地**（`docs/online-edit-design.md`）：三步安全保存管道（备份原件 → /tmp 暂存 → `mv -fT` 原子改名）、mtime+size 冲突乐观锁指纹（409 弹重载/强制覆盖/取消）、CodeMirror 6 懒加载编辑器（行号/语法高亮/查找替换/Ctrl+S）、UTF-8 严格解码与 GB18030 只读降级、CRLF/BOM 保真、未保存守卫、编辑历史（每文件 10 份自动轮转，支持恢复/下载/删除）。编辑入口分层适配客户形态（内置在线编辑兜底 / NAS 文件管理深链 / SMB 直挂），Office 等重型编辑借 NAS 编辑器补足。
+  - **新标签页全屏预览 / 编辑**：新增 `/file-view` 独立路由与全屏布局；Office 文档与 >32MB 大文件点眼睛自动新标签页打开，普通文件弹窗也提供「新标签页打开」；全屏态继承在线编辑、历史回滚、未保存守卫（含 `beforeunload`）。
+  - **Office 分层入口**：识别 doc/docx/xls/xlsx/ppt/pptx/odt/ods/odp/rtf；`GET /api/apps/{id}/host-dir` 支持 `?name=&scope=` 解析到具体文件深链，配置了 `ZW_HOST_FILEAPP_URL` 时可一键跳转 NAS 文件管理 / Office 应用编辑，未配置时提供下载本机编辑与 SMB/WebDAV 直挂引导，避免面板内直接改写二进制格式造成公式/样式失真。
+  - **打开方式映射**（`openModes`）：md=渲染（marked 沙箱 iframe）/文本编辑、html=网页（blob + sandbox 沙箱）/文本编辑、svg=图像/文本，其余文本=查看+编辑；预览头部分段按钮切换，默认取首选方式。
+  - **外部文件打开配置**（系统管理 → 运维 → 文件打开方式）：`GET/POST /api/admin/file-open-config` 持久化网页深链 / Mac SMB / Windows 模板（`{path}/{rel}/{name}` 占位符，http 模板自动 URL 编码），内置飞牛·万能编辑器 / 飞牛·系统文件管理 / Mac SMB / Windows 资源管理器一键预设；实探确认飞牛深链（文件管理 `#/trim.file-manager?path=`、万能编辑器 `app/all.editor/index.cgi?path=`，SPA 从 URL 参数唤起并直开对应文件）。`host-dir` 返回 `url/smb/win` 多候选，Office 预览页按客户端 OS 呈现入口，未配置时提示到系统管理配置；`ZW_HOST_FILEAPP_URL` 仍作 web 深链兜底。
+  - **修复新标签页双跳转**：`window.open(url,'_blank','noopener')` 恒返回 null 导致误判被拦截而 `location.assign`，原页面跟着跳转；改为锚点点击打开（详见 `docs/online-edit-design.md` 6.4）。
+  - **用户页新增「管理员账号」卡片**：主管理员的用户名此前无处可改（成员列表只列 `role!=admin`），现在系统管理 → 用户页可直接改名（接口本就支持所有账号，会话绑 userId 改名不掉登录）。
+
+**修复**
+
+- PDF 在线预览空白 / 强制下载：下载端点固定 `application/octet-stream` + `Content-Disposition: attachment`，导致 `res.blob()` 得到的 blob 类型为 `application/octet-stream`，浏览器内置 PDF 查看器拒绝渲染；同时 SPA CSP `frame-src 'self'` 拦截 `blob:` iframe。现 `export-file` / `shared-file` 支持 `?inline=1` 按扩展名返回准确 MIME 与 `Content-Disposition: inline`，CSP 同步放行 `blob:` frame，PDF / 图片 / 音视频统一改为同源内联直连（不再整文件读入内存生成 Blob URL）。
+- **Office 外链深链 not found**：`host-dir` 宿主路径口径错误——数据卷容器内挂 `/config`，desktop 文件误拼成「卷挂载点 + config/Desktop/文件」（多一层 `config/`），shared 误拼「卷挂载点 + /shared」（/shared 实为独立 bind）；万能编辑器因此打不开文件。现 desktop 取 `TRANSFER_DIR` 去 `/config` 前缀（`Desktop`），shared 取 `/shared` 的 bind 源（未配置共享优雅降级），详见 `docs/online-edit-design.md` 6.8。
 
 ## [1.1.0] - 2026-12-21
 

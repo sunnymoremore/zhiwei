@@ -53,7 +53,12 @@ const sessionApi = {
   checkUpdate: () => sendRequest<ReleaseInfo>('/api/admin/updates/latest', { method: 'POST' }),
 
   // One-click panel self-upgrade (external updater container; panel auto-restarts)
-  panelUpgrade: () => sendRequest<UpgradeStart>('/api/admin/panel/upgrade', { method: 'POST' }),
+  panelUpgrade: (target?: string) =>
+    sendRequest<UpgradeStart>('/api/admin/panel/upgrade', {
+      method: 'POST',
+      ...(target ? { body: JSON.stringify({ target }) } : {}),
+    }),
+  panelRollbackStable: () => sendRequest<UpgradeStart>('/api/admin/panel/rollback-stable', { method: 'POST' }),
   panelUpgradeResult: () => sendRequest<UpgradeResultState | null>('/api/admin/panel/upgrade-result'),
   autoUpgradeGet: () => sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade'),
   autoUpgradeSet: (enabled: boolean) =>
@@ -142,7 +147,9 @@ const appsApi = {
   rebuildApp: (id: string) => sendRequest<{ ok: boolean }>(`/api/admin/apps/${id}/rebuild`, { method: 'POST' }),
   // 共享库挂载管理：一键挂载全部（串行，失败继续，返回汇总）
   rebuildAllApps: () =>
-    sendRequest<{ total: number; ok: string[]; failed: { id: string; error: string }[] }>('/api/admin/apps/rebuild-all', { method: 'POST' }),
+    sendRequest<{ total: number; ok: string[]; failed: { id: string; error: string }[] }>('/api/admin/apps/rebuild-all', {
+      method: 'POST',
+    }),
   // Single-app upgrade: async (the backend registers it and returns immediately); poll upgradeStatus().upgradingIds until the id disappears.
   upgradeApp: (id: string) => sendRequest<{ ok: boolean; started: boolean }>(`/api/admin/apps/${id}/pull-update`, { method: 'POST' }),
   // App image upgrade status (which apps lag behind the latest local image, whether the remote has a newer version, per-app and batch upgrade progress).
@@ -265,7 +272,63 @@ const filesApi = {
   downloadFileUrl: (id: string, name: string) => `/api/apps/${id}/export-file?name=${encodeURIComponent(name)}`,
   downloadAllUrl: (id: string) => `/api/apps/${id}/export-all`,
   sharedFileUrl: (id: string, name: string) => `/api/apps/${id}/shared-file?name=${encodeURIComponent(name)}`,
-  hostDir: (id: string) => sendRequest<{ path: string | null; url: string | null }>(`/api/apps/${id}/host-dir`),
+  // 在线编辑安全保存（后端：备份→临时文件→原子改名；携带 expect 指纹触发 409 冲突保护）
+  saveTextFile: (
+    id: string,
+    name: string,
+    text: Blob,
+    scope: 'desktop' | 'shared' = 'desktop',
+    expect?: { mtime: number; size: number },
+  ) => {
+    const q = new URLSearchParams({ name });
+    if (expect) {
+      q.set('expect_mtime', String(expect.mtime));
+      q.set('expect_size', String(expect.size));
+    }
+    const path = scope === 'shared' ? `/api/apps/${id}/save-shared-file` : `/api/apps/${id}/save-file`;
+    return sendRawFile(`${path}?${q}`, text);
+  },
+  editBackups: (id: string, name: string, scope: 'desktop' | 'shared') =>
+    sendRequest<{ backups: { ts: number; size: number }[] }>(
+      `/api/apps/${id}/edit-backups?name=${encodeURIComponent(name)}&scope=${scope}`,
+    ),
+  editBackupUrl: (id: string, name: string, ts: number, scope: 'desktop' | 'shared') =>
+    `/api/apps/${id}/edit-backup-file?name=${encodeURIComponent(name)}&scope=${scope}&ts=${ts}`,
+  restoreEditBackup: (id: string, name: string, ts: number, scope: 'desktop' | 'shared') =>
+    sendRequest<{ ok: boolean }>(`/api/apps/${id}/edit-backups/restore?name=${encodeURIComponent(name)}&scope=${scope}&ts=${ts}`, {
+      method: 'POST',
+    }),
+  deleteEditBackup: (id: string, name: string, ts: number, scope: 'desktop' | 'shared') =>
+    sendRequest<{ ok: boolean }>(`/api/apps/${id}/edit-backup-file?name=${encodeURIComponent(name)}&scope=${scope}&ts=${ts}`, {
+      method: 'DELETE',
+    }),
+  hostDir: (id: string, name?: string, scope: 'desktop' | 'shared' = 'desktop') => {
+    const q = new URLSearchParams();
+    if (name) {
+      q.set('name', name);
+      q.set('scope', scope);
+    }
+    const s = q.toString();
+    return sendRequest<{
+      path: string | null;
+      url: string | null;
+      smb: string | null;
+      win: string | null;
+      name: string | null;
+      dir: string | null;
+    }>(`/api/apps/${id}/host-dir${s ? `?${s}` : ''}`);
+  },
+  fileOpenConfigGet: () =>
+    sendRequest<{ webTemplate: string; smbTemplate: string; fileTemplate: string; envFallback: boolean }>('/api/admin/file-open-config'),
+  fileOpenConfigSet: (cfg: { webTemplate: string; smbTemplate: string; fileTemplate: string }) =>
+    sendRequest<{ ok: boolean }>('/api/admin/file-open-config', { method: 'POST', body: JSON.stringify(cfg) }),
+  // 内置 Office 编辑器（ranuts/document 插件式安装）
+  officeEditorStatus: () => sendRequest<{ installed: boolean; image: string }>('/api/admin/office-editor'),
+  officeEditorInstall: () => sendRequest<{ job: string }>('/api/admin/office-editor/install', { method: 'POST' }),
+  officeEditorJob: (job: string) =>
+    sendRequest<{ state: 'running' | 'done' | 'error'; stage: string; error: string | null }>(
+      `/api/admin/office-editor/jobs/${encodeURIComponent(job)}`,
+    ),
   sharedFiles: (id: string) =>
     sendRequest<{ files: { name: string; size: number; mtime: number }[]; enabled: boolean }>(`/api/apps/${id}/shared`),
   deleteFile: (id: string, name: string) => sendRequest(`/api/apps/${id}/storage?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),
@@ -329,6 +392,12 @@ const pilotApi = {
       {
         headers: viewerHeader,
       },
+    ),
+  // 桌面 viewer 列表：新页打开桌面前先查「还有哪些窗口在看」，有他人 viewer 时弹窗让用户决定是否接管（不再静默踢人）。
+  desktopViewers: (id: string) =>
+    sendRequest<{ current: import('./types').DesktopViewer | null; frozen: import('./types').DesktopViewer[] }>(
+      `/api/apps/${id}/pilot/viewers`,
+      { headers: viewerHeader },
     ),
   // kind=key means real keyboard input (AI auto-reply briefly yields to it); mouse clicks/scrolling only renew control and do not block auto-reply.
   controlBeat: (id: string, kind?: 'key' | 'mouse') =>

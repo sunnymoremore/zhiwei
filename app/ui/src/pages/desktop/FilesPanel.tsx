@@ -1,14 +1,15 @@
-import { createPortal } from 'react-dom';
 import { useEffect, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 // Since React 19, useRef(null) returns RefObject<T | null>, so the prop type is loosened to the actual shape (the ref still only programmatically triggers uploads).
 type NullableRef = RefObject<HTMLInputElement | null>;
 import { api } from '../../client';
-import { FILE_KIND_ICON, FILE_KIND_LABEL, fileKind, humanSize, relTime, type TFile } from '../desktopUtils';
+import { FILE_KIND_ICON, FILE_KIND_LABEL, fileKind, humanSize, previewKind, relTime, type TFile } from '../desktopUtils';
 import { IcArchive, IcCheck, IcClipboard, IcClose, IcDownload, IcEye, IcSearch, IcTrash, IcUpload } from '../../glyphs';
+import FilePreviewModal from './FilePreviewModal';
+import { openFileViewInNewTab, shouldOpenFileViewInNewTab } from './filePreviewUrl';
+import { OfficeEditorCard } from './OfficeEditorCard';
+import { claimSendSlot } from '../workspace/useFilePanel';
 
-// Files panel (split out of Desktop.tsx, P1-7): volume file browsing / batch selection / upload & download / image preview lightbox.
-// State and handlers stay in Desktop (polling, uploads, and deletes must sync other panels); this component only renders and forwards interactions.
 export function FilesPanel({
   id,
   setPanel,
@@ -68,8 +69,6 @@ export function FilesPanel({
   filePreview: string | null;
   setFilePreview: Dispatch<SetStateAction<string | null>>;
 }) {
-  // 宿主 NAS 文件管理深链（P1）：仅当面板配了 ZW_HOST_FILEAPP_URL 且能解析出宿主数据目录时才出现按钮。
-  const [hostUrl, setHostUrl] = useState<string | null>(null);
   // 全局共享目录（P0）：/shared 里的文件（跨应用共享）。未配置 ZW_SHARED_DIR 时 enabled=false，不显示该区块。
   const [shared, setShared] = useState<{ files: { name: string; size: number; mtime: number }[]; enabled: boolean }>({
     files: [],
@@ -77,6 +76,8 @@ export function FilesPanel({
   });
   const [collectOnUpload, setCollectOnUpload] = useState(false); // 上传后是否顺带入库（复制到共享库）
   const [helpOpen, setHelpOpen] = useState(false); // 「?」入库说明展开
+  const [openCfgOpen, setOpenCfgOpen] = useState(false); // 内置 Office 编辑器配置区
+  const [sharedPreview, setSharedPreview] = useState<string | null>(null); // 共享区在线预览的文件名
   const refreshShared = () => {
     api
       .sharedFiles(id)
@@ -84,15 +85,7 @@ export function FilesPanel({
       .catch(() => {});
   };
   useEffect(() => {
-    let alive = true;
-    api
-      .hostDir(id)
-      .then((r) => alive && setHostUrl(r.url || null))
-      .catch(() => {});
     refreshShared();
-    return () => {
-      alive = false;
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
@@ -128,6 +121,7 @@ export function FilesPanel({
 
   // 共享文件也能"送入当前会话"：push-path 传 dir=shared，剪贴板 URI 指向 /shared。
   const sendSharedToChat = async (name: string) => {
+    if (!claimSendSlot(`${id}|shared|${name}`)) return;
     try {
       const r = await api.pasteFilePath(id, [name], true, 'shared');
       toast(
@@ -159,21 +153,17 @@ export function FilesPanel({
             </button>
           </span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <button
+              type="button"
+              className="btn-text btn-text-sm"
+              title="内置 Office 编辑器：启用开关与插件安装"
+              onClick={() => setOpenCfgOpen((v) => !v)}
+            >
+              Office 编辑
+            </button>
             <button type="button" className="btn-text btn-text-sm" title="立即刷新文件列表" onClick={refreshFiles}>
               刷新
             </button>
-            {hostUrl && (
-              <a
-                className="btn-text btn-text-sm"
-                title="在宿主 NAS 文件管理中打开该应用的数据目录"
-                href={hostUrl}
-                target="_blank"
-                rel="noreferrer"
-                style={{ textDecoration: 'none' }}
-              >
-                在文件管理打开
-              </a>
-            )}
             <a
               className="btn-text btn-text-sm"
               title="把桌面所有文件打包成 tar.gz 一次下载"
@@ -192,6 +182,11 @@ export function FilesPanel({
             <b>入库</b>＝把文件登记到<b>跨应用共享库</b>：复制一份到共享目录，<b>微信 / QQ / 浏览器三个应用都能即时看到</b>，
             也能「送入会话」。桌面文件是<b>本应用私有</b>（微信收到的文件默认在私有目录、不会自动入库）。
             勾选「上传后入库」可在上传时顺带加入共享库；也可对已有文件点每行的「入库」按钮。
+          </div>
+        )}
+        {openCfgOpen && (
+          <div style={{ margin: '10px 0', display: 'flex', flexDirection: 'column' }}>
+            <OfficeEditorCard toast={toast} />
           </div>
         )}
         <input
@@ -269,7 +264,8 @@ export function FilesPanel({
         )}
         <div className="files-hint">
           共 {fileStats.count} 个文件 · {humanSize(fileStats.size)}
-          。拖进来即可上传；微信收到的文件另存到桌面后会自动出现在这里。图片可点眼睛预览。
+          。拖进来即可上传；微信收到的文件另存到桌面后会自动出现在这里。图片 / 文本 / PDF /
+          音视频可点眼睛在线预览，文本还能直接编辑保存；Office 与大文件自动在新标签页全屏打开。
         </div>
         <div className="files-list">
           {visibleFiles.length === 0 && (
@@ -314,6 +310,29 @@ export function FilesPanel({
                 </div>
                 {!fileSelMode && (
                   <div className="files-actions">
+                    {previewKind(f.name) !== 'none' && (
+                      <button
+                        type="button"
+                        className="files-act"
+                        title={
+                          previewKind(f.name) === 'office'
+                            ? '新标签页打开 · NAS 文档应用 / 本机 Office 编辑'
+                            : shouldOpenFileViewInNewTab(previewKind(f.name), f.size)
+                              ? '新标签页全屏预览'
+                              : previewKind(f.name) === 'text'
+                                ? '在线预览 / 编辑'
+                                : '在线预览'
+                        }
+                        aria-label={`预览 ${f.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (shouldOpenFileViewInNewTab(previewKind(f.name), f.size)) openFileViewInNewTab(id, f.name, 'desktop');
+                          else setFilePreview(f.name);
+                        }}
+                      >
+                        <IcEye size={16} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="files-act"
@@ -338,20 +357,6 @@ export function FilesPanel({
                         }}
                       >
                         <IcClipboard size={16} />
-                      </button>
-                    )}
-                    {kind === 'image' && (
-                      <button
-                        type="button"
-                        className="files-act"
-                        title="预览图片"
-                        aria-label={`预览 ${f.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setFilePreview(f.name);
-                        }}
-                      >
-                        <IcEye size={16} />
                       </button>
                     )}
                     <a
@@ -417,6 +422,28 @@ export function FilesPanel({
                       </span>
                     </div>
                     <div className="files-actions">
+                      {previewKind(f.name) !== 'none' && (
+                        <button
+                          type="button"
+                          className="files-act"
+                          title={
+                            previewKind(f.name) === 'office'
+                              ? '新标签页打开 · NAS 文档应用 / 本机 Office 编辑'
+                              : shouldOpenFileViewInNewTab(previewKind(f.name), f.size)
+                                ? '新标签页全屏预览'
+                                : previewKind(f.name) === 'text'
+                                  ? '在线预览 / 编辑'
+                                  : '在线预览'
+                          }
+                          aria-label={`预览 ${f.name}`}
+                          onClick={() => {
+                            if (shouldOpenFileViewInNewTab(previewKind(f.name), f.size)) openFileViewInNewTab(id, f.name, 'shared');
+                            else setSharedPreview(f.name);
+                          }}
+                        >
+                          <IcEye size={16} />
+                        </button>
+                      )}
                       {isChatApp && (
                         <button
                           type="button"
@@ -456,36 +483,31 @@ export function FilesPanel({
         )}
       </div>
 
-      {/* Image preview lightbox: mounted on body to escape the desktop VNC container's stacking/transform effects; the download endpoint authenticates via cookies, so an img tag renders it directly */}
-      {filePreview &&
-        createPortal(
-          <div className="file-preview-mask" role="dialog" aria-modal="true" aria-label="文件预览" onClick={() => setFilePreview(null)}>
-            <div className="file-preview-card" onClick={(e) => e.stopPropagation()}>
-              <div className="file-preview-top">
-                <span className="file-preview-name" title={filePreview}>
-                  {filePreview}
-                </span>
-                <span style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <a
-                    className="btn-text btn-text-sm"
-                    href={api.downloadFileUrl(id, filePreview)}
-                    download={filePreview}
-                    style={{ textDecoration: 'none' }}
-                  >
-                    下载原图
-                  </a>
-                  <button type="button" className="btn-text btn-text-sm" onClick={() => setFilePreview(null)}>
-                    关闭
-                  </button>
-                </span>
-              </div>
-              <div className="file-preview-body">
-                <img src={api.downloadFileUrl(id, filePreview)} alt={filePreview} />
-              </div>
-            </div>
-          </div>,
-          document.body,
-        )}
+      {/* 在线预览/编辑弹窗：桌面私有文件与共享区共用同一组件（mounted on body to escape the desktop VNC container's stacking/transform effects） */}
+      {filePreview && (
+        <FilePreviewModal
+          id={id}
+          name={filePreview}
+          scope="desktop"
+          size={files.find((f) => f.name === filePreview)?.size || 0}
+          url={api.downloadFileUrl(id, filePreview)}
+          onClose={() => setFilePreview(null)}
+          onChanged={refreshFiles}
+          toast={toast}
+        />
+      )}
+      {sharedPreview && (
+        <FilePreviewModal
+          id={id}
+          name={sharedPreview}
+          scope="shared"
+          size={shared.files.find((f) => f.name === sharedPreview)?.size || 0}
+          url={api.sharedFileUrl(id, sharedPreview)}
+          onClose={() => setSharedPreview(null)}
+          onChanged={refreshShared}
+          toast={toast}
+        />
+      )}
     </>
   );
 }

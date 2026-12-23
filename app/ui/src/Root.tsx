@@ -5,6 +5,7 @@ import { Navigate, useRoutes, BrowserRouter, type RouteObject } from 'react-rout
 import AppShell from './Shell';
 import { AuthProvider, useAuth } from './session';
 import Login from './pages/SignIn';
+import FileViewPage from './pages/desktop/FileViewPage';
 import { UIProvider } from './overlays';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
@@ -31,6 +32,15 @@ function AccessGate({ children, to = '/login' }: AccessGateProps) {
 
 const pageRoutes: RouteObject[] = [
   { path: '/login', element: <Login /> },
+  // 全屏文件预览/编辑标签页：独立于 AppShell，避免桌面侧栏/串流容器挤压大文件与 Office 文档
+  {
+    path: '/file-view',
+    element: (
+      <AccessGate>
+        <FileViewPage />
+      </AccessGate>
+    ),
+  },
   {
     path: '*',
     element: (

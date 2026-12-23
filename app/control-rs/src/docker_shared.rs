@@ -134,6 +134,11 @@ pub fn shared_dir() -> String {
     }
     env_or("ZW_SHARED_DIR", "").trim().to_string()
 }
+
+/// 测试专用：共享配置是进程级全局态（SHARED_CFG 覆盖 + env），涉它的测试必须持锁串行，
+/// 否则并行测试互相覆盖导致偶发失败（v1.2.0-snapshot 实测）。
+#[cfg(test)]
+pub static SHARED_CFG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn shared_ro() -> bool {
     if let Some(ro) = shared_cfg_override().and_then(|c| c.ro) {
         return ro;
@@ -350,22 +355,22 @@ async fn exec_collect(d: &Docker, exec_id: &str) -> Result<String, String> {
         .start_exec(exec_id, Some(bollard::exec::StartExecOptions { detach: false, tty: false, output_capacity: None }))
         .await
         .map_err(|e| format!("{e}"))?;
-    let mut out = String::new();
-    let mut err = String::new();
+    // 先攒原始字节、最后整体解码一次：docker exec 流按网络分块，多字节 UTF-8 字符
+    // （如中文文件名）可能被拆到两个 chunk，逐 chunk lossy 解码会把半个字符变成 U+FFFD（♦♦♦）。
+    let mut out: Vec<u8> = Vec::new();
+    let mut err: Vec<u8> = Vec::new();
     if let bollard::exec::StartExecResults::Attached { mut output, .. } = started {
         while let Some(chunk) = output.next().await {
             match chunk {
-                Ok(LogOutput::StdOut { message }) | Ok(LogOutput::Console { message }) => {
-                    out.push_str(&String::from_utf8_lossy(&message));
-                }
-                Ok(LogOutput::StdErr { message }) => {
-                    err.push_str(&String::from_utf8_lossy(&message));
-                }
+                Ok(LogOutput::StdOut { message }) | Ok(LogOutput::Console { message }) => out.extend_from_slice(&message),
+                Ok(LogOutput::StdErr { message }) => err.extend_from_slice(&message),
                 Ok(_) => {}
                 Err(e) => return Err(format!("{e}")),
             }
         }
     }
+    let out = decode_stream(&out);
+    let err = decode_stream(&err);
     let info = d.inspect_exec(exec_id).await.map_err(|e| format!("{e}"))?;
     if let Some(code) = info.exit_code {
         if code != 0 {
@@ -380,6 +385,39 @@ async fn exec_collect(d: &Docker, exec_id: &str) -> Result<String, String> {
         }
     }
     Ok(if out.trim().is_empty() { err } else { out })
+}
+
+/// 分块字节流的整体 UTF-8 解码（无效字节替换为 U+FFFD，但不因 chunk 边界误伤完整字符）。
+fn decode_stream(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_stream;
+
+    /// 「金」= E9 87 91，被网络分块拆成 E9 | 87 91…：逐 chunk lossy 会产出 3 个 U+FFFD，
+    /// 整体解码必须还原完整字符（文件列表偶发 ♦♦♦ 乱码的回归测试）。
+    #[test]
+    fn multibyte_char_split_across_chunks_survives() {
+        let mut full = Vec::new();
+        full.extend_from_slice("金保信".as_bytes());
+        full.push(b'\t');
+        full.extend_from_slice(b"16384");
+        // 模拟坏分块：在「金」的 3 字节中间切开
+        let a = &full[..2]; // E9 87
+        let b = &full[2..]; // 91 保信 \t 16384
+        let joined = decode_stream(&[a, b].concat());
+        assert_eq!(joined, "金保信\t16384");
+        // 对照：逐 chunk 解码确实会坏（证明测试有效）
+        let per_chunk = format!("{}{}", String::from_utf8_lossy(a), String::from_utf8_lossy(b));
+        assert_ne!(per_chunk, joined);
+    }
+
+    #[test]
+    fn genuinely_invalid_bytes_still_replace() {
+        assert_eq!(decode_stream(&[0xFF, b'a']), "\u{FFFD}a");
+    }
 }
 
 #[allow(dead_code)] // P6b-3c 引擎接入后消费

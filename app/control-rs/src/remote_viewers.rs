@@ -19,10 +19,21 @@ pub struct ReplacedBy {
     pub at: u64,
 }
 
+/// 当前/已冻结 viewer 的描述信息（多端抢占交互：新页面打开前列出「还有哪些窗口开着」）。
+#[derive(Clone)]
+pub struct ViewerInfo {
+    pub id: String,
+    pub label: String,
+    pub username: String,
+    pub since_ms: u64,
+}
+
 struct Current {
     id: String,
     #[allow(dead_code)]
     username: String,
+    label: String,
+    since_ms: u64,
     handle: AbortHandle,
 }
 
@@ -76,7 +87,17 @@ pub fn bind(inst: &str, viewer: &str, username: &str, by_label: &str, handle: Ab
     if let Some(c) = cur {
         if c.id == viewer {
             // 同一页面重连：仅刷新 handle，不产生接管。
-            r.current.insert(inst.into(), Current { id: viewer.into(), username: username.into(), handle });
+            let since = c.since_ms; // 重连不算重新打开，保留首次打开时间
+            r.current.insert(
+                inst.into(),
+                Current {
+                    id: viewer.into(),
+                    username: username.into(),
+                    label: by_label.into(),
+                    since_ms: since,
+                    handle,
+                },
+            );
             return None;
         }
         let old_id = c.id.clone();
@@ -88,10 +109,28 @@ pub fn bind(inst: &str, viewer: &str, username: &str, by_label: &str, handle: Ab
             let keep: Vec<String> = m.keys().take(SUPERSEDED_KEEP).cloned().collect();
             m.retain(|k, _| keep.contains(k));
         }
-        r.current.insert(inst.into(), Current { id: viewer.into(), username: username.into(), handle });
+        r.current.insert(
+            inst.into(),
+            Current {
+                id: viewer.into(),
+                username: username.into(),
+                label: by_label.into(),
+                since_ms: now_ms(),
+                handle,
+            },
+        );
         return Some((old_id, old_handle));
     }
-    r.current.insert(inst.into(), Current { id: viewer.into(), username: username.into(), handle });
+    r.current.insert(
+        inst.into(),
+        Current {
+            id: viewer.into(),
+            username: username.into(),
+            label: by_label.into(),
+            since_ms: now_ms(),
+            handle,
+        },
+    );
     None
 }
 
@@ -106,6 +145,30 @@ pub fn release(inst: &str, viewer: &str) {
 /// 该应用当前是否有人在看桌面（近似 Node isUserActive：自动开链接时避免抢占正在操作用户的焦点）。
 pub fn has_viewer(inst: &str) -> bool {
     reg().lock().unwrap().current.contains_key(inst)
+}
+
+/// 当前正在显示桌面的 viewer 信息（无则 None）。多端抢占交互用：新页面打开前先问「还有谁在看」。
+pub fn describe(inst: &str) -> Option<ViewerInfo> {
+    let r = reg().lock().unwrap();
+    r.current.get(inst).map(|c| ViewerInfo {
+        id: c.id.clone(),
+        label: c.label.clone(),
+        username: c.username.clone(),
+        since_ms: c.since_ms,
+    })
+}
+
+/// 该应用已被顶替、但页面可能仍开着的 viewer 列表（label=顶替者的设备标签，since_ms=被顶替时间）。
+pub fn frozen(inst: &str) -> Vec<ViewerInfo> {
+    let r = reg().lock().unwrap();
+    r.superseded
+        .get(inst)
+        .map(|m| {
+            m.iter()
+                .map(|(id, rep)| ViewerInfo { id: id.clone(), label: rep.by.clone(), username: String::new(), since_ms: rep.at })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 是否存在任一活跃桌面 viewer（watchdog 内存软阈值"无活跃会话才重启"的判定；对齐 Node soft）。
@@ -189,5 +252,36 @@ mod tests {
         release(inst, "v1");
         assert!(is_superseded(inst, "v1").is_some());
         release(inst, "v2");
+    }
+
+    #[tokio::test]
+    async fn describe_and_frozen_expose_viewer_info() {
+        let inst = "testinst0003";
+        release(inst, "vA");
+        release(inst, "vB");
+        assert!(describe(inst).is_none());
+        assert!(frozen(inst).is_empty());
+        // 首个 viewer：describe 应带 label/since
+        bind(inst, "vA", "admin", "办公室 Chrome", dummy_handle());
+        let d = describe(inst).expect("当前 viewer 应存在");
+        assert_eq!(d.id, "vA");
+        assert_eq!(d.username, "admin");
+        assert_eq!(d.label, "办公室 Chrome");
+        assert!(d.since_ms > 0);
+        assert!(frozen(inst).is_empty(), "尚未发生顶替");
+        // 第二个 viewer 顶替：describe 换人，frozen 记录被顶替者
+        bind(inst, "vB", "bob", "手机 Safari", dummy_handle());
+        let d2 = describe(inst).expect("顶替后仍有当前 viewer");
+        assert_eq!(d2.id, "vB");
+        assert_eq!(d2.label, "手机 Safari");
+        let fz = frozen(inst);
+        assert_eq!(fz.len(), 1);
+        assert_eq!(fz[0].id, "vA");
+        assert_eq!(fz[0].label, "手机 Safari", "frozen.label=顶替者");
+        assert!(fz[0].since_ms > 0);
+        // 释放后 describe 清空，frozen 仍保留（页面可能还开着）
+        release(inst, "vB");
+        assert!(describe(inst).is_none());
+        assert_eq!(frozen(inst).len(), 1);
     }
 }
