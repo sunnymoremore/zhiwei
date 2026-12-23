@@ -32,7 +32,7 @@ function pwaManifest() {
 // 而非 SPA 兜底；/remote 是现名（v0.7.6+）。
 function swWorkbox() {
   return {
-    navigateFallbackDenylist: [/^\/desktop/, /^\/remote/, /^\/api/],
+    navigateFallbackDenylist: [/^\/desktop/, /^\/remote/, /^\/api/, /^\/file-view/, /^\/editor/, /^\/sdkjs/],
     clientsClaim: true,
     skipWaiting: true,
     cleanupOutdatedCaches: true,

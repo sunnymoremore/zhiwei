@@ -68,8 +68,6 @@ export function FilesPanel({
   filePreview: string | null;
   setFilePreview: Dispatch<SetStateAction<string | null>>;
 }) {
-  // 宿主 NAS 文件管理深链（P1）：仅当面板配了 ZW_HOST_FILEAPP_URL 且能解析出宿主数据目录时才出现按钮。
-  const [hostUrl, setHostUrl] = useState<string | null>(null);
   // 全局共享目录（P0）：/shared 里的文件（跨应用共享）。未配置 ZW_SHARED_DIR 时 enabled=false，不显示该区块。
   const [shared, setShared] = useState<{ files: { name: string; size: number; mtime: number }[]; enabled: boolean }>({
     files: [],
@@ -86,15 +84,7 @@ export function FilesPanel({
       .catch(() => {});
   };
   useEffect(() => {
-    let alive = true;
-    api
-      .hostDir(id)
-      .then((r) => alive && setHostUrl(r.url || null))
-      .catch(() => {});
     refreshShared();
-    return () => {
-      alive = false;
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
@@ -161,24 +151,17 @@ export function FilesPanel({
             </button>
           </span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button type="button" className="btn-text btn-text-sm" title="内置 Office 编辑器：启用开关与插件安装" onClick={() => setOpenCfgOpen((v) => !v)}>
+            <button
+              type="button"
+              className="btn-text btn-text-sm"
+              title="内置 Office 编辑器：启用开关与插件安装"
+              onClick={() => setOpenCfgOpen((v) => !v)}
+            >
               Office 编辑
             </button>
             <button type="button" className="btn-text btn-text-sm" title="立即刷新文件列表" onClick={refreshFiles}>
               刷新
             </button>
-            {hostUrl && (
-              <a
-                className="btn-text btn-text-sm"
-                title="在宿主 NAS 文件管理中打开该应用的数据目录"
-                href={hostUrl}
-                target="_blank"
-                rel="noreferrer"
-                style={{ textDecoration: 'none' }}
-              >
-                在文件管理打开
-              </a>
-            )}
             <a
               className="btn-text btn-text-sm"
               title="把桌面所有文件打包成 tar.gz 一次下载"

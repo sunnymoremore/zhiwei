@@ -2,9 +2,9 @@
 
 # Zhiwei
 
-**One app, everywhere.** Run WeChat / QQ / a browser / your own programs inside your NAS, and open a browser to reach the same "cloud computer".
+**One app, everywhere.** Run WeChat / QQ / a browser / your own programs inside your NAS, and open a browser to reach the same "cloud computer" — chat files are archived automatically and can be viewed and edited online anytime, anywhere.
 
-`Self-hosted` · `One-command Docker` · `Seamless handoff` · `Phone & desktop` · `Optional AI assist`
+`Self-hosted` · `One-command Docker` · `Seamless handoff` · `Chat files never lost` · `Online file viewing & editing` · `Optional AI assist`
 
 English | [中文](README.md)
 
@@ -22,6 +22,7 @@ English | [中文](README.md)
 | 📟 | Old phones / tablets can't install the client | Any browser becomes a full terminal, and can be "Added to Home Screen" like a native app |
 | 🖥️ | A web-only app needs its own environment and cookies | Chromium stays in its container; sign in once, cookies persist in the data volume |
 | 🤖 | Too many messages to keep up with | Optional AI assist produces **summaries and reply drafts only**; you decide what to send. Scope and cadence are configurable |
+| 📎 | Files received in chat get buried in history and vanish when you clear a chat | Files are archived automatically into the file library — **never lost**; view and edit them **online from any device**, including Word / Excel / PPT |
 | 🔐 | Worried about chat data on a cloud drive / SaaS | Fully self-hosted: data stays in your own NAS volumes, with the panel as the only entry point |
 
 **Highlights**
@@ -31,8 +32,9 @@ English | [中文](README.md)
 - **Chinese input just works**: type with your local IME; no IME needed inside the container.
 - **Genuinely usable on phones**: touch mode gives one-finger scrolling, tap to open, long-press for menus — close to the native app feel.
 - **Low-maintenance ops**: persistent logs, full volume backup / restore, full / incremental chat backups, crash-safe JSON panel state. (v1.0.0 ships **linux/amd64 and linux/arm64** for both the panel and app images — see "Multi-architecture support".)
-- **Chat files never get lost**: files saved from WeChat / QQ land in the in-panel file library automatically (search / batch download / zip backup, all from the panel); images / text / PDF / audio-video **preview inline**, and text files can be **edited online and saved back** — important files no longer stay buried in chat history.
-- **Cross-app shared file library**: one click "collect" makes a file **instantly shared** across WeChat / QQ / Chromium — sending, receiving and cross-app relaying all go through it. Library files live on the NAS data disk, so the host file manager / SMB can **open and edit them directly**, with changes visible inside the apps in real time.
+- **Chat files never get lost**: files saved from WeChat / QQ land in the in-panel file library automatically (search / batch download / zip backup, all from the panel); images / text / PDF / audio-video **preview inline**, and text files plus Word / Excel / PPT (docx / xlsx / pptx) can be **edited online and saved back** — important files no longer stay buried in chat history or disappear when you clear a chat.
+- **Files viewable and editable online, anywhere**: built-in same-origin Office editor (open-source OnlyOffice local wasm core, one-click optional install with an enable switch), consistent over LAN and public access; phone / tablet / PC open a browser and read or edit right away, with 8-second idle auto-save, multi-client conflict detection and version backups. No dependency on NAS host apps or external deep links; changes write straight back to the data volume and appear in the apps in real time.
+- **Cross-app shared file library**: one click "collect" makes a file **instantly shared** across WeChat / QQ / Chromium — sending, receiving and cross-app relaying all go through it. Library files live on the NAS data disk, can be viewed and edited online in the panel, and can also be mounted over SMB if desired, with changes visible inside the apps in real time.
 
 ## Screenshots
 
@@ -349,7 +351,7 @@ Common environment variables (see `.env.example` for all):
 
 - Persistent app logs (restart reasons and log snapshots survive container recreation)
 - Full / incremental chat backups, downloadable and restorable (see "Data & backups")
-- Chat files never get lost: one file panel for everything saved from chats (search / batch download / zip backup); images / text / PDF / audio-video preview inline, text files editable online; one-click collect into the cross-app shared library, instantly shared across apps
+- Chat files never get lost / files viewable and editable online anywhere: one file panel for everything saved from chats (search / batch download / zip backup); images / text / PDF / audio-video preview inline, text and Office (docx / xlsx / pptx) files editable online via the built-in same-origin editor ("Office edit" toggle / install); one-click collect into the cross-app shared library, instantly shared across apps
 - Full volume backup / restore / file browser (system admins)
 - Panel and app images v1.0.0: amd64 + arm64
 - Panel state (users / apps / AI config / reply history / scheduled tasks / sessions / clipboard index): since 1.1.0 the primary store is SQLite (`zhiwei.sqlite`), with every write mirrored to JSON files for inspection and emergency recovery (see "Data & backups")
@@ -417,6 +419,7 @@ Memory is the main constraint: budget 1 vCPU + 1.5 GiB per app; 2 cores / 2 GiB 
 | Which clipboard did Ctrl+V paste? | If the local clipboard has new content after switching back, that's used; otherwise the app's copied content. HTTP LAN browsers can't sync clipboards — a browser limitation |
 | Says "opened elsewhere" | One app is shown in one place at a time; the newest device takes over, and the old page can click "Continue here" |
 | Signs out periodically | WeChat desktop sessions expire; normal — scan the QR code again |
+| Office files won't open / stuck at "Opening document…" | Make sure the built-in editor is installed and enabled (file panel "Office edit" or System admin → Files); for public / reverse-proxy access, add your public hostname to `ZW_ALLOWED_HOSTS` (supports `*.example.com`) and **recreate** the panel container, then refresh the browser once to update the PWA cache |
 | WeChat download / update fails | Tencent CDN occasionally fluctuates; retry — the script has primary/backup CDN fallback |
 | Architecture unsupported | WeChat only ships x86_64 / arm64 |
 
@@ -464,7 +467,7 @@ docker buildx imagetools inspect ghcr.io/sunnymoremore/zhiwei-panel:1.0.0     # 
 ## Public access checklist
 
 1. **Zero window interference**: this release has **physically removed every `xdotool windowclose` call site** — the panel cannot auto-close any window under any configuration; official-account/service-account pages, the main window and unnamed AppEx shells are yours to manage. `ZW_AUTOCLOSE_DOC` is kept only as a backward-compat placeholder and is inert. If a document preview blocks replies, the log says so; close it manually to resume.
-2. **DNS-rebinding protection**: add your external hostname to `ZW_ALLOWED_HOSTS` (`.env`, comma-separated, supports `*.example.com`), then `docker compose up -d` to **recreate** (not just restart) — without it the panel returns 400;
+2. **DNS-rebinding protection**: add your external hostname to `ZW_ALLOWED_HOSTS` (`.env`, comma-separated, supports `*.example.com`; use a wildcard for dynamic tunnel / relay hostnames), then `docker compose up -d` to **recreate** (not just restart) — without it the panel returns 400 (this also affects the built-in Office editor's static assets over public access);
 3. The reverse proxy must forward WebSocket (remote desktops depend on it);
 4. Forward `X-Forwarded-For` (login throttling counts by source).
 
