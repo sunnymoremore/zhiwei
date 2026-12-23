@@ -490,6 +490,11 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
       })
       .catch(() => {
         if (!alive) return;
+        try {
+          sessionStorage.removeItem(takeoverIntentKey(id)); // 失败兜底同样视为已消费（本页直接按旧行为连接接管），不清会残留
+        } catch {
+          /* ignore */
+        }
         setViewerGate(null);
         setViewerCheckDone(true);
       });
