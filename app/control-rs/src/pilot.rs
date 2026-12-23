@@ -65,8 +65,7 @@ pub fn taken_over_by(inst_id: &str, viewer: Option<&str>) -> Option<ReplacedBy> 
     st.superseded.get(inst_id)?.get(v).cloned()
 }
 
-#[allow(dead_code)] // P6b-3c 引擎接入后消费
-/// 页面被别的页面取代时记录（新页开启后旧页标记；容量裁剪最旧）。
+/// 页面被别的页面取代时记录（新页开启后旧页标记；容量裁剪最旧）。routes_remote 在 VNC 接管时调用。
 pub fn mark_superseded(inst_id: &str, old_viewer: &str, by: &str) {
     let mut st = state().lock().unwrap();
     let m = st.superseded.entry(inst_id.to_string()).or_default();

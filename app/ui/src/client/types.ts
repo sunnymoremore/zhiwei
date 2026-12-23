@@ -434,6 +434,16 @@ export interface ReplacedBy {
   at: number;
 }
 
+/** 桌面 viewer 信息（GET /pilot/viewers，多端抢占交互：新页打开前列出还有哪些窗口在看）。 */
+export interface DesktopViewer {
+  id: string;
+  /** "用户名（设备）" 标签；frozen 列表中为顶替者的标签 */
+  label: string;
+  username?: string;
+  /** current=首次连接时间；frozen=被顶替时间（毫秒时间戳） */
+  sinceMs: number;
+}
+
 // This page's "viewer" id, generated once per full page load. The same app is shown in only one place at a time: the panel uses it to recognize pages taken over elsewhere,
 // and to block their auto-reconnect and input (see "single link" on the server). Not randomUUID: that is only available over HTTPS.
 export const VIEWER_TAG = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');

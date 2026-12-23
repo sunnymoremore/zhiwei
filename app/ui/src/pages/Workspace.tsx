@@ -1,6 +1,16 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { api, appPreset, appHasFeature, formatShareSize, createProgressText, type ReplacedBy, type AppFeature } from '../client';
+import {
+  api,
+  appPreset,
+  appHasFeature,
+  formatShareSize,
+  createProgressText,
+  VIEWER_TAG,
+  type ReplacedBy,
+  type AppFeature,
+  type DesktopViewer,
+} from '../client';
 import { clientImageCodec, fitPasteImage, pasteImageWithFallback } from '../imagePaste';
 import { useUI, Modal } from '../overlays';
 import { useAuth } from '../session';
@@ -209,6 +219,18 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
   const [control, setControl] = useState<{ free: boolean; mine: boolean; holder: string | null } | null>(null);
   // This page has been taken over by another tab (an app is displayed in only one place at a time): stop showing the desktop and wait for the user to click "Continue here"
   const [superseded, setSuperseded] = useState<ReplacedBy | null>(null);
+  // 多端抢占交互：打开桌面前先查当前 viewer，有「别人」在看 → 弹窗列出并由用户决定是否接管（不再静默踢人）。
+  // dismissed=true 表示用户已选择「暂不打开」，此时显示精简占位卡。
+  const [viewerGate, setViewerGate] = useState<{
+    appId: string;
+    viewers: DesktopViewer[];
+    frozen: DesktopViewer[];
+    dismissed: boolean;
+  } | null>(null);
+  const [gateAck, setGateAck] = useState<string | null>(null); // 用户已确认接管的应用 id（连一次即放行）
+  const [viewerCheckDone, setViewerCheckDone] = useState(false); // 预检完成前 iframe 保持 about:blank，杜绝「未确认先连接」竞态
+  // true=本页不应连 VNC（viewerGate 挂起中且未确认）。放前面定义：下方 loadStuck 等效应的依赖数组在渲染期求值。
+  const gateActive = !!(viewerGate && viewerGate.appId === id && gateAck !== id);
   // Unread-message notifications (1.6.6): when enabled on the backend, subscribe to SSE — title flashing + desktop notifications + a chime.
   const unread = useUnreadNotify(id, instances.find((i) => i.id === id)?.name || '微信');
   // Link prompt dialog (0.6.4): when an article link is opened inside WeChat, ask whether to view it in the browser app.
@@ -411,19 +433,57 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
     setImeText('');
     setProbing(true);
     setSuperseded(null); // takeover is tracked per app: switching to another app connects as usual, and polling re-detects it when you come back
+    setViewerGate(null);
+    setGateAck(null);
+    setViewerCheckDone(false);
     recovering.current = false;
     setSettingsTab('notify');
     setAiSubTab('model');
   }, [id]);
 
+  // 多端抢占交互预检：进入应用桌面时先问服务端「还有谁在看」。有他人 viewer 且本页尚未确认接管 → 挂起 VNC 连接，
+  // 弹窗列出（用户名/设备/打开时长/已冻结页面数），用户点「在这里显示」才连（连接时服务端按单链接正常接管）；
+  // 点「暂不打开」停在精简提示页。预检完成前 iframe 保持 about:blank（否则首帧就带 desktopUrl 连上去，把对方踢了再弹窗）。
+  // 预检失败视为完成并放行连接（保持旧行为兜底：连接时服务端按单链接接管）。
+  useEffect(() => {
+    if (!showVnc || !id || superseded) {
+      setViewerCheckDone(true);
+      return;
+    }
+    let alive = true;
+    setViewerCheckDone(false);
+    api
+      .desktopViewers(id)
+      .then((r) => {
+        if (!alive) return;
+        const others = (r.current ? [r.current] : []).filter((v) => v.id !== VIEWER_TAG);
+        if (!others.length || gateAck === id) {
+          setViewerGate(null);
+          setViewerCheckDone(true);
+          return;
+        }
+        setViewerGate({ appId: id, viewers: others, frozen: r.frozen || [], dismissed: false });
+        setViewerCheckDone(true);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setViewerGate(null);
+        setViewerCheckDone(true);
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showVnc, id, superseded]);
+
   // Desktop not loading for a long time → treat as "no response": replace the endless spinner with actionable retry/restart instead of making users wait blindly.
   // (In practice a long-running container can stall on I/O or its services: the process is alive and shows online, but VNC assets never load, leaving the connection hanging forever.)
   useEffect(() => {
     setLoadStuck(false);
-    if (!showVnc || frameLoaded) return;
+    if (!showVnc || frameLoaded || gateActive || !viewerCheckDone) return;
     const t = window.setTimeout(() => setLoadStuck(true), 12000);
     return () => window.clearTimeout(t);
-  }, [showVnc, frameLoaded, id]);
+  }, [showVnc, frameLoaded, id, gateActive, viewerCheckDone]);
 
   // Probing converges: done as soon as the app is found; otherwise give the shared list a little time to refresh (AppShell fetches on navigation) and declare it missing after the timeout.
   useEffect(() => {
@@ -1128,6 +1188,38 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
     }
   };
 
+  // ---------- 多端抢占交互（viewerGate） ----------
+  // 服务端单链接：同一应用同一时间只在一处显示。以前新页面直接静默踢掉旧页面；现在先列出
+  // 「还有哪些窗口开着」让用户确认，取消则本页不连接（旧窗口保持显示，新页停在提示卡）。
+  // gateActive 已在顶部状态区定义（本页是否应连 VNC）。
+  const fmtGateSince = (ms: number) => {
+    const mins = Math.max(0, Math.round((Date.now() - ms) / 60000));
+    if (mins < 1) return '刚刚';
+    if (mins < 60) return `${mins} 分钟`;
+    const h = Math.floor(mins / 60);
+    return h < 24 ? `${h} 小时 ${mins % 60 ? `${mins % 60} 分` : ''}` : `${Math.floor(h / 24)} 天`;
+  };
+  const confirmViewerGate = () => {
+    setGateAck(id);
+    setViewerGate(null);
+    focusFrame();
+  };
+  const dismissViewerGate = () => setViewerGate((g) => (g ? { ...g, dismissed: true } : g));
+  const recheckViewerGate = async () => {
+    if (!id) return;
+    try {
+      const r = await api.desktopViewers(id);
+      const others = (r.current ? [r.current] : []).filter((v) => v.id !== VIEWER_TAG);
+      if (others.length) setViewerGate({ appId: id, viewers: others, frozen: r.frozen || [], dismissed: false });
+      else {
+        setViewerGate(null);
+        setGateAck(id); // 已无人观看：直接放行连接
+      }
+    } catch {
+      /* 检测失败保持现状，用户可再点 */
+    }
+  };
+
   const start = async () => {
     setStarting(true);
     try {
@@ -1212,8 +1304,19 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
     },
     ...(unread.enabled && has('notify') ? [{ label: '检查未读消息', icon: <IcBell />, onClick: unread.check }] : []),
     // Restarting cuts everyone's connection: grouped separately and colored red so it doesn't get tapped by accident in the toolbar
-    ...(isAdmin ? [{ group: '维护' }, { label: '重启应用', icon: <IcRestart />, onClick: restartInstance, danger: true },
-      { label: '重建应用', icon: <IcRestart />, title: '按当前配置重算挂载并重建（配置待生效时使用）', onClick: rebuildInstance, danger: true }] : []),
+    ...(isAdmin
+      ? [
+          { group: '维护' },
+          { label: '重启应用', icon: <IcRestart />, onClick: restartInstance, danger: true },
+          {
+            label: '重建应用',
+            icon: <IcRestart />,
+            title: '按当前配置重算挂载并重建（配置待生效时使用）',
+            onClick: rebuildInstance,
+            danger: true,
+          },
+        ]
+      : []),
   ];
 
   return (
@@ -1469,13 +1572,13 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
             <iframe
               ref={frameRef}
               className="iv-frame"
-              src={superseded ? 'about:blank' : desktopUrl(id)}
+              src={superseded || gateActive || !viewerCheckDone ? 'about:blank' : desktopUrl(id)}
               title={`${appLabel} · 应用桌面`}
               allow="clipboard-read; clipboard-write; microphone; camera; autoplay"
               onLoad={() => {
+                if (superseded || gateActive || !viewerCheckDone) return; // 占位文档不算「桌面已加载」
                 setFrameLoaded(true);
                 setFrameGen((g) => g + 1); // in-page document swaps in the iframe also require remounting listeners (see frameGen definition)
-                if (superseded) return;
                 if (id) api.clientLog(id, 'iframe 已加载（noVNC 页面就绪，开始连 VNC）');
                 setTimeout(() => {
                   focusFrame(); // hand keyboard focus to the VNC once loaded
@@ -1500,7 +1603,7 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
               </button>
             )}
 
-            {!frameLoaded && !loadStuck && (
+            {!frameLoaded && !loadStuck && !gateActive && (
               <div className="iv-loading">
                 <div className="spinner" />
                 <div className="iv-loading-text">正在连接桌面…</div>
@@ -1553,6 +1656,48 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
                   </div>
                   <div className="drop-title">松开上传到桌面</div>
                   <div className="drop-sub">上传后在应用里「+ / 文件」选择即可</div>
+                </div>
+              </div>
+            )}
+
+            {gateActive && viewerGate && (
+              <div className="iv-lock">
+                <div className="iv-lock-card">
+                  {viewerGate.dismissed ? (
+                    <>
+                      <div className="iv-lock-title">桌面已在其他窗口打开</div>
+                      <div className="iv-lock-sub">本页未连接桌面，另一处正在正常显示。可稍后在这里接管显示。</div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="iv-lock-title">该桌面正在其他窗口显示</div>
+                      <div className="iv-lock-sub">同一应用同一时间只在一处显示。接管后其他窗口会转为冻结提示页：</div>
+                      <div style={{ margin: '10px 0 2px', textAlign: 'left' }}>
+                        {viewerGate.viewers.map((v) => (
+                          <div key={v.id} className="muted small" style={{ padding: '3px 0' }}>
+                            · {v.label} · 已打开 {fmtGateSince(v.sinceMs)}
+                          </div>
+                        ))}
+                        {viewerGate.frozen.length > 0 && (
+                          <div className="muted small" style={{ padding: '3px 0' }}>
+                            · 另有 {viewerGate.frozen.length} 个已冻结的旧窗口
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                  <button type="button" className="btn btn-primary iv-notice-btn" onClick={confirmViewerGate}>
+                    在这里显示（接管）
+                  </button>
+                  {viewerGate.dismissed ? (
+                    <button type="button" className="btn-text" onClick={recheckViewerGate}>
+                      重新检测
+                    </button>
+                  ) : (
+                    <button type="button" className="btn-text" onClick={dismissViewerGate}>
+                      暂不打开
+                    </button>
+                  )}
                 </div>
               </div>
             )}

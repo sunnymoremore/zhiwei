@@ -633,6 +633,9 @@ pub async fn remote_proxy(
                         crate::remote_viewers::bind(&id, v, &account.username, &by_label, join.abort_handle())
                     {
                         old_handle.abort();
+                        // 同步给 pilot：被顶替页面 3s 轮询 /pilot 即可看到 superseded，显示「已在别处打开」冻结提示层
+                        //（此前 mark_superseded 无人调用，旧页面只能靠 ws 被断 + 重连 409 冻在最后一帧）。
+                        crate::pilot::mark_superseded(&id, &old_id, &by_label);
                         crate::journal::append_instance(
                             &id,
                             &format!("[vnc] {} 打开了桌面，接管了 {} 的页面（同一应用同一时间只在一处显示）", by_label, old_id),

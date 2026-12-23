@@ -209,6 +209,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/apps/{id}/pilot/beat", post(routes_desktop::pilot_beat))
         .route("/api/apps/{id}/pilot", get(routes_desktop::pilot_get))
         .route("/api/apps/{id}//pilot", get(routes_desktop::pilot_get))
+        .route("/api/apps/{id}/pilot/viewers", get(routes_desktop::pilot_viewers))
         .route("/api/apps/{id}/pilot/grab", post(routes_desktop::pilot_grab))
         // 前端 controlTake 调 /pilot/take（强制接管，语义同 grab）；Node 也只有 grab，故 take→grab 别名。
         .route("/api/apps/{id}/pilot/take", post(routes_desktop::pilot_grab))

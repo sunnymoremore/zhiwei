@@ -323,12 +323,12 @@ const filesApi = {
   fileOpenConfigSet: (cfg: { webTemplate: string; smbTemplate: string; fileTemplate: string }) =>
     sendRequest<{ ok: boolean }>('/api/admin/file-open-config', { method: 'POST', body: JSON.stringify(cfg) }),
   // 内置 Office 编辑器（ranuts/document 插件式安装）
-  officeEditorStatus: () =>
-    sendRequest<{ installed: boolean; image: string }>('/api/admin/office-editor'),
-  officeEditorInstall: () =>
-    sendRequest<{ job: string }>('/api/admin/office-editor/install', { method: 'POST' }),
+  officeEditorStatus: () => sendRequest<{ installed: boolean; image: string }>('/api/admin/office-editor'),
+  officeEditorInstall: () => sendRequest<{ job: string }>('/api/admin/office-editor/install', { method: 'POST' }),
   officeEditorJob: (job: string) =>
-    sendRequest<{ state: 'running' | 'done' | 'error'; stage: string; error: string | null }>(`/api/admin/office-editor/jobs/${encodeURIComponent(job)}`),
+    sendRequest<{ state: 'running' | 'done' | 'error'; stage: string; error: string | null }>(
+      `/api/admin/office-editor/jobs/${encodeURIComponent(job)}`,
+    ),
   sharedFiles: (id: string) =>
     sendRequest<{ files: { name: string; size: number; mtime: number }[]; enabled: boolean }>(`/api/apps/${id}/shared`),
   deleteFile: (id: string, name: string) => sendRequest(`/api/apps/${id}/storage?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),
@@ -392,6 +392,12 @@ const pilotApi = {
       {
         headers: viewerHeader,
       },
+    ),
+  // 桌面 viewer 列表：新页打开桌面前先查「还有哪些窗口在看」，有他人 viewer 时弹窗让用户决定是否接管（不再静默踢人）。
+  desktopViewers: (id: string) =>
+    sendRequest<{ current: import('./types').DesktopViewer | null; frozen: import('./types').DesktopViewer[] }>(
+      `/api/apps/${id}/pilot/viewers`,
+      { headers: viewerHeader },
     ),
   // kind=key means real keyboard input (AI auto-reply briefly yields to it); mouse clicks/scrolling only renew control and do not block auto-reply.
   controlBeat: (id: string, kind?: 'key' | 'mouse') =>

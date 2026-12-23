@@ -612,6 +612,28 @@ pub async fn pilot_get(
     Ok(Json(pilot::pilot_view(&user.id, &id, viewer_of(&headers, &q).as_deref())))
 }
 
+/// GET /api/apps/{id}/pilot/viewers —— 桌面 viewer 列表（多端抢占交互优化）。
+/// 返回 current（正在显示桌面者，无则 null）与 frozen（被顶替后页面仍开着的列表）。
+/// 新页面打开桌面之前先调这里：有 current 且不是自己 → 弹窗列出由用户决定是否接管，而不是静默踢人。
+pub async fn pilot_viewers(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let cur = crate::remote_viewers::describe(&id).map(|v| {
+        serde_json::json!({ "id": v.id, "label": v.label, "username": v.username, "sinceMs": v.since_ms })
+    });
+    let frozen: Vec<Value> = crate::remote_viewers::frozen(&id)
+        .into_iter()
+        .map(|v| serde_json::json!({ "id": v.id, "label": v.label, "sinceMs": v.since_ms }))
+        .collect();
+    Ok(Json(serde_json::json!({ "current": cur, "frozen": frozen })))
+}
+
 /// POST /api/apps/{id}/pilot/grab（强夺）
 pub async fn pilot_grab(
     State(s): State<Arc<AppState>>,
