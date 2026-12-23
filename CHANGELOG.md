@@ -4,6 +4,8 @@
 
 ## [1.2.0] - 开发中（snapshot）
 
+- **Office 打开消除闪现**：/file-view 判定内置编辑器可用性期间改为加载占位，不再先渲染「万能编辑器 / SMB / 下载」旧打开方式页再跳转；编辑器状态栏加载阶段显示「正在打开文件…」。
+- **定时发送搜索定位修正**：AT 控件树搜索候选排除「搜索网络结果 / 收藏 / 公众号 / 文章」等非会话分区及文章型行名，避免命中同名资讯项点进资讯搜索页导致发送取消（12-23 早间事故）。
 - **打开提速二期**：编辑器中文字体（application/octet-stream，单枚 10-17MB）此前被压缩谓词排除裸传，现改为按响应标记豁免——/remote 大文件下载由 cache_headers 插 NoCompress 标记跳过压缩（gzip 层移至 cache_headers 外侧），字体等静态资源正常压缩（10.4MB→6.2MB）；实测冷打开资源收尾 9.3s→热缓存 3.9s。外部编辑器深链配置（文件打开方式）下线：内置 OnlyOffice 内核已覆盖 docx/xlsx/pptx/pdf，文件库入口改为「Office 编辑」，系统管理仅保留内置编辑器开关/安装。
 - **编辑器加载提速**：静态/接口响应 gzip 压缩（编辑器 app.js 2.1MB→480KB、code.js 1.2MB→226KB，已带编码头的响应自动跳过）；编辑器静态资源（web-apps/sdkjs/fonts 等，文件名不带 hash）加 30 天长缓存，入口 HTML 保持 no-cache——远程隧道下首开后二次打开大幅加速。系统管理「文件」页加回「文件预览与编辑」区（内置 Office 编辑器开关/安装 + 外部编辑器深链），与文件库「打开方式」入口等价。
 - **内置 Office 编辑器（插件式）**：集成开源 ranuts/document（OnlyOffice 本地 wasm 版）。docx/xlsx/pptx/pdf 等在浏览器内直接编辑保存，局域网与远程一致可用，不再依赖 NAS 应用深链。文件库 →「打开方式」一键下载安装（约 430MB 静态资源）+ 启用开关；/file-view 对 Office 文件内嵌编辑器（open-buffer 注入、保存回传安全保存管道含冲突指纹）；/editor 与 /file-view 加 COOP/COEP 跨源隔离头；EDIT_SAVE_LIMIT 10MB→100MB。端到端已验证（Playwright 真浏览器：docx 渲染 + 保存接口 200）。

@@ -57,6 +57,16 @@ export default function FileViewPage() {
     );
   }
 
+  // 内置编辑器可用性判定中（null）：只显示加载占位，绝不先渲染 FilePreviewModal，
+  // 否则会闪现「选择万能编辑器 / SMB / 下载」的旧打开方式页再跳到 Office 编辑器。
+  if (isOffice && embedReady === null) {
+    return (
+      <div className="center-screen">
+        <div className="muted small">正在准备 Office 编辑器…</div>
+      </div>
+    );
+  }
+
   const url = scope === 'shared' ? api.sharedFileUrl(id, name) : api.downloadFileUrl(id, name);
   if (isOffice && embedReady) {
     return (

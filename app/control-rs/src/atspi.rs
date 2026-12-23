@@ -588,6 +588,32 @@ pub fn fold_ascii(s: &str) -> String {
         .collect()
 }
 
+/// 搜索结果浮层里非会话分区的名称特征（「搜索网络结果」含公众号文章/视频号/资讯联想项）。
+/// 这些分区的 list item 与会话项同 role，仅凭行名匹配会误点进资讯搜索页。
+fn is_non_chat_section_name(name: &str) -> bool {
+    let l = name.to_lowercase();
+    ["搜索网络结果", "搜索网络", "网络结果", "搜一搜", "资讯", "公众号", "文章", "视频号", "朋友圈", "收藏"]
+        .iter()
+        .any(|k| l.contains(k))
+}
+
+/// 显式会话分区（聊天/联系人/群聊/搜索结果容器）可覆盖从外层继承的非会话标记。
+fn is_chat_section_name(name: &str) -> bool {
+    ["聊天", "联系人", "群聊", "会话", "搜索结果"]
+        .iter()
+        .any(|k| name.contains(k))
+}
+
+/// 文章/资讯型列表行特征（标题带书名号、链接或公众号/视频号字样）。
+fn looks_like_article_row(name: &str) -> bool {
+    let l = name.to_lowercase();
+    name.contains('《')
+        || name.contains('》')
+        || l.contains("http://")
+        || l.contains("https://")
+        || ["篇文章", "公众号", "视频号", "搜一搜", "资讯"].iter().any(|k| l.contains(k))
+}
+
 pub fn search_candidates_from_tree(tree: &AtspiTree, target: &str) -> Vec<SearchHit> {
     let core = strip_decorations(target);
     if core.is_empty() {
@@ -595,12 +621,18 @@ pub fn search_candidates_from_tree(tree: &AtspiTree, target: &str) -> Vec<Search
     }
     let fold_t = fold_ascii(target);
     let mut out = Vec::new();
-    fn visit(nodes: &[AtspiNode], in_msg: bool, target: &str, core: &str, fold_t: &str, hits: &mut Vec<SearchHit>) {
+    fn visit(nodes: &[AtspiNode], in_msg: bool, in_non_chat: bool, target: &str, core: &str, fold_t: &str, hits: &mut Vec<SearchHit>) {
         for n in nodes {
             let is_msg = in_msg || (n.role == "list" && is_msg_list_name(&n.name));
-            if n.role == "list item" && !is_msg && has(&n.states, "showing") {
+            // 分区判定：非会话分区的整个子树都不产出候选；显式会话分区可重置继承标记
+            let child_non_chat = if is_chat_section_name(&n.name) && !is_non_chat_section_name(&n.name) {
+                false
+            } else {
+                in_non_chat || (n.role != "list item" && is_non_chat_section_name(&n.name))
+            };
+            if n.role == "list item" && !is_msg && !in_non_chat && has(&n.states, "showing") {
                 if let Some([x, y, w, hgt]) = n.bounds {
-                    if w >= 8 && hgt >= 8 {
+                    if w >= 8 && hgt >= 8 && !looks_like_article_row(&n.name) {
                         let head = list_item_head(&n.name);
                         if !head.is_empty() {
                             let fold_h = fold_ascii(&head);
@@ -618,12 +650,12 @@ pub fn search_candidates_from_tree(tree: &AtspiTree, target: &str) -> Vec<Search
                 }
             }
             if !n.children.is_empty() {
-                visit(&n.children, is_msg, target, core, fold_t, hits);
+                visit(&n.children, is_msg, child_non_chat, target, core, fold_t, hits);
             }
         }
     }
     for app in &tree.apps {
-        visit(&app.windows, false, target, core.as_str(), &fold_t, &mut out);
+        visit(&app.windows, false, false, target, core.as_str(), &fold_t, &mut out);
     }
     out
 }
@@ -1251,6 +1283,37 @@ mod tests {
         let hits = search_candidates_from_tree(&t, "小宝贝");
         assert_eq!(hits.len(), 2);
         assert!(hits.windows(2).all(|w| w[0].name == w[1].name), "双行原始名逐字全同（sched 层据此折叠为同一目标）");
+    }
+
+    #[test]
+    fn search_candidates_exclude_news_sections() {
+        // 定时发送 12-23 事故：微信搜索浮层「搜索网络结果」分区里含「小宝贝」的资讯/文章项
+        // 排在 y=919，被 AT 候选当成会话点开，落入资讯搜索页而非聊天。
+        let news_list = AtspiNode {
+            role: "list".into(), name: "搜索网络结果".into(), text: String::new(),
+            states: vec!["showing".into()], bounds: Some([60, 700, 340, 300]),
+            children: vec![s_item("小宝贝", [73, 899, 320, 40])],
+        };
+        let chat_list = AtspiNode {
+            role: "list".into(), name: "群聊".into(), text: String::new(),
+            states: vec!["showing".into()], bounds: Some([60, 90, 340, 200]),
+            children: vec![s_item("小宝贝", [73, 104, 320, 40])],
+        };
+        let t = s_tree(vec![chat_list, news_list]);
+        let hits = search_candidates_from_tree(&t, "小宝贝");
+        assert_eq!(hits.len(), 1, "只保留会话分区的同名项，排除搜索网络结果/资讯项");
+        assert_eq!(hits[0].point.y, 124);
+    }
+
+    #[test]
+    fn search_candidates_exclude_article_rows() {
+        let t = s_tree(vec![
+            s_item("《小宝贝》视频标注", [73, 104, 320, 40]),
+            s_item("小宝贝", [73, 164, 320, 40]),
+        ]);
+        let hits = search_candidates_from_tree(&t, "小宝贝");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].point.y, 184);
     }
 }
 

@@ -209,6 +209,7 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
           {name}
         </span>
         <span className={`muted small${saveState === 'fail' || saveState === 'conflict' ? ' danger-text' : ''}`}>
+          {phase === 'load' && !saveState && '正在打开文件…'}
           {saveState === 'saving' && '保存中…'}
           {saveState === 'saved' && '已保存'}
           {saveState === 'conflict' && `冲突：${conflictHint}`}
