@@ -15,6 +15,7 @@ export default function FileViewPage() {
   const navigate = useNavigate();
   const [size, setSize] = useState(0);
   const [embedReady, setEmbedReady] = useState<boolean | null>(null); // null=判定中
+  const [closed, setClosed] = useState(false);
   const id = params.get('app') || '';
   const name = params.get('name') || '';
   const scope = params.get('scope') === 'shared' ? 'shared' : 'desktop';
@@ -46,6 +47,24 @@ export default function FileViewPage() {
     };
   }, [isOffice]);
 
+  // /file-view 是独立的全屏标签页（由 rel=noopener 打开，window.opener 为 null）。
+  // 关闭时只尝试关闭本标签页，绝不 navigate('/i/:id')：那会让这个标签页变成第二个工作台并抢占 VNC 通道。
+  const handleClose = () => {
+    setClosed(true);
+    window.close();
+  };
+
+  if (closed) {
+    return (
+      <div className="center-screen">
+        <div className="muted small">已关闭，请直接关闭此标签页。</div>
+        <button type="button" className="btn" style={{ marginTop: 12 }} onClick={() => window.close()}>
+          关闭标签页
+        </button>
+      </div>
+    );
+  }
+
   if (!id || !name) {
     return (
       <div className="center-screen">
@@ -69,19 +88,7 @@ export default function FileViewPage() {
 
   const url = scope === 'shared' ? api.sharedFileUrl(id, name) : api.downloadFileUrl(id, name);
   if (isOffice && embedReady) {
-    return (
-      <OfficeEditorEmbed
-        id={id}
-        name={name}
-        scope={scope}
-        url={url}
-        size={size}
-        onClose={() => {
-          if (window.opener) window.close();
-          else navigate(`/i/${encodeURIComponent(id)}`);
-        }}
-      />
-    );
+    return <OfficeEditorEmbed id={id} name={name} scope={scope} url={url} size={size} onClose={handleClose} />;
   }
   return (
     <FilePreviewModal
@@ -91,10 +98,7 @@ export default function FileViewPage() {
       scope={scope}
       url={url}
       layout="page"
-      onClose={() => {
-        if (window.opener) window.close();
-        else navigate(`/i/${encodeURIComponent(id)}`);
-      }}
+      onClose={handleClose}
       onChanged={() => {}}
       toast={() => {}}
     />

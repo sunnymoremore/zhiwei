@@ -8,6 +8,7 @@ import { IcArchive, IcCheck, IcClipboard, IcClose, IcDownload, IcEye, IcSearch, 
 import FilePreviewModal from './FilePreviewModal';
 import { openFileViewInNewTab, shouldOpenFileViewInNewTab } from './filePreviewUrl';
 import { OfficeEditorCard } from './OfficeEditorCard';
+import { claimSendSlot } from '../workspace/useFilePanel';
 
 export function FilesPanel({
   id,
@@ -120,6 +121,7 @@ export function FilesPanel({
 
   // 共享文件也能"送入当前会话"：push-path 传 dir=shared，剪贴板 URI 指向 /shared。
   const sendSharedToChat = async (name: string) => {
+    if (!claimSendSlot(`${id}|shared|${name}`)) return;
     try {
       const r = await api.pasteFilePath(id, [name], true, 'shared');
       toast(

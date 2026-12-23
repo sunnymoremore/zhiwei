@@ -7,6 +7,22 @@ import { usePolling } from '../../usePolling';
 
 type ConfirmFn = (o: { title: string; body?: string; danger?: boolean; confirmText?: string }) => Promise<unknown>;
 
+// 「送入当前会话」防重入：弱网下 toast 要等接口返回才出现，用户容易再点一次；
+// 旧版 Service Worker 缓存或双击也可能连发两次 push-path，导致同一文件在聊天输入框出现两份。
+// 同一个 (app, dir, name) 在 1.5s 内只放行一次，后一次静默忽略。
+const SEND_DEDUPE_MS = 1500;
+const lastSendAt = new Map<string, number>();
+export function claimSendSlot(key: string): boolean {
+  const now = Date.now();
+  const prev = lastSendAt.get(key) ?? 0;
+  if (now - prev < SEND_DEDUPE_MS) return false;
+  lastSendAt.set(key, now);
+  if (lastSendAt.size > 200) {
+    for (const [k, t] of lastSendAt) if (now - t > SEND_DEDUPE_MS) lastSendAt.delete(k);
+  }
+  return true;
+}
+
 export function useFilePanel(opts: {
   id?: string;
   toast: (msg: string, kind?: 'ok' | 'error' | 'info') => void;
@@ -123,11 +139,14 @@ export function useFilePanel(opts: {
         // 送进当前会话，省去"存桌面→点微信＋→翻目录选文件"。焦点不在聊天应用则只暂存剪贴板并提示手动粘贴，
         // 绝不误投到别的窗口。失败静默（上传本身不受影响，用户仍可从 ~/Desktop 取文件）。
         let autoPasted = false;
-        try {
-          const r = await api.pasteFilePath(id, okNames, true);
-          autoPasted = !!r?.autoPasted;
-        } catch {
-          /* 剪贴板写入失败不影响上传结果，用户保留原有取文件方式 */
+        const freshNames = okNames.filter((n) => claimSendSlot(`${id}|desktop|${n}`));
+        if (freshNames.length) {
+          try {
+            const r = await api.pasteFilePath(id, freshNames, true);
+            autoPasted = !!r?.autoPasted;
+          } catch {
+            /* 剪贴板写入失败不影响上传结果，用户保留原有取文件方式 */
+          }
         }
         toast(
           autoPasted
@@ -191,7 +210,7 @@ export function useFilePanel(opts: {
   // 只暂存剪贴板并提示手动粘贴，绝不误投。
   const sendToChat = useCallback(
     async (name: string) => {
-      if (!id) return;
+      if (!id || !claimSendSlot(`${id}|desktop|${name}`)) return;
       try {
         const r = await api.pasteFilePath(id, [name], true);
         toast(
