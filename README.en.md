@@ -429,9 +429,9 @@ Panel logs: `docker logs -f zhiwei-panel`; app logs: `docker logs -f zhiwei-app-
 
 Zhiwei is **self-hosted cloud desktop**: the panel (`zhiwei-panel`) and the app runtime image (`zhiwei-wechat`, shared by WeChat / QQ / Chromium) are pulled from GHCR by default. Direct access to `ghcr.io` often times out from mainland-China NAS networks, so a new app may fail with "failed to pull app image". **Since 1.0.0 (updated in place) the panel's fallback is relaxed**: after a pull fails it scans the host and, as long as any image whose repository name is `zhiwei-wechat` exists locally (GHCR prefix or exact tag not required), it picks one by priority — exact reference > same version > `latest` > highest version > any — and continues the create without you having to rename anything.
 
-- **Make sure the panel itself is current** (latest is `1.1.0`): `docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.1.0`, then `docker compose up -d` in your own deploy directory to recreate the panel.
-- **Get the app image by any means**: ① `docker pull ghcr.io/sunnymoremore/zhiwei-wechat:1.1.0`; ② fetch the same image via a reachable mirror / accelerator; ③ `docker save` / `docker load` it from another machine. Once any local image named `zhiwei-wechat` exists, the panel can fall back to it.
-- **For a guaranteed exact match (optional)**: `docker tag <your downloaded zhiwei-wechat image ID> ghcr.io/sunnymoremore/zhiwei-wechat:1.1.0`, then "Retry create" on the app card.
+- **Make sure the panel itself is current** (latest is `1.2.0`): `docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.0`, then `docker compose up -d` in your own deploy directory to recreate the panel.
+- **Get the app image by any means**: ① `docker pull ghcr.io/sunnymoremore/zhiwei-wechat:1.2.0`; ② fetch the same image via a reachable mirror / accelerator; ③ `docker save` / `docker load` it from another machine. Once any local image named `zhiwei-wechat` exists, the panel can fall back to it.
+- **For a guaranteed exact match (optional)**: `docker tag <your downloaded zhiwei-wechat image ID> ghcr.io/sunnymoremore/zhiwei-wechat:1.2.0`, then "Retry create" on the app card.
 - You can also set `ZW_WECHAT_IMAGE` (a full reference incl. tag) or `ZW_IMAGE_PREFIX` in `.env` to point at a reachable source.
 - If it's the **panel image itself** that can't be pulled, pre-seed `zhiwei-panel` the same way. On arm64 hosts make sure you fetched the arm64 variant.
 
