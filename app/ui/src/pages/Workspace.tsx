@@ -78,6 +78,20 @@ const AiHistoryModal = lazy(() => import('./desktop/AiHistoryModal').then((m) =>
 const FilesPanel = lazy(() => import('./desktop/FilesPanel').then((m) => ({ default: m.FilesPanel })));
 const SettingsPanel = lazy(() => import('./workspace/SettingsPanel').then((m) => ({ default: m.SettingsPanel })));
 
+// 「接管意图」标记：冻结页点「在这里继续使用」时写入 sessionStorage，整页重载后据此跳过
+// 「正在其他窗口显示」二次确认、直接重连接管。只在预检放行时清除，避免复位流程误删。
+// 必须用函数而非内联逻辑：id 切换复位 effect 在首次挂载也会执行，若复位成 null 会把
+// 初始化读到的意图抹掉（真实流程：先 probing → showVnc 变 true 后预检重跑，闭包已是 null）。
+const takeoverIntentKey = (appId?: string) => `zw-takeover-intent:${appId ?? ''}`;
+const readTakeoverIntent = (appId?: string): string | null => {
+  if (!appId) return null;
+  try {
+    return sessionStorage.getItem(takeoverIntentKey(appId)) === '1' ? appId : null;
+  } catch {
+    return null;
+  }
+};
+
 export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void }) {
   const { id } = useParams<{ id: string }>();
   const nav = useNavigate();
@@ -227,7 +241,9 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
     frozen: DesktopViewer[];
     dismissed: boolean;
   } | null>(null);
-  const [gateAck, setGateAck] = useState<string | null>(null); // 用户已确认接管的应用 id（连一次即放行）
+  // 用户已确认接管的应用 id（连一次即放行）。初始化时读「接管意图」标记：冻结页点「在这里继续使用」
+  // 已是明确的接管动作，整页重载后不再弹「正在其他窗口显示」二次确认，直接连上（服务端按单链接正常接管旧窗口）。
+  const [gateAck, setGateAck] = useState<string | null>(() => readTakeoverIntent(id));
   const [viewerCheckDone, setViewerCheckDone] = useState(false); // 预检完成前 iframe 保持 about:blank，杜绝「未确认先连接」竞态
   // true=本页不应连 VNC（viewerGate 挂起中且未确认）。放前面定义：下方 loadStuck 等效应的依赖数组在渲染期求值。
   const gateActive = !!(viewerGate && viewerGate.appId === id && gateAck !== id);
@@ -434,7 +450,9 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
     setProbing(true);
     setSuperseded(null); // takeover is tracked per app: switching to another app connects as usual, and polling re-detects it when you come back
     setViewerGate(null);
-    setGateAck(null);
+    // 复位为「当前 id 的接管意图」而非 null：本 effect 首次挂载也会执行，若直接置 null 会把
+    // 初始化读到的意图抹掉（见 takeoverIntentKey 注释）。切到别的应用时对应键不存在，仍为 null。
+    setGateAck(readTakeoverIntent(id));
     setViewerCheckDone(false);
     recovering.current = false;
     setSettingsTab('notify');
@@ -458,6 +476,11 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
         if (!alive) return;
         const others = (r.current ? [r.current] : []).filter((v) => v.id !== VIEWER_TAG);
         if (!others.length || gateAck === id) {
+          try {
+            sessionStorage.removeItem(takeoverIntentKey(id)); // 意图已消费：放行即清，避免残留导致下次静默跳过确认
+          } catch {
+            /* ignore */
+          }
           setViewerGate(null);
           setViewerCheckDone(true);
           return;
@@ -1710,8 +1733,17 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
                   <button
                     type="button"
                     className="btn btn-primary iv-notice-btn"
-                    onClick={() => window.location.reload()}
-                    title="整页重载、在这里重新连接（另一处会被切到这个提示）"
+                    onClick={() => {
+                      // 用户已明确选择「在这里继续使用」：记下接管意图，整页重载后跳过
+                      // 「正在其他窗口显示」二次确认，直接重连并接管（服务端单链接自动切换）。
+                      try {
+                        sessionStorage.setItem(takeoverIntentKey(id), '1');
+                      } catch {
+                        /* ignore */
+                      }
+                      window.location.reload();
+                    }}
+                    title="整页重载、在这里重新连接并直接接管（另一处会被切到这个提示）"
                   >
                     在这里继续使用
                   </button>
