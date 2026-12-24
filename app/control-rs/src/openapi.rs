@@ -240,6 +240,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/admin/panel/upgrade", &["post"]),
     ("/api/admin/panel/rollback-stable", &["post"]),
     ("/api/admin/panel/upgrade-result", &["get"]),
+    ("/api/admin/panel/upgrade-progress", &["get"]),
     ("/api/admin/panel/auto-upgrade", &["get", "post"]),
     ("/api/apps/{id}/im/status", &["get"]),
     ("/api/admin/apps/{id}/wechat/install", &["post"]),

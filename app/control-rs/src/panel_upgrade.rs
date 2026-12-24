@@ -99,6 +99,131 @@ const UPDATE_LOCK_MS: u64 = 10 * 60 * 1000;
 
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
+/// 镜像拉取进度快照（前端升级进度条轮询 /api/admin/panel/upgrade-progress 用）。
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PullProgress {
+    /// 当前有镜像拉取在进行。
+    pub active: bool,
+    /// 正在拉取的镜像引用。
+    pub image: String,
+    /// 拉取层总数 / 已完成层数。
+    pub layers_total: u64,
+    pub layers_done: u64,
+    /// 已下载 / 总字节数（跨层累计；total 未知时为 0）。
+    pub bytes_current: u64,
+    pub bytes_total: u64,
+    /// 0-100 的整数百分比；无法计算时为 null（前端回退到文案）。
+    pub pct: Option<u8>,
+    /// 最近一条状态文本（如 `Downloading` / 错误信息）。
+    pub status: String,
+}
+
+/// 全局拉取进度：Mutex<Option<_>>，None = 没有进行过拉取。临界区极短（仅事件更新时写入）。
+static PULL_PROGRESS: std::sync::Mutex<Option<PullProgress>> = std::sync::Mutex::new(None);
+
+/// 供路由层读取当前进度快照。
+pub fn pull_progress_snapshot() -> Option<PullProgress> {
+    PULL_PROGRESS.lock().ok()?.clone()
+}
+
+/// Docker 拉取流事件的逐层计数（id -> (current, total, done)）。
+type LayerMap = HashMap<String, (u64, u64, bool)>;
+
+/// 把一次 create_image 事件聚合进全局进度。status 语义（Docker 规范）：
+/// `Pulling fs layer`=新层；`Download complete`/`Pull complete`=该层完成；
+/// progress_detail{current,total}=字节进度。
+fn record_pull_event(image: &str, layers: &mut LayerMap, info: &bollard::models::CreateImageInfo) {
+    let Ok(mut g) = PULL_PROGRESS.lock() else { return };
+    let status = info.status.clone().unwrap_or_default();
+    let id = info.id.clone().unwrap_or_default();
+    if !id.is_empty() {
+        let entry = layers.entry(id).or_insert((0, 0, false));
+        if let Some(pd) = &info.progress_detail {
+            if let Some(c) = pd.current {
+                entry.0 = c.max(0) as u64;
+            }
+            if let Some(t) = pd.total {
+                entry.1 = t.max(0) as u64;
+            }
+        }
+        let s = status.to_lowercase();
+        if s.contains("pull complete") || s.contains("download complete") || s.contains("already exists") {
+            entry.2 = true;
+            if entry.1 == 0 {
+                entry.1 = entry.0; // 无 total 的事件按已完成计
+            }
+        }
+    }
+    let layers_total = layers.len() as u64;
+    let (layers_done, bytes_current, bytes_total) = layers.values().fold(
+        (0u64, 0u64, 0u64),
+        |(d, c, t), (cur, tot, done)| (d + *done as u64, c + cur, t + tot),
+    );
+    let pct = if bytes_total > 0 {
+        Some(((bytes_current.min(bytes_total) * 100) / bytes_total).min(100) as u8)
+    } else if layers_total > 0 {
+        Some(((layers_done * 100) / layers_total).min(100) as u8)
+    } else {
+        None
+    };
+    *g = Some(PullProgress {
+        active: true,
+        image: image.to_string(),
+        layers_total,
+        layers_done,
+        bytes_current,
+        bytes_total,
+        pct,
+        status: status_or_progress(&status, info),
+    });
+}
+
+/// 状态文本：优先 status；缺失时用 progress_detail 拼一条可读进度。
+fn status_or_progress(status: &str, info: &bollard::models::CreateImageInfo) -> String {
+    if !status.is_empty() {
+        return status.to_string();
+    }
+    match (&info.progress_detail, &info.id) {
+        (Some(pd), Some(id)) => {
+            let cur = pd.current.unwrap_or(0).max(0);
+            let tot = pd.total.unwrap_or(0).max(0);
+            if tot > 0 {
+                format!("{id} {cur}/{tot} 字节")
+            } else {
+                format!("{id} 下载中…")
+            }
+        }
+        _ => "下载中…".into(),
+    }
+}
+
+/// 开始一次新拉取：清空旧进度与逐层计数。
+fn pull_progress_begin(image: &str) {
+    if let Ok(mut g) = PULL_PROGRESS.lock() {
+        *g = Some(PullProgress {
+            active: true,
+            image: image.to_string(),
+            status: "正在连接镜像源…".into(),
+            ..Default::default()
+        });
+    }
+}
+
+/// 拉取结束（无论成败）：保留最终快照但标记 active=false，前端据此收尾。
+fn pull_progress_end(ok: bool, err: Option<&str>) {
+    if let Ok(mut g) = PULL_PROGRESS.lock() {
+        if let Some(p) = g.as_mut() {
+            p.active = false;
+            p.status = if ok {
+                "镜像拉取完成".into()
+            } else {
+                format!("拉取失败：{}", err.unwrap_or("未知错误"))
+            };
+        }
+    }
+}
+
 /// 升级启动结果（API 响应）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -302,6 +427,7 @@ async fn pull_image_ref(image_ref: &str) -> Result<(), String> {
     let Some(d) = docker_opt() else {
         return Err("docker.sock 不可用，无法拉取面板镜像".into());
     };
+    pull_progress_begin(image_ref);
     let stall = Duration::from_millis(pull_stall_min() * 60_000);
     let opts = CreateImageOptions {
         from_image: Some(image_ref.to_string()),
@@ -310,10 +436,12 @@ async fn pull_image_ref(image_ref: &str) -> Result<(), String> {
     let mut stream = d.create_image(Some(opts), None, None);
     let mut last_progress = Instant::now();
     let mut last_key: HashMap<String, String> = HashMap::new();
+    let mut layers: LayerMap = HashMap::new();
     let mut result = Ok(());
     while let Some(ev) = stream.next().await {
         match &ev {
             Ok(info) => {
+                record_pull_event(image_ref, &mut layers, info);
                 let id = info.id.clone().unwrap_or_default();
                 let key = format!(
                     "{}|{}",
@@ -352,6 +480,7 @@ async fn pull_image_ref(image_ref: &str) -> Result<(), String> {
             break;
         }
     }
+    pull_progress_end(result.is_ok(), result.as_ref().err().map(|s| s.as_str()));
     result
 }
 

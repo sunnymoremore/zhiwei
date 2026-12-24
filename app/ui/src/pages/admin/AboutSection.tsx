@@ -4,6 +4,7 @@ import {
   api,
   type CommunityLinks,
   type ReleaseInfo,
+  type UpgradePullProgress,
   type UpgradeResultState,
 } from '../../client';
 import { useUI } from '../../overlays';
@@ -32,7 +33,32 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
   const [showManual, setShowManual] = useState(false); // 手动命令兜底（展开）
   const [showTarget, setShowTarget] = useState(false); // 指定版本升级（快照 / 预发布）
   const [targetInput, setTargetInput] = useState('');
+  const [pull, setPull] = useState<UpgradePullProgress | null>(null); // 升级镜像拉取进度（进度条）
   const pollRef = useRef<number | null>(null);
+  const pullPollRef = useRef<number | null>(null);
+
+  // 升级请求进行中（phase=starting，后端在同步拉镜像）：每秒轮询拉取进度驱动进度条。
+  useEffect(() => {
+    if (phase !== 'starting') {
+      if (pullPollRef.current) window.clearInterval(pullPollRef.current);
+      pullPollRef.current = null;
+      return;
+    }
+    const tick = async () => {
+      try {
+        const p = await api.panelUpgradeProgress();
+        setPull(p && p.active ? p : null);
+      } catch {
+        /* 后端忙/重启中，忽略本次 */
+      }
+    };
+    void tick();
+    pullPollRef.current = window.setInterval(tick, 1000);
+    return () => {
+      if (pullPollRef.current) window.clearInterval(pullPollRef.current);
+      pullPollRef.current = null;
+    };
+  }, [phase]);
 
   useEffect(() => {
     api
@@ -223,6 +249,30 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
   const upgrading = phase === 'starting' || phase === 'restarting' || phase === 'verifying';
   const manualCmd = 'cd <部署目录> && docker compose pull panel && docker compose up -d --no-deps panel';
   const manualSnapshotCmd = 'docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.0-snapshot && docker compose up -d --no-deps panel';
+  const fmtMB = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
+  // 升级拉取进度条（phase=starting 时后端在同步拉镜像，进度由轮询接口驱动）
+  const pullBar = pull && (
+    <div role="status" aria-live="polite" style={{ marginTop: 8 }}>
+      <div style={{ height: 6, borderRadius: 999, background: 'var(--line, rgba(127,127,127,.25))', overflow: 'hidden' }}>
+        <div
+          style={{
+            width: `${pull.pct ?? 4}%`,
+            height: '100%',
+            borderRadius: 999,
+            background: 'var(--accent, var(--ok, #2e7d32))',
+            transition: 'width .6s ease',
+          }}
+        />
+      </div>
+      <div className="muted small" style={{ marginTop: 4 }}>
+        拉取 {pull.image.split('/').pop() || pull.image}
+        {pull.pct != null ? ` ${pull.pct}%` : ''}
+        {pull.bytesTotal > 0 && `（${fmtMB(pull.bytesCurrent)}/${fmtMB(pull.bytesTotal)}`}
+        {pull.layersTotal > 0 && (pull.bytesTotal > 0 ? `，层 ${pull.layersDone}/${pull.layersTotal}）` : `（层 ${pull.layersDone}/${pull.layersTotal}）`)}
+        {pull.bytesTotal === 0 && pull.layersTotal === 0 && '…'}
+      </div>
+    </div>
+  );
 
   const updateNote = !info?.hasUpdate
     ? ''
@@ -274,6 +324,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
                 <span>{phase === 'starting' ? '准备中' : phase === 'restarting' ? '等待面板重启' : '验证新版本'}</span>
               </div>
             )}
+            {phase === 'starting' && pullBar}
             {phase === 'failed' && (
               <div className="upgrade-result upgrade-result-fail">{phaseNote}</div>
             )}
@@ -375,6 +426,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               <button type="button" className="g-link upgrade-manual-toggle" onClick={() => setShowTarget(false)}>
                 取消
               </button>
+              {phase === 'starting' && pullBar}
             </div>
           ) : (
             <button type="button" className="g-row g-link" disabled={upgrading} onClick={() => setShowTarget(true)}>

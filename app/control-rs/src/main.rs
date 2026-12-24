@@ -111,6 +111,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/panel/upgrade", post(routes_ops::panel_upgrade))
         .route("/api/admin/panel/rollback-stable", post(routes_ops::panel_rollback_stable))
         .route("/api/admin/panel/upgrade-result", get(routes_ops::panel_upgrade_result))
+        .route("/api/admin/panel/upgrade-progress", get(routes_ops::panel_upgrade_progress))
         .route("/api/admin/panel/auto-upgrade", get(routes_ops::panel_auto_upgrade_get).post(routes_ops::panel_auto_upgrade_set))
         .route("/api/admin/inspect", get(routes_ops::inspect))
         .route(
@@ -296,8 +297,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/editor/",
             get({
-                let ui_dir = std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string());
-                let entry = std::path::PathBuf::from(&ui_dir).join("editor/editor.html");
+                let entry = crate::office_editor::editor_root().join("editor.html");
                 move || editor_entry(entry.clone())
             }),
         )
@@ -306,10 +306,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // worker 实例化报 "X2T module failed to instantiate: worker error"。直出 editor/sdkjs。
         .nest_service(
             "/sdkjs",
-            {
-                let ui_dir = std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string());
-                tower_http::services::ServeDir::new(std::path::PathBuf::from(&ui_dir).join("editor/sdkjs"))
-            },
+            tower_http::services::ServeDir::new(crate::office_editor::editor_root().join("sdkjs")),
         )
         // /api 未匹配 → JSON 404（避免把 SPA index.html 当 JSON 返回，误导前端调试）。
         .route("/api/{*path}", axum::routing::any(api_not_found))
@@ -666,6 +663,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState::load(&config)?);
     // 共享文件库配置：registry.settings.sharedConfig 优先（面板「文件」菜单维护），env 兜底。
     crate::docker_shared::hydrate_shared_override(&state.ai_settings.settings_public());
+    // 1.2.0 装在容器内 web-dist/editor 的编辑器（升级重建容器会丢）→ 后台迁移到数据卷
+    tokio::spawn(async move {
+        crate::office_editor::start_legacy_migration();
+    });
     // 镜像源与网络配置（系统管理「镜像与网络」）：持久化配置优先于 env，启动即生效
     // （应用镜像引用 = 配置前缀/tag > ZW_WECHAT_IMAGE > 内置默认；见 image_registry.rs）。
     crate::image_registry::apply_to_runtime();
@@ -1005,8 +1006,11 @@ mod integration_tests {
         std::fs::write(ui.join("editor/editor.html"), "<html>doc-editor</html>").unwrap();
         std::fs::write(ui.join("index.html"), "<html><body>zhiwei-spa</body></html>").unwrap();
         std::env::set_var("ZW_UI_DIR", &ui);
+        // 1.2.1 起编辑器从数据卷（ZW_EDITOR_DIR）服务；测试同样显式指向临时目录
+        std::env::set_var("ZW_EDITOR_DIR", ui.join("editor"));
         let app = build_router(test_state("spa"));
         std::env::remove_var("ZW_UI_DIR");
+        std::env::remove_var("ZW_EDITOR_DIR");
         let resp = app.clone().oneshot(
             Request::builder().uri("/editor/").body(Body::empty()).unwrap(),
         ).await.unwrap();

@@ -1,10 +1,12 @@
 //! 内置 Office 编辑器（ranuts/document，AGPL-3.0）的安装与状态路由：
 //!   GET  /api/admin/office-editor            —— 状态 { installed }
-//!   POST /api/admin/office-editor/install    —— 后台安装（拉镜像 + 解包静态资源到 web-dist/editor/）
+//!   POST /api/admin/office-editor/install    —— 后台安装（拉镜像 + 解包静态资源到数据卷 editor/）
 //!   GET  /api/admin/office-editor/jobs/{job} —— 安装任务轮询
 //! 编辑器以面板同源静态站点承载（/editor 路由见 main.rs editor_entry），文件经 /file-view
 //! open-buffer 注入、保存回传面板接口——不依赖 NAS 应用深链，局域网与远程一致可用。
 //! 安装为「插件」形态：默认不随面板镜像分发（431MB），管理员在文件库面板按需一键安装。
+//! 1.2.1 起安装目录持久化到数据卷（`dirname(PANEL_DATA)/editor`，`ZW_EDITOR_DIR` 可覆盖），
+//! 面板升级 / 容器重建不再丢失；1.2.0 装在容器内 web-dist/editor 的存量安装，升级后自动本地迁移。
 use crate::auth::AdminUser;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -24,8 +26,88 @@ fn ui_dir() -> String {
     std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string())
 }
 
-fn editor_root() -> std::path::PathBuf {
+/// 旧版编辑器安装位置（1.2.0 及以前：装进容器内 web-dist/editor，升级重建容器即丢失）。
+fn legacy_editor_root() -> std::path::PathBuf {
     std::path::PathBuf::from(ui_dir()).join("editor")
+}
+
+/// 编辑器安装目录（1.2.1 起持久化到数据卷，面板升级 / 容器重建均保留）：
+/// `ZW_EDITOR_DIR` 覆盖 > `dirname(PANEL_DATA)/editor` > 兜底旧位置。
+pub fn editor_root() -> std::path::PathBuf {
+    if let Ok(d) = std::env::var("ZW_EDITOR_DIR") {
+        if !d.trim().is_empty() {
+            return std::path::PathBuf::from(d.trim());
+        }
+    }
+    let panel_data = std::env::var("PANEL_DATA").unwrap_or_else(|_| "/data/registry.json".into());
+    let data_dir = std::path::Path::new(&panel_data)
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| std::path::PathBuf::from("/data"));
+    data_dir.join("editor")
+}
+
+static MIGRATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 旧位置存在迁移任务（数据卷目录尚缺、旧目录还在）。
+pub fn migration_in_flight() -> bool {
+    MIGRATING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// 旧位置编辑器还在、数据卷目录缺失 → 需要迁移（升级自 1.2.0 且编辑器装在容器内时的兜底）。
+pub fn migration_pending() -> bool {
+    !editor_installed() && legacy_editor_root().join("editor.html").is_file()
+}
+
+/// 目录递归拷贝（本地磁盘拷贝 431MB 远快于重新下载）。
+fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &to)?;
+        } else if ty.is_symlink() {
+            // 编辑器静态资源内无符号链接依赖，按普通文件忽略；保险起见跳过
+            continue;
+        } else {
+            std::fs::copy(entry.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
+/// 启动 / 状态查询时触发旧位置 → 数据卷迁移（进程内单飞，失败不影响安装入口）。
+pub fn start_legacy_migration() -> bool {
+    if !migration_pending() {
+        return false;
+    }
+    if MIGRATING
+        .compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst)
+        .is_err()
+    {
+        return true; // 已在迁移中
+    }
+    let src = legacy_editor_root();
+    let dst = editor_root();
+    tokio::spawn(async move {
+        let (src, dst) = (src.clone(), dst.clone());
+        let res = tokio::task::spawn_blocking(move || copy_dir_recursive(&src, &dst)).await;
+        match res {
+            Ok(Ok(())) => {
+                crate::journal::append_panel("INFO", "[编辑器] 旧位置编辑器已迁移到数据卷（升级不再需要重新下载）");
+            }
+            Ok(Err(e)) => {
+                crate::journal::append_panel("WARN", &format!("[编辑器] 旧位置迁移失败（可重新安装覆盖）：{e}"));
+            }
+            Err(e) => {
+                crate::journal::append_panel("WARN", &format!("[编辑器] 旧位置迁移任务异常：{e}"));
+            }
+        }
+        MIGRATING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+    true
 }
 
 pub fn editor_installed() -> bool {
@@ -54,7 +136,13 @@ fn set_job(id: &str, state: &str, stage: &str, error: Option<String>) {
 
 /// GET /api/admin/office-editor
 pub async fn editor_status(State(_s): State<Arc<AppState>>, _admin: AdminUser) -> ApiResult<Json<Value>> {
-    Ok(Json(json!({ "installed": editor_installed(), "image": EDITOR_IMAGE })))
+    // 旧位置还有编辑器、数据卷还没有 → 顺手启动本地迁移（拷贝远快于重新下载）。
+    let migrating = start_legacy_migration() || migration_in_flight();
+    Ok(Json(json!({
+        "installed": editor_installed(),
+        "image": EDITOR_IMAGE,
+        "migrating": migrating && !editor_installed(),
+    })))
 }
 
 /// POST /api/admin/office-editor/install —— 启动后台安装，返回 { job }
@@ -80,6 +168,11 @@ pub async fn editor_job(Path(job): Path<String>, _admin: AdminUser) -> ApiResult
 }
 
 async fn run_install(job_id: &str) -> Result<(), String> {
+    // 迁移任务（旧位置 → 数据卷）进行中时等待其结束，避免并发写同一目录
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while migration_in_flight() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
     let d = crate::docker_shared::docker();
     // 1) 拉取镜像（走 daemon 已配置的登录/加速；公共镜像也可匿名拉取）
     set_job(job_id, "running", "拉取编辑器镜像", None);
@@ -105,7 +198,7 @@ async fn run_install(job_id: &str) -> Result<(), String> {
     )
     .await
     .map_err(|e| format!("创建临时容器失败：{e}"))?;
-    // 3) 取 /public 的 tar 流并解包到 web-dist/editor（先清空旧内容，安装幂等）
+    // 3) 取 /public 的 tar 流并解包到编辑器目录（1.2.1 起为数据卷 editor/，升级保留；先清空旧内容，安装幂等）
     let dest = editor_root();
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).map_err(|e| format!("创建 {} 失败：{e}", dest.display()))?;

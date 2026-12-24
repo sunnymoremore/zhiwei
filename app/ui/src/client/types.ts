@@ -385,6 +385,18 @@ export interface UpgradeStart {
   message: string;
 }
 
+// 面板升级镜像拉取进度（升级请求进行中轮询 /api/admin/panel/upgrade-progress）
+export interface UpgradePullProgress {
+  active: boolean;
+  image: string;
+  layersTotal: number;
+  layersDone: number;
+  bytesCurrent: number;
+  bytesTotal: number;
+  pct: number | null;
+  status: string;
+}
+
 // 最近一次升级结果（跨面板重启持久化，供前端重启后提示）
 export interface UpgradeResultState {
   version: string;

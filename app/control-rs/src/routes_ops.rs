@@ -96,6 +96,17 @@ pub async fn panel_upgrade_result(
     })
 }
 
+/// GET /api/admin/panel/upgrade-progress —— 当前面板升级的镜像拉取进度（前端进度条轮询）。
+pub async fn panel_upgrade_progress(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+) -> Json<Value> {
+    match crate::panel_upgrade::pull_progress_snapshot() {
+        Some(p) => Json(serde_json::to_value(p).unwrap_or_else(|_| json!(null))),
+        None => Json(json!({ "active": false, "pct": null, "status": "" })),
+    }
+}
+
 /// GET /api/admin/panel/auto-upgrade —— 自动升级开关（系统管理员）。
 pub async fn panel_auto_upgrade_get(
     State(s): State<Arc<AppState>>,

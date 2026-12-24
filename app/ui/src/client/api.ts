@@ -29,6 +29,7 @@ import {
   type ShareProgress,
   type StyleSampleInfo,
   type ScheduledSendTask,
+  type UpgradePullProgress,
   type UpgradeResultState,
   type UpgradeStart,
   type VolumeItem,
@@ -60,6 +61,8 @@ const sessionApi = {
     }),
   panelRollbackStable: () => sendRequest<UpgradeStart>('/api/admin/panel/rollback-stable', { method: 'POST' }),
   panelUpgradeResult: () => sendRequest<UpgradeResultState | null>('/api/admin/panel/upgrade-result'),
+  panelUpgradeProgress: () =>
+    sendRequest<UpgradePullProgress | null>('/api/admin/panel/upgrade-progress'),
   autoUpgradeGet: () => sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade'),
   autoUpgradeSet: (enabled: boolean) =>
     sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade', {
@@ -335,7 +338,8 @@ const filesApi = {
       { method: 'POST' },
     ),
   // 内置 Office 编辑器（ranuts/document 插件式安装）
-  officeEditorStatus: () => sendRequest<{ installed: boolean; image: string }>('/api/admin/office-editor'),
+  officeEditorStatus: () =>
+    sendRequest<{ installed: boolean; image: string; migrating?: boolean }>('/api/admin/office-editor'),
   officeEditorInstall: () => sendRequest<{ job: string }>('/api/admin/office-editor/install', { method: 'POST' }),
   officeEditorJob: (job: string) =>
     sendRequest<{ state: 'running' | 'done' | 'error'; stage: string; error: string | null }>(
