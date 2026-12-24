@@ -1,7 +1,8 @@
 // 镜像与网络配置（系统管理 → 运维 → 镜像与网络）：
 // - 应用/面板镜像都发布在 GHCR（ghcr.io/sunnymoremore），国内 NAS 直连常超时；
 //   应用镜像拉取由 Docker 守护进程执行（面板经 docker.sock 发起），面板无法对单次拉取挂代理，
-//   正解是「换镜像源前缀」——指向国内可达的同步副本（如阿里云 ACR 个人版）；
+//   正解是「换镜像源前缀」——用实测可用的国内公共加速域名替换 ghcr.io（免费免登录，
+//   预设毫秒镜像 ghcr.1ms.run / SparkCR ghcr.sparkcr.cn，均为第三方公益服务，可用性可能变化）；
 // - 应用镜像 tag 与面板版本独立（各自发版互不牵连），默认 latest，可显式指定；
 // - 出网代理仅作用于面板自身的版本检查 / 源探测请求；拉取加速请用镜像源或 Docker 层代理。
 import { useEffect, useState } from 'react';
@@ -11,6 +12,7 @@ type Cfg = { imagePrefix: string; wechatTag: string; httpProxy: string };
 type CheckResult = { image: string; status: 'ok' | 'missing' | 'unreachable'; ms: number; message: string };
 
 const DEFAULT_PREFIX = 'ghcr.io/sunnymoremore';
+const DEFAULT_NS = 'sunnymoremore';
 
 export function ImageNetworkSection() {
   const [cfg, setCfg] = useState<Cfg>({ imagePrefix: '', wechatTag: '', httpProxy: '' });
@@ -104,13 +106,24 @@ export function ImageNetworkSection() {
             <button
               type="button"
               className="btn"
-              title="阿里云 ACR 个人版同步副本（需先完成同步发布，格式 registry.cn-hangzhou.aliyuncs.com/<命名空间>）"
+              title="毫秒镜像公共加速（免费、免登录，ghcr.io 域名替换实测可用；第三方公益服务，可用性可能变化）"
               onClick={() => {
-                setCfg({ ...cfg, imagePrefix: 'registry.cn-hangzhou.aliyuncs.com/' + (cfg.imagePrefix.split('/')[1] || '') });
-                setMsg('已填入阿里云 ACR 模板，把命名空间补全后保存');
+                setCfg({ ...cfg, imagePrefix: 'ghcr.1ms.run/' + (cfg.imagePrefix.split('/')[1] || DEFAULT_NS) });
+                setMsg('已填入毫秒镜像加速源，确认后点击保存');
               }}
             >
-              阿里云 ACR（国内）
+              毫秒镜像（国内免费）
+            </button>
+            <button
+              type="button"
+              className="btn"
+              title="SparkCR 公共加速（免费、免登录，实测秒级拉取；第三方公益服务，可用性可能变化）"
+              onClick={() => {
+                setCfg({ ...cfg, imagePrefix: 'ghcr.sparkcr.cn/' + (cfg.imagePrefix.split('/')[1] || DEFAULT_NS) });
+                setMsg('已填入 SparkCR 加速源，确认后点击保存');
+              }}
+            >
+              SparkCR（国内免费）
             </button>
             <button type="button" className="btn" disabled={checking} onClick={() => void runCheck()}>
               {checking ? '检测中…' : '检测可达性'}

@@ -2,7 +2,7 @@
 //!
 //! 解决两类问题：
 //! 1. 应用镜像拉取网络不稳定：Docker 守护进程执行 pull，面板无法对单次拉取挂代理，
-//!    正解是「换镜像源前缀」——把 ghcr.io/sunnymoremore 换成国内可达的源（如阿里云 ACR
+//!    正解是「换镜像源前缀」——把 ghcr.io/sunnymoremore 换成国内可达的源（实测可用的免费公共
 //!    同步副本）。配置持久化、保存即生效（内存覆盖 set_wechat_image），重启保留。
 //! 2. 面板与微信应用镜像版本解耦：应用镜像 tag 不再跟随面板 ZW_VERSION，默认 `latest`，
 //!    可在配置里显式指定（面板 1.2.1 只改面板时无需重发应用镜像，反之亦然）。
@@ -19,7 +19,7 @@ const WECHAT_REPO: &str = "zhiwei-wechat";
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageConfig {
     /// 镜像源前缀（registry[/命名空间]），如 `ghcr.io/sunnymoremore` 或
-    /// `registry.cn-hangzhou.aliyuncs.com/<ns>`。空 = 内置默认 GHCR 官方。
+    /// `ghcr.1ms.run/<ns>`（免费公共加速）。空 = 内置默认 GHCR 官方。
     #[serde(default, rename = "imagePrefix")]
     pub image_prefix: String,
     /// 应用镜像 tag（默认 latest；与面板版本独立）。
