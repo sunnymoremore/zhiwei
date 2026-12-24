@@ -342,7 +342,12 @@ const filesApi = {
     sendRequest<{ installed: boolean; image: string; migrating?: boolean }>('/api/admin/office-editor'),
   officeEditorInstall: () => sendRequest<{ job: string }>('/api/admin/office-editor/install', { method: 'POST' }),
   officeEditorJob: (job: string) =>
-    sendRequest<{ state: 'running' | 'done' | 'error'; stage: string; error: string | null }>(
+    sendRequest<{
+      state: 'running' | 'done' | 'error';
+      stage: string;
+      error: string | null;
+      progress: UpgradePullProgress | null;
+    }>(
       `/api/admin/office-editor/jobs/${encodeURIComponent(job)}`,
     ),
   sharedFiles: (id: string) =>

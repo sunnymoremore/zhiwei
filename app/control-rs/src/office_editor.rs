@@ -120,6 +120,8 @@ struct EditorJob {
     state: String, // running | done | error
     stage: String,
     error: Option<String>,
+    /// 拉取阶段进度快照（层/字节/百分比），供前端进度条轮询。
+    progress: Option<crate::panel_upgrade::PullProgress>,
 }
 
 static JOBS: std::sync::OnceLock<Mutex<HashMap<String, EditorJob>>> = std::sync::OnceLock::new();
@@ -128,9 +130,27 @@ fn jobs() -> &'static Mutex<HashMap<String, EditorJob>> {
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 更新任务状态字段（保留已有进度快照——切到「解包静态资源」阶段时进度条停在 100%）。
 fn set_job(id: &str, state: &str, stage: &str, error: Option<String>) {
     if let Ok(mut m) = jobs().lock() {
-        m.insert(id.to_string(), EditorJob { state: state.into(), stage: stage.into(), error });
+        let j = m.entry(id.to_string()).or_insert_with(|| EditorJob {
+            state: String::new(),
+            stage: String::new(),
+            error: None,
+            progress: None,
+        });
+        j.state = state.into();
+        j.stage = stage.into();
+        j.error = error;
+    }
+}
+
+/// 更新拉取进度快照。
+fn set_job_progress(id: &str, p: crate::panel_upgrade::PullProgress) {
+    if let Ok(mut m) = jobs().lock() {
+        if let Some(j) = m.get_mut(id) {
+            j.progress = Some(p);
+        }
     }
 }
 
@@ -162,7 +182,12 @@ pub async fn editor_install(State(_s): State<Arc<AppState>>, _admin: AdminUser) 
 pub async fn editor_job(Path(job): Path<String>, _admin: AdminUser) -> ApiResult<Json<Value>> {
     let j = jobs().lock().unwrap_or_else(|e| e.into_inner()).get(&job).cloned();
     match j {
-        Some(j) => Ok(Json(json!({ "state": j.state, "stage": j.stage, "error": j.error }))),
+        Some(j) => Ok(Json(json!({
+            "state": j.state,
+            "stage": j.stage,
+            "error": j.error,
+            "progress": j.progress,
+        }))),
         None => Err(ApiError::NotFound("任务不存在（面板可能重启过）".into())),
     }
 }
@@ -174,7 +199,8 @@ async fn run_install(job_id: &str) -> Result<(), String> {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     let d = crate::docker_shared::docker();
-    // 1) 拉取镜像（走 daemon 已配置的登录/加速；公共镜像也可匿名拉取）
+    // 1) 拉取镜像（走 daemon 已配置的登录/加速；公共镜像也可匿名拉取）。
+    //    逐层聚合进度写回任务（前端进度条轮询），并识别 Docker error_detail / 错误状态事件。
     set_job(job_id, "running", "拉取编辑器镜像", None);
     let opts = CreateImageOptions {
         from_image: Some(EDITOR_IMAGE.to_string()),
@@ -182,8 +208,26 @@ async fn run_install(job_id: &str) -> Result<(), String> {
     };
     let mut stream = d.create_image(Some(opts), None, None);
     use futures_util::StreamExt;
+    let mut layers: crate::panel_upgrade::LayerMap = HashMap::new();
     while let Some(item) = stream.next().await {
-        item.map_err(|e| format!("拉取编辑器镜像失败：{e}"))?;
+        match item {
+            Ok(info) => {
+                set_job_progress(job_id, crate::panel_upgrade::aggregate_pull_event(&mut layers, &info));
+                if let Some(ed) = &info.error_detail {
+                    let msg = ed.message.clone().unwrap_or_default();
+                    if !msg.is_empty() {
+                        return Err(format!("拉取编辑器镜像失败：{msg}"));
+                    }
+                }
+                if let Some(status) = &info.status {
+                    let s = status.to_lowercase();
+                    if s.contains("error") || s.contains("failed") {
+                        return Err(format!("拉取编辑器镜像失败：{status}"));
+                    }
+                }
+            }
+            Err(e) => return Err(format!("拉取编辑器镜像失败：{e}")),
+        }
     }
     // 2) 创建临时容器（不启动；只要文件系统里的静态资源）
     set_job(job_id, "running", "解包静态资源", None);

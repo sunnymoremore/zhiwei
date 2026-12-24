@@ -305,8 +305,11 @@ pub fn extract_reader<R: Read>(
             }
         }
 
-        let total = data_len as usize + ((BLOCK - data_len as usize % BLOCK) % BLOCK);
-        let mut remaining = total;
+        // 写出阶段已从流里消费 data_len 字节，这里只跳填充块。
+        // （血泪教训：早先这里误按 data_len+填充再跳一遍，第一个带数据的条目写出后
+        // 流就错位到下一个条目的数据区中间，校验和必挂，报「不是有效的 tar 包」。）
+        let pad = (BLOCK - data_len as usize % BLOCK) % BLOCK;
+        let mut remaining = pad;
         let mut scratch = [0u8; 8192];
         while remaining > 0 {
             let step = remaining.min(scratch.len());
@@ -371,6 +374,35 @@ mod tests {
         std::fs::write(&p, b"this is not a tar archive at all, just text padding to 512".to_vec()).unwrap();
         let r = scan_archive(p.to_str().unwrap(), false, &mut |_: &TarEntry| Ok(()));
         assert!(r.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归：extract_reader 早先在写出条目数据后又按 data_len+填充跳过一遍，
+    /// 第二个条目起流错位、校验和必挂（编辑器安装 431MB 资源解包全部失败的根因）。
+    #[test]
+    fn extract_multiple_files_survives_padding() {
+        let dir = std::env::temp_dir().join(format!("zw-tarextract-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 三个文件：非 512 倍数大小（强制有填充），第二个文件的头必须落在正确位置
+        let tar = make_tar(&[
+            ("p/a.json", &[7u8; 55925]), // 第一个真实文件（编辑器 manifest.json 同量级）
+            ("p/b.html", b"hello editor"),
+            ("p/sub/c.txt", &[1u8; 513]),
+        ]);
+        let tar_path = dir.join("multi.tar");
+        std::fs::write(&tar_path, &tar).unwrap();
+        let dest = dir.join("out");
+        let mut file = std::fs::File::open(&tar_path).unwrap();
+        let mut names = Vec::new();
+        let n = extract_reader(&mut file, &dest, &mut |e: &TarEntry| {
+            names.push(e.name.clone());
+            Ok(())
+        }).expect("多文件解包不应失败");
+        assert_eq!(n, 3, "应解出 3 个条目，实际 {names:?}");
+        assert_eq!(std::fs::read(dest.join("p/a.json")).unwrap().len(), 55925);
+        assert_eq!(std::fs::read(dest.join("p/b.html")).unwrap(), b"hello editor");
+        assert_eq!(std::fs::read(dest.join("p/sub/c.txt")).unwrap().len(), 513);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

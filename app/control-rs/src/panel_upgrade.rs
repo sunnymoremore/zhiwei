@@ -128,13 +128,13 @@ pub fn pull_progress_snapshot() -> Option<PullProgress> {
 }
 
 /// Docker 拉取流事件的逐层计数（id -> (current, total, done)）。
-type LayerMap = HashMap<String, (u64, u64, bool)>;
+pub type LayerMap = HashMap<String, (u64, u64, bool)>;
 
-/// 把一次 create_image 事件聚合进全局进度。status 语义（Docker 规范）：
-/// `Pulling fs layer`=新层；`Download complete`/`Pull complete`=该层完成；
+/// 把一次 create_image 事件聚合进给定的逐层计数表，返回进度快照。
+/// 供面板升级（写入全局 PULL_PROGRESS）与编辑器安装（写入安装任务）复用。
+/// status 语义（Docker 规范）：`Pulling fs layer`=新层；`Download complete`/`Pull complete`=该层完成；
 /// progress_detail{current,total}=字节进度。
-fn record_pull_event(image: &str, layers: &mut LayerMap, info: &bollard::models::CreateImageInfo) {
-    let Ok(mut g) = PULL_PROGRESS.lock() else { return };
+pub fn aggregate_pull_event(layers: &mut LayerMap, info: &bollard::models::CreateImageInfo) -> PullProgress {
     let status = info.status.clone().unwrap_or_default();
     let id = info.id.clone().unwrap_or_default();
     if !id.is_empty() {
@@ -167,16 +167,24 @@ fn record_pull_event(image: &str, layers: &mut LayerMap, info: &bollard::models:
     } else {
         None
     };
-    *g = Some(PullProgress {
+    PullProgress {
         active: true,
-        image: image.to_string(),
+        image: String::new(),
         layers_total,
         layers_done,
         bytes_current,
         bytes_total,
         pct,
         status: status_or_progress(&status, info),
-    });
+    }
+}
+
+/// 把一次 create_image 事件聚合进全局进度。
+fn record_pull_event(image: &str, layers: &mut LayerMap, info: &bollard::models::CreateImageInfo) {
+    let Ok(mut g) = PULL_PROGRESS.lock() else { return };
+    let mut p = aggregate_pull_event(layers, info);
+    p.image = image.to_string();
+    *g = Some(p);
 }
 
 /// 状态文本：优先 status；缺失时用 progress_detail 拼一条可读进度。
