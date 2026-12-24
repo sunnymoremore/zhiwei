@@ -2,7 +2,7 @@
 
 本项目以首个公开版本开始记录变更；此前的内部迭代不再逐条列出。
 
-## [1.3.0] - 开发中（snapshot）
+## [1.2.1] - 开发中（snapshot）
 
 - **系统管理新增「镜像与网络」配置（12-24）**：应用镜像拉取由 Docker 守护进程直连镜像源执行（面板无法对单次拉取挂代理），国内网络不稳的正解是换镜像源——新增 `GET/POST /api/admin/image-config` + `POST /api/admin/image-config/check`，管理界面可配置**镜像源前缀**（默认官方 GHCR，可指向阿里云 ACR 等国内同步副本）、**应用镜像 tag**、**面板出网代理**（仅版本检查/源探测使用），带一键可达性检测（HEAD manifest，区分 可拉取/源上不存在/不可达）。配置持久化（`/data/image-registry.json`）、保存即生效（`set_wechat_image` 内存覆盖）、启动时自动应用。
 - **面板与应用镜像版本解耦（12-24）**：应用镜像 tag 不再跟随面板 `ZW_VERSION`（原 `resolve_wechat_image` 在 latest 时强制 pin 面板版本）——面板与应用各自独立发版（如 panel 1.2.1 只改面板无需重发 wechat 镜像）。解析链：配置（前缀+tag）> env `ZW_WECHAT_IMAGE`/`ZW_WECHAT_TAG` > 内置默认 `ghcr.io/sunnymoremore/zhiwei-wechat:latest`；compose 模板同步改为 `${ZW_WECHAT_TAG:-latest}`。出网代理应用于版本检查（release.rs）与 registry 探测（docker_image.rs probe/fetch）的 reqwest 客户端。
