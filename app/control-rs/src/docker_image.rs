@@ -164,7 +164,8 @@ async fn registry_auth(client: &reqwest::Client, ref_: &ImageRef) -> Result<(Str
 }
 
 async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
-    let client = reqwest::Client::new();
+    // 走「镜像与网络」配置的出网代理（系统管理可配；仅面板自身请求）。
+    let client = crate::image_registry::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(12)));
     let (host, token) = match registry_auth(&client, ref_).await {
         Ok(v) => v,
         Err(p) => return p,
@@ -191,11 +192,19 @@ async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
     }
 }
 
+/// 「镜像与网络」配置页可达性检测入口：解析引用串 → 探测 manifest（Ok=可拉取）。
+pub async fn probe_ref_str(ref_str: &str) -> ManifestProbe {
+    match parse_image_ref(ref_str) {
+        Some(r) => probe_manifest(&r).await,
+        None => ManifestProbe::Missing,
+    }
+}
+
 /// GET 指定 tag 的 manifest，返回顶层 digest +（多架构 index 时）各平台子 manifest 的 digest。
 /// 用于「是否有新版本」判定：本地 repo_digests 常记录平台子 manifest digest，而 HEAD 只拿得到
 /// 顶层 index digest，二者直接比较会永远不等 → 假阳性。取回子 digest 后按「命中任一」判定即修正。
 async fn fetch_manifest_digests(ref_: &ImageRef) -> Result<(String, Vec<String>), ManifestProbe> {
-    let client = reqwest::Client::new();
+    let client = crate::image_registry::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(12)));
     let (host, token) = registry_auth(&client, ref_).await?;
     let url = format!("https://{}/v2/{}/manifests/{}", host, ref_.repo, ref_.tag);
     let mut req = client.get(&url).timeout(Duration::from_secs(8)).header("accept", MANIFEST_ACCEPT);

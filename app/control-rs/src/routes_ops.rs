@@ -369,6 +369,71 @@ async fn shared_config_payload(s: &AppState) -> Value {
     })
 }
 
+/// GET /api/admin/image-config —— 镜像源与网络配置（系统管理「镜像与网络」）。
+pub async fn image_config_get(State(_s): State<Arc<AppState>>, _admin: AdminUser) -> Json<Value> {
+    let cfg = crate::image_registry::load();
+    let env_image = std::env::var("ZW_WECHAT_IMAGE").ok().is_some_and(|v| !v.trim().is_empty());
+    Json(json!({
+        "imagePrefix": cfg.image_prefix,
+        "wechatTag": cfg.wechat_tag,
+        "httpProxy": cfg.http_proxy,
+        "effectiveWechatImage": crate::docker_shared::wechat_image(),
+        "envWechatImage": env_image,
+        "defaultPrefix": "ghcr.io/sunnymoremore",
+    }))
+}
+
+/// POST /api/admin/image-config —— 保存镜像源/应用镜像 tag/出网代理，保存即生效并持久化。
+pub async fn image_config_set(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let get = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let cfg = crate::image_registry::ImageConfig {
+        image_prefix: get("imagePrefix"),
+        wechat_tag: get("wechatTag"),
+        http_proxy: get("httpProxy"),
+    };
+    crate::image_registry::save(&cfg).map_err(ApiError::BadRequest)?;
+    crate::image_registry::apply_to_runtime();
+    crate::journal::append_panel(
+        "INFO",
+        &format!(
+            "镜像与网络配置已更新：prefix={} wechatTag={} proxy={}（生效引用 {}）",
+            if cfg.image_prefix.is_empty() { "（默认官方源）" } else { &cfg.image_prefix },
+            if cfg.wechat_tag.is_empty() { "latest" } else { &cfg.wechat_tag },
+            if cfg.http_proxy.is_empty() { "无" } else { &cfg.http_proxy },
+            crate::docker_shared::wechat_image(),
+        ),
+    );
+    Ok(Json(json!({ "ok": true, "effectiveWechatImage": crate::docker_shared::wechat_image() })))
+}
+
+/// POST /api/admin/image-config/check —— 用当前生效引用探测 registry 可达性（HEAD manifest）。
+pub async fn image_config_check(State(_s): State<Arc<AppState>>, _admin: AdminUser) -> Json<Value> {
+    let img = crate::docker_shared::wechat_image();
+    let start = std::time::Instant::now();
+    let probe = crate::docker_image::probe_ref_str(&img).await;
+    let ms = start.elapsed().as_millis() as u64;
+    let (status, digest) = match probe {
+        crate::docker_image::ManifestProbe::Ok(d) => ("ok", Some(d)),
+        crate::docker_image::ManifestProbe::Missing => ("missing", None),
+        crate::docker_image::ManifestProbe::Unreachable => ("unreachable", None),
+    };
+    Json(json!({
+        "image": img,
+        "status": status,
+        "ms": ms,
+        "digest": digest,
+        "message": match status {
+            "ok" => format!("可达，可拉取（{ms} ms）"),
+            "missing" => "源上找不到该镜像（tag 不存在或仓库私有）".to_string(),
+            _ => "连不上镜像源（网络受限/超时），试试换一个镜像源前缀".to_string(),
+        },
+    }))
+}
+
 /// GET /api/admin/shared-config —— 共享文件库当前生效配置 + 各应用挂载实况。
 /// GET /api/admin/file-open-config —— 外部文件打开配置（系统管理员）。
 pub async fn file_open_config_get(State(_s): State<Arc<AppState>>, _admin: AdminUser) -> Json<Value> {

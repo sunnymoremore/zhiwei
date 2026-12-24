@@ -38,6 +38,7 @@ import { ChatBackupPanel } from './admin/ChatBackupPanel';
 import { ChipMultiSelect } from './admin/ChipMultiSelect';
 
 import { FeedbackSection } from './admin/FeedbackSection';
+import { ImageNetworkSection } from './admin/ImageNetworkSection';
 import { FilesTab } from './admin/FilesTab';
 import { OfficeEditorCard } from './desktop/OfficeEditorCard';
 import { PermissionsTab } from './admin/PermissionsTab';
@@ -717,6 +718,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
               </>
             )}
             {isAdmin && tab === 'perms' && <PermissionsTab />}
+            {isAdmin && tab === 'system' && <ImageNetworkSection />}
             {isAdmin && tab === 'system' && <FeedbackSection apps={instances} />}
             {(!isAdmin || tab === 'about') && <AboutSection isAdmin={isAdmin} />}
           </div>

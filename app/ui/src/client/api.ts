@@ -322,6 +322,18 @@ const filesApi = {
     sendRequest<{ webTemplate: string; smbTemplate: string; fileTemplate: string; envFallback: boolean }>('/api/admin/file-open-config'),
   fileOpenConfigSet: (cfg: { webTemplate: string; smbTemplate: string; fileTemplate: string }) =>
     sendRequest<{ ok: boolean }>('/api/admin/file-open-config', { method: 'POST', body: JSON.stringify(cfg) }),
+  // 镜像与网络（系统管理）：镜像源前缀 / 应用镜像 tag / 出网代理 + 可达性检测
+  imageConfigGet: () =>
+    sendRequest<{ imagePrefix: string; wechatTag: string; httpProxy: string; effectiveWechatImage: string; envWechatImage: boolean; defaultPrefix: string }>(
+      '/api/admin/image-config',
+    ),
+  imageConfigSet: (cfg: { imagePrefix: string; wechatTag: string; httpProxy: string }) =>
+    sendRequest<{ ok: boolean; effectiveWechatImage: string }>('/api/admin/image-config', { method: 'POST', body: JSON.stringify(cfg) }),
+  imageConfigCheck: () =>
+    sendRequest<{ image: string; status: 'ok' | 'missing' | 'unreachable'; ms: number; digest: string | null; message: string }>(
+      '/api/admin/image-config/check',
+      { method: 'POST' },
+    ),
   // 内置 Office 编辑器（ranuts/document 插件式安装）
   officeEditorStatus: () => sendRequest<{ installed: boolean; image: string }>('/api/admin/office-editor'),
   officeEditorInstall: () => sendRequest<{ job: string }>('/api/admin/office-editor/install', { method: 'POST' }),

@@ -2,6 +2,12 @@
 
 本项目以首个公开版本开始记录变更；此前的内部迭代不再逐条列出。
 
+## [1.3.0] - 开发中（snapshot）
+
+- **系统管理新增「镜像与网络」配置（12-24）**：应用镜像拉取由 Docker 守护进程直连镜像源执行（面板无法对单次拉取挂代理），国内网络不稳的正解是换镜像源——新增 `GET/POST /api/admin/image-config` + `POST /api/admin/image-config/check`，管理界面可配置**镜像源前缀**（默认官方 GHCR，可指向阿里云 ACR 等国内同步副本）、**应用镜像 tag**、**面板出网代理**（仅版本检查/源探测使用），带一键可达性检测（HEAD manifest，区分 可拉取/源上不存在/不可达）。配置持久化（`/data/image-registry.json`）、保存即生效（`set_wechat_image` 内存覆盖）、启动时自动应用。
+- **面板与应用镜像版本解耦（12-24）**：应用镜像 tag 不再跟随面板 `ZW_VERSION`（原 `resolve_wechat_image` 在 latest 时强制 pin 面板版本）——面板与应用各自独立发版（如 panel 1.2.1 只改面板无需重发 wechat 镜像）。解析链：配置（前缀+tag）> env `ZW_WECHAT_IMAGE`/`ZW_WECHAT_TAG` > 内置默认 `ghcr.io/sunnymoremore/zhiwei-wechat:latest`；compose 模板同步改为 `${ZW_WECHAT_TAG:-latest}`。出网代理应用于版本检查（release.rs）与 registry 探测（docker_image.rs probe/fetch）的 reqwest 客户端。
+- （发版计划）**国内镜像站双推**：阿里云 ACR 个人版同步发布（namespace 建好后接入发版脚本与手动同步路径），管理界面「镜像源前缀」指向即可直连拉取。
+
 ## [1.2.0] - 2026-12-23
 
 - **多端抢占改为确认制（12-23）**：同一应用仍只在一处显示桌面（单链接机制不变），但新页面打开前先查询当前 viewer 列表——有「别人」在看时弹窗列出（用户名/设备/已打开时长/已冻结旧窗口数），由用户点「在这里显示（接管）」才连接；「暂不打开」则本页停留在提示卡、不踢对方。预检完成前 iframe 保持 about:blank（否则首帧就带桌面地址连上去，变成「先踢人再弹窗」），预检失败自动回退旧行为（连接时服务端按单链接接管）。同时修复 Rust 移植遗漏：VNC 接管时补调 `pilot::mark_superseded`，被接管的旧页面 3s 轮询即可收到 superseded，正常显示「已在别处打开」冻结提示卡并可一键重连（此前旧页面只能冻在最后一帧、重连被 409）。新增 `GET /api/apps/{id}/pilot/viewers`，`remote_viewers` 登记补充设备标签与打开时间。

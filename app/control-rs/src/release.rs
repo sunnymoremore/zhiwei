@@ -163,11 +163,12 @@ fn tag_cache() -> &'static std::sync::Mutex<TagCache> {
 }
 
 async fn fetch_json(url: &str, headers: &[(&str, String)]) -> Result<serde_json::Value, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(FETCH_TIMEOUT))
-        .user_agent("zhiwei-panel-update-check")
-        .build()
-        .map_err(|e| e.to_string())?;
+    // 版本检查走「镜像与网络」配置的出网代理（系统管理可配）。
+    let client = crate::image_registry::apply_proxy(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(FETCH_TIMEOUT))
+            .user_agent("zhiwei-panel-update-check"),
+    );
     let mut req = client.get(url);
     for (k, v) in headers {
         req = req.header(*k, v);

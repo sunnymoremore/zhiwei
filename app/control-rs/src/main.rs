@@ -32,6 +32,7 @@ mod docker_transfer;
 mod error;
 mod feedback;
 mod file_open;
+mod image_registry;
 mod journal;
 mod link_prompt;
 mod llm;
@@ -120,6 +121,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/admin/file-open-config",
             get(routes_ops::file_open_config_get).post(routes_ops::file_open_config_set),
         )
+        // 镜像与网络（系统管理）：镜像源前缀 / 应用镜像 tag / 出网代理 + 可达性检测
+        .route(
+            "/api/admin/image-config",
+            get(routes_ops::image_config_get).post(routes_ops::image_config_set),
+        )
+        .route("/api/admin/image-config/check", post(routes_ops::image_config_check))
         // 内置 Office 编辑器（插件式安装；状态/安装入口挂在文件库面板的「打开方式」区）
         .route("/api/admin/office-editor", get(office_editor::editor_status))
         .route("/api/admin/office-editor/install", post(office_editor::editor_install))
@@ -659,6 +666,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState::load(&config)?);
     // 共享文件库配置：registry.settings.sharedConfig 优先（面板「文件」菜单维护），env 兜底。
     crate::docker_shared::hydrate_shared_override(&state.ai_settings.settings_public());
+    // 镜像源与网络配置（系统管理「镜像与网络」）：持久化配置优先于 env，启动即生效
+    // （应用镜像引用 = 配置前缀/tag > ZW_WECHAT_IMAGE > 内置默认；见 image_registry.rs）。
+    crate::image_registry::apply_to_runtime();
     // 归一化层包在整个 router service 外层（matchit 建表前改写 path），兜住前端历史 `//` 调用。
     let app = tower::ServiceBuilder::new()
         .layer(middleware::from_fn(normalize_slashes))
