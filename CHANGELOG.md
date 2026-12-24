@@ -7,6 +7,7 @@
 - **系统管理新增「镜像与网络」配置（12-24）**：应用镜像拉取由 Docker 守护进程直连镜像源执行（面板无法对单次拉取挂代理），国内网络不稳的正解是换镜像源——新增 `GET/POST /api/admin/image-config` + `POST /api/admin/image-config/check`，管理界面可配置**镜像源前缀**（默认官方 GHCR，预设实测可用的国内免费加速源：毫秒镜像 `ghcr.1ms.run` / SparkCR `ghcr.sparkcr.cn`，亦支持自定义）、**应用镜像 tag**、**面板出网代理**（仅版本检查/源探测使用），带一键可达性检测（HEAD manifest，区分 可拉取/源上不存在/不可达）。配置持久化（`/data/image-registry.json`）、保存即生效（`set_wechat_image` 内存覆盖）、启动时自动应用。
 - **面板与应用镜像版本解耦（12-24）**：应用镜像 tag 不再跟随面板 `ZW_VERSION`（原 `resolve_wechat_image` 在 latest 时强制 pin 面板版本）——面板与应用各自独立发版（如 panel 1.2.1 只改面板无需重发 wechat 镜像）。解析链：配置（前缀+tag）> env `ZW_WECHAT_IMAGE`/`ZW_WECHAT_TAG` > 内置默认 `ghcr.io/sunnymoremore/zhiwei-wechat:latest`；compose 模板同步改为 `${ZW_WECHAT_TAG:-latest}`。出网代理应用于版本检查（release.rs）与 registry 探测（docker_image.rs probe/fetch）的 reqwest 客户端。
 - （实测 12-24）**国内免费加速源验证**：NAS 实测 `ghcr.1ms.run`、`ghcr.sparkcr.cn` 可完整拉取本面板镜像（digest 与 GHCR 官方一致 `sha256:87559163…`，SparkCR 热缓存秒级、毫秒镜像冷缓存约 3 分钟），DaoCloud `ghcr.m.daocloud.io` 因白名单未收录拒绝；预设已内置前两者。Docker `registry-mirrors` 只对 docker.io 生效、无法加速 ghcr.io，因此采用「镜像名域名替换」方案。GHCR 已清理 8 个垃圾 tag（1.2.0-snapshot×3、dev-65ec6ff×3、1.0.1-tmp×2），仅保留正式版。
+- **修复：可达性检测对第三方加速源全误报「不可达」（12-24）**：`registry_auth` 此前只对 docker.io / ghcr.io 取匿名 token，其余主机不带 token 直接请求，而毫秒镜像/SparkCR 的 manifest 接口要求 Bearer token（各源 token 端点还不固定：毫秒在 `/openapi/v1/auth/token`、SparkCR service 为 `sparkcr`）。改为按 Docker registry 规范请求 `/v2/` 解析 `WWW-Authenticate` 的 realm/service 动态取 token，免认证源（dockerproxy.net）匿名直连；实测毫秒 835ms / SparkCR 317ms 均报 `ok` 且 digest 与官方一致。
 
 ## [1.2.0] - 2026-12-23
 
