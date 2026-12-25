@@ -138,7 +138,11 @@ ensure_qq_space() { zw_ensure_space "$1" "$2"; }
 qq_content_length() { zw_content_length "$1" "$QQ_UA"; }
 
 install_qq() {
-  local key work=/config/.zw-dl cfg url ver dl total tmp="$work/qq.deb" holder
+  # bash 在一条 local 语句中先展开所有右值再赋值，tmp="$work/qq.deb" 与 work= 同行
+  # 会在 set -u 下触发 work: unbound variable，导致 QQ 一进入安装即崩溃（进度闪一下回待安装）。
+  local key work cfg url ver dl total tmp holder
+  work=/config/.zw-dl
+  tmp="$work/qq.deb"
   key="$(qq_deb_key)"
   if [ -z "$key" ]; then
     zw_write_status error 0 "QQ 官方只提供 x86_64 / arm64 版本，当前架构（$(dpkg --print-architecture 2>/dev/null)）不支持"
