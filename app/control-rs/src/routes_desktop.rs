@@ -298,16 +298,18 @@ fn preview_mime(name: &str) -> &'static str {
 }
 
 fn inline_headers(name: &str, size: Option<u64>) -> Vec<(String, String)> {
-    vec![
+    let mut v = vec![
         ("content-type".into(), preview_mime(name).into()),
         ("content-disposition".into(), format!("inline; filename*=UTF-8''{}", dinput::uri_encode(name))),
-        (
-            "content-length".into(),
-            size.map(|s| s.to_string()).unwrap_or_default(),
-        ),
+        // content-length 由调用方显式提供（流式路径）；整包字节路径交给 hyper 自动写入，
+        // 切勿塞空值——空 content-length 头会让 hyper 写响应时断连。
         ("x-content-type-options".into(), "nosniff".into()),
         ("cache-control".into(), "private, max-age=60".into()),
-    ]
+    ];
+    if let Some(s) = size {
+        v.insert(2, ("content-length".into(), s.to_string()));
+    }
+    v
 }
 
 fn is_inline_preview(q: &HashMap<String, String>) -> bool {
