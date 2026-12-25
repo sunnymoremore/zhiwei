@@ -4,6 +4,8 @@
 
 ## [1.2.1] - 开发中（snapshot）
 
+- **修复：Office 编辑器打不开——/editor/* 静态资源被 SPA 回退劫持（12-25）**：1.2.1 编辑器迁到数据卷后，`/editor/` 入口走 `editor_root()`，但其余 `/editor/*`（assets / web-apps / convert / 字体）仍靠 SPA 回退 `ServeDir(ZW_UI_DIR)` 命中容器内 `web-dist/editor/`——新镜像不再打包该目录，全部未命中被回退成 index.html（200 text/html），编辑器 module 脚本 MIME 不符直接崩溃、桥接握手永不就绪，界面报「编辑器初始化超时」且与网络无关。修复：`/editor/{*rest}` 显式 handler 从数据卷服务（axum `nest_service` 不允许通配前缀；剥前缀 + `..` 防穿越 + canonicalize 双侧校验 + mime_guess MIME），补回归测试断言 `/editor/editor.html` 返回编辑器内容而非 SPA index。
+
 - **体验：Office 编辑器打开提速与防超时（12-25）**：外网首次打开 Office 文件需现场下载约 10MB 编辑器引擎（wasm+字体），弱网下曾撞上 iframe 握手 60 秒上限报「编辑器初始化超时」。三管齐下：① 进文件面板 / 开启编辑器开关 / 安装完成时后台**预热**引擎资源（30 天长缓存，之后秒开）；② PWA Service Worker 对 `/sdkjs`、`/editor` 静态资源加 **StaleWhileRevalidate 运行时缓存**（`zw-editor-assets`，30 天/256 条），iOS 与微信/飞牛 WebView 的 HTTP 缓存不可靠时兜底，编辑器升级后后台自动刷新；③ 握手超时放宽到 5 分钟并在打开文案提示首次加载较慢。
 
 - **体验：应用镜像更新提示自动刷新（12-25）**：系统管理页此前只在进入页面时拉取一次 `/api/admin/apps/update-status`，新应用镜像发布或「镜像与网络」切换 tag 后必须手动刷新页面才出现「可升级」横幅；现每 30 秒静默刷新该状态（页面隐藏时跳过），无需刷新即可看到更新提示。
