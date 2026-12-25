@@ -199,6 +199,22 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
     return () => window.clearTimeout(timer.current);
   }, []);
 
+  // Refresh "app image outdated" status periodically: a newly pushed app image or a changed
+  // image config should surface its update banner without requiring a manual page reload.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.hidden || !isAdmin) return;
+      api
+        .upgradeStatus()
+        .then((s) => {
+          setUpg({ outdatedCount: s.outdatedCount, outdatedIds: s.outdatedIds, remoteNewer: s.remoteNewer === true });
+          if (s.upgradeAll.running && !pollingRef.current) void pollUpgradeAll();
+        })
+        .catch(() => {});
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [isAdmin]);
+
   // Poll progress while install/update or background creation (image pull) is in flight
   useEffect(() => {
     window.clearTimeout(timer.current);
