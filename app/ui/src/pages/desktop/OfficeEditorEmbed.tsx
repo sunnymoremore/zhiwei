@@ -147,17 +147,19 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
       }
     };
     window.addEventListener('message', onMsg);
-    // 握手：每 800ms 探测一次命令处理器，60s 未就绪则报错
+    // 握手：每 800ms 探测一次命令处理器；不设过短超时——外网首次打开要下载 ~10MB 引擎
+    // （wasm+字体），弱网 60s 不够，曾报「编辑器初始化超时」直接失败。放宽到 5 分钟，
+    // 并配合 officeEditorPrefetch（进文件面板即预热）让首次打开尽量命中缓存。
     handshakeTimer.current = setInterval(() => {
       iframeRef.current?.contentWindow?.postMessage(makeCommand('document:get-state'), window.location.origin);
     }, 800);
     const handshakeDeadline = setTimeout(() => {
       if (!readyRef.current) {
         clearHandshake();
-        setError('编辑器初始化超时，请刷新重试');
+        setError('编辑器初始化超时（5 分钟未就绪，请检查网络后刷新重试）');
         setPhase('error');
       }
-    }, 60000);
+    }, 300000);
     return () => {
       window.removeEventListener('message', onMsg);
       clearHandshake();
@@ -209,7 +211,7 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
           {name}
         </span>
         <span className={`muted small${saveState === 'fail' || saveState === 'conflict' ? ' danger-text' : ''}`}>
-          {phase === 'load' && !saveState && '正在打开文件…'}
+          {phase === 'load' && !saveState && '正在打开文件…（首次使用需加载编辑器引擎，弱网较慢请耐心等待）'}
           {saveState === 'saving' && '保存中…'}
           {saveState === 'saved' && '已保存'}
           {saveState === 'conflict' && `冲突：${conflictHint}`}

@@ -8,6 +8,7 @@ import { IcArchive, IcCheck, IcClipboard, IcClose, IcDownload, IcEye, IcSearch, 
 import FilePreviewModal from './FilePreviewModal';
 import { openFileViewInNewTab, shouldOpenFileViewInNewTab } from './filePreviewUrl';
 import { OfficeEditorCard } from './OfficeEditorCard';
+import { prefetchOfficeEditor } from './officeEditorPrefetch';
 import { claimSendSlot } from '../workspace/useFilePanel';
 
 export function FilesPanel({
@@ -86,6 +87,16 @@ export function FilesPanel({
   };
   useEffect(() => {
     refreshShared();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
+
+  // 进入文件面板即后台预热内置编辑器引擎（见 officeEditorPrefetch.ts）：
+  // 用户点开 Office 文件前 wasm/字体已在浏览器缓存，弱网首次打开不再超时。
+  useEffect(() => {
+    api
+      .officeEditorStatus()
+      .then((r) => prefetchOfficeEditor(!!r.installed))
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 

@@ -3,6 +3,7 @@
 // 安装为后台任务（进度轮询），安装完成即时生效，无需重启面板。
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../client';
+import { prefetchOfficeEditor } from './officeEditorPrefetch';
 
 const ENABLE_KEY = 'zw-office-editor';
 
@@ -74,6 +75,8 @@ export function OfficeEditorCard({ toast }: { toast: (m: string, t?: 'ok' | 'err
           if (r.state === 'done') {
             installedCache = { value: true, at: Date.now() };
             setInstalled(true);
+            // 安装完成立即预热引擎资源，首次打开 Office 文件不等下载
+            prefetchOfficeEditor(true);
             toast('内置 Office 编辑器安装完成，Office 文件新标签页即可在线编辑', 'ok');
           } else {
             toast(`内置编辑器安装失败：${r.error || '未知错误'}`, 'error');
@@ -136,6 +139,8 @@ export function OfficeEditorCard({ toast }: { toast: (m: string, t?: 'ok' | 'err
             onChange={(e) => {
               setEnabled(e.target.checked);
               setOfficeEditorEnabled(e.target.checked);
+              // 点开关即预热（用户明确表达了要用编辑器的意图）
+              if (e.target.checked && installed) prefetchOfficeEditor(true);
             }}
           />
           启用（Office 文件在新标签页内直接编辑）
