@@ -4,6 +4,8 @@
 
 ## [1.2.1] - 开发中（snapshot）
 
+- **修复：Word/Office 文件打不开——zip 条目名反斜杠被判 unsafe path（12-25）**：某些 Windows 打包软件在 docx/xlsx/pptx 的 zip 条目名里用 `\` 当路径分隔符（如 `word\theme/`、`word\_rels/`）。Word/WPS 宽容处理，但内置编辑器（ranuts/document）的 zip 读取器把含 `\` 的条目名判为 path-traversal 直接拒开，报「ZIP entry "word\theme/" contains an unsafe path」。`\`→`/` 为 1:1 字节替换，长度/偏移/CRC 均不变，新增 `zip_fix` 按 EOCD→central directory→local header 结构就地修补文件名字段（按结构定位不误伤压缩数据里的假 PK 签名，解析不一致即放弃保持原样）；`export-file` / `shared-file` 的 inline 路径对 Office 扩展名缓冲后规范化（≤100MB），下载路径与原文件字节不受影响。同时修复 inline 整包响应携带空 `content-length` 头导致 hyper 写响应断连的问题。补单元测试；NAS 端到端实测：肇事文件 inline 返回 19 条目无反斜杠、`word/document.xml` 可读，下载路径仍字节一致（原文件未动）。
+
 - **修复：Office 编辑器打不开——/editor/* 静态资源被 SPA 回退劫持（12-25）**：1.2.1 编辑器迁到数据卷后，`/editor/` 入口走 `editor_root()`，但其余 `/editor/*`（assets / web-apps / convert / 字体）仍靠 SPA 回退 `ServeDir(ZW_UI_DIR)` 命中容器内 `web-dist/editor/`——新镜像不再打包该目录，全部未命中被回退成 index.html（200 text/html），编辑器 module 脚本 MIME 不符直接崩溃、桥接握手永不就绪，界面报「编辑器初始化超时」且与网络无关。修复：`/editor/{*rest}` 显式 handler 从数据卷服务（axum `nest_service` 不允许通配前缀；剥前缀 + `..` 防穿越 + canonicalize 双侧校验 + mime_guess MIME），补回归测试断言 `/editor/editor.html` 返回编辑器内容而非 SPA index。
 
 - **体验：Office 编辑器打开提速与防超时（12-25）**：外网首次打开 Office 文件需现场下载约 10MB 编辑器引擎（wasm+字体），弱网下曾撞上 iframe 握手 60 秒上限报「编辑器初始化超时」。三管齐下：① 进文件面板 / 开启编辑器开关 / 安装完成时后台**预热**引擎资源（30 天长缓存，之后秒开）；② PWA Service Worker 对 `/sdkjs`、`/editor` 静态资源加 **StaleWhileRevalidate 运行时缓存**（`zw-editor-assets`，30 天/256 条），iOS 与微信/飞牛 WebView 的 HTTP 缓存不可靠时兜底，编辑器升级后后台自动刷新；③ 握手超时放宽到 5 分钟并在打开文案提示首次加载较慢。
