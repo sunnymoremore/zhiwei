@@ -97,7 +97,7 @@ export function OfficeEditorCard({ toast }: { toast: (m: string, t?: 'ok' | 'err
 
   // 拉取进度条（镜像 431MB，按层/字节聚合，与面板升级进度条同款样式）
   const fmtMB = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
-  const p = job?.state === 'running' ? job.progress : null;
+  const p = job?.state === 'running' && job.stage === '拉取编辑器镜像' ? job.progress : null;
   const pullBar = p && (p.pct != null || p.layersTotal > 0) && (
     <div role="status" aria-live="polite" style={{ marginTop: 8 }}>
       <div style={{ height: 6, borderRadius: 999, background: 'var(--line, rgba(127,127,127,.25))', overflow: 'hidden' }}>

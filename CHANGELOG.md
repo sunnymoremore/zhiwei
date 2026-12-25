@@ -4,6 +4,8 @@
 
 ## [1.2.1] - 开发中（snapshot）
 
+- **修复：内置 Office 编辑器安装失败 + 安装进度条（12-25）**：`tar_read::extract_reader` 写出文件数据时已消费 `data_len` 字节，随后「跳过数据区」又按 `data_len+填充` 再跳一遍——第一个带数据的条目之后流错位、校验和必挂，报「不是有效的 tar 包（或文件已损坏）」，NAS 安装 431MB 静态资源必失败；改为只跳填充块并补多文件回归测试。又发现 Docker `/containers/{id}/archive?path=/public` 导出条目带 `public/` 前缀，解包多套一层导致 `editor.html` 缺失，新增 `extract_reader_strip` 剥离前缀并跳过前缀外条目（流对齐正确）。安装任务复用面板升级的逐层/字节聚合，新增 `progress` 字段与识别 Docker `error_detail`；前端卡片增加与升级同款百分比/MB/层数进度条。NAS 端到端实测安装成功（2960 个文件）。
+
 - **面板升级加镜像拉取进度条（12-24）**：升级/回滚请求同步拉镜像（几分钟）期间，新增 `GET /api/admin/panel/upgrade-progress` 供前端每秒轮询——按 Docker 拉取流事件聚合（层总数/已完成层、跨层字节进度、百分比与最近状态），「一键升级」「指定版本升级」「回滚稳定版」三处入口在拉取阶段都显示进度条与明细文案，拉完自动转入「等待面板重启」。
 - **内置 Office 编辑器持久化到数据卷（12-24）**：1.2.0 及以前编辑器装在容器内 `web-dist/editor`，面板升级重建容器即丢失、需重新下载 431MB；1.2.1 起安装目录改为数据卷 `dirname(PANEL_DATA)/editor`（`ZW_EDITOR_DIR` 可覆盖），升级 / 容器重建均保留。存量安装升级后自动从旧位置本地迁移（进程内单飞 + 与安装互斥，拷贝远快于重新下载）；`/editor` 与 `/sdkjs` 静态服务路由同步切换，`editor_status` 返回新增 `migrating` 字段。
 
