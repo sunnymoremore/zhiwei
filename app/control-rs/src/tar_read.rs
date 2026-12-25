@@ -223,6 +223,17 @@ pub fn extract_reader<R: Read>(
     dest: &std::path::Path,
     on_entry: &mut dyn FnMut(&TarEntry) -> Result<(), String>,
 ) -> Result<usize, String> {
+    extract_reader_strip(r, dest, None, on_entry)
+}
+
+/// 同 extract_reader，但可剥离公共前缀（如 docker archive 的 `/public` 导出条目均带 `public/` 前缀），
+/// 并跳过前缀不匹配的条目（其数据区仍会正确消费，不破坏流对齐）。
+pub fn extract_reader_strip<R: Read>(
+    r: &mut R,
+    dest: &std::path::Path,
+    strip_prefix: Option<&str>,
+    on_entry: &mut dyn FnMut(&TarEntry) -> Result<(), String>,
+) -> Result<usize, String> {
     let mut count = 0usize;
     let mut carry_pax = std::collections::HashMap::<String, String>::new();
     let mut long_name: Option<String> = None;
@@ -277,39 +288,54 @@ pub fn extract_reader<R: Read>(
         long_name = None;
         long_link = None;
 
-        let segs: Vec<&str> = name.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
-        if segs.contains(&"..") || (typeflag == b'1' && ln.split('/').any(|x| x == "..")) {
-            return Err(format!("压缩包里有越出目标目录的路径（{name}），已拒绝"));
-        }
-        let entry = TarEntry { name: name.clone(), typeflag, size, linkname: ln };
-        on_entry(&entry)?;
-        count += 1;
+        // 可选剥离公共前缀（docker archive 导出目录时条目名带目录名本身）
+        let keep = if let Some(prefix) = strip_prefix {
+            if let Some(rest) = name.strip_prefix(prefix) {
+                name = rest.trim_start_matches('/').to_string();
+                !name.is_empty()
+            } else {
+                false
+            }
+        } else {
+            !name.is_empty()
+        };
 
         let has_data = !(typeflag == b'5' || typeflag == b'2' || typeflag == b'1' || typeflag == b'3' || typeflag == b'4' || typeflag == b'6');
         let data_len = if has_data { size } else { 0 };
-        let target = dest.join(name.replace('\\', "/"));
-        if typeflag == b'5' {
-            std::fs::create_dir_all(&target).map_err(|e| format!("创建目录 {} 失败：{e}", target.display()))?;
-        } else if has_data {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("创建目录 {} 失败：{e}", parent.display()))?;
+        // 前缀不匹配的条目：不回调、不落地，但仍消费其数据区以保持流对齐
+        if keep {
+            let segs: Vec<&str> = name.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
+            if segs.contains(&"..") || (typeflag == b'1' && ln.split('/').any(|x| x == "..")) {
+                return Err(format!("压缩包里有越出目标目录的路径（{name}），已拒绝"));
             }
-            let mut out = std::fs::File::create(&target).map_err(|e| format!("创建文件 {} 失败：{e}", target.display()))?;
-            let mut remaining = data_len as usize;
-            let mut buf = vec![0u8; 256 * 1024];
-            while remaining > 0 {
-                let step = remaining.min(buf.len());
-                if !read_block(r, &mut buf[..step])? { return Err("压缩包不完整（数据区提前结束）".to_string()); }
-                std::io::Write::write_all(&mut out, &buf[..step]).map_err(|e| format!("写出 {} 失败：{e}", target.display()))?;
-                remaining -= step;
+            let entry = TarEntry { name: name.clone(), typeflag, size, linkname: ln };
+            on_entry(&entry)?;
+            count += 1;
+
+            let target = dest.join(name.replace('\\', "/"));
+            if typeflag == b'5' {
+                std::fs::create_dir_all(&target).map_err(|e| format!("创建目录 {} 失败：{e}", target.display()))?;
+            } else if has_data {
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("创建目录 {} 失败：{e}", parent.display()))?;
+                }
+                let mut out = std::fs::File::create(&target).map_err(|e| format!("创建文件 {} 失败：{e}", target.display()))?;
+                let mut remaining = data_len as usize;
+                let mut buf = vec![0u8; 256 * 1024];
+                while remaining > 0 {
+                    let step = remaining.min(buf.len());
+                    if !read_block(r, &mut buf[..step])? { return Err("压缩包不完整（数据区提前结束）".to_string()); }
+                    std::io::Write::write_all(&mut out, &buf[..step]).map_err(|e| format!("写出 {} 失败：{e}", target.display()))?;
+                    remaining -= step;
+                }
             }
         }
 
-        // 写出阶段已从流里消费 data_len 字节，这里只跳填充块。
+        // 写出阶段已从流里消费 data_len 字节（keep && has_data 时），这里补齐剩余数据区与填充块。
         // （血泪教训：早先这里误按 data_len+填充再跳一遍，第一个带数据的条目写出后
         // 流就错位到下一个条目的数据区中间，校验和必挂，报「不是有效的 tar 包」。）
-        let pad = (BLOCK - data_len as usize % BLOCK) % BLOCK;
-        let mut remaining = pad;
+        let mut remaining = (data_len as usize + (BLOCK - data_len as usize % BLOCK) % BLOCK)
+            - if keep && has_data { data_len as usize } else { 0 };
         let mut scratch = [0u8; 8192];
         while remaining > 0 {
             let step = remaining.min(scratch.len());
@@ -403,6 +429,33 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("p/a.json")).unwrap().len(), 55925);
         assert_eq!(std::fs::read(dest.join("p/b.html")).unwrap(), b"hello editor");
         assert_eq!(std::fs::read(dest.join("p/sub/c.txt")).unwrap().len(), 513);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归：docker archive 导出 `/public` 时条目带 `public/` 前缀，须剥离并跳过前缀外条目。
+    #[test]
+    fn extract_strip_prefix_drops_outer_entries() {
+        let dir = std::env::temp_dir().join(format!("zw-tarstrip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tar = make_tar(&[
+            ("public/", b""),
+            ("public/editor.html", b"<html>editor</html>"),
+            ("public/assets/a.js", &[9u8; 600]),
+            ("other/ignored.txt", b"should not be extracted"),
+        ]);
+        let dest = dir.join("out");
+        let mut cursor = std::io::Cursor::new(tar);
+        let mut names = Vec::new();
+        let n = extract_reader_strip(&mut cursor, &dest, Some("public"), &mut |e: &TarEntry| {
+            names.push(e.name.clone());
+            Ok(())
+        }).expect("带前缀解包不应失败");
+        assert_eq!(n, 2, "应解出 2 个条目，实际 {names:?}");
+        assert_eq!(std::fs::read(dest.join("editor.html")).unwrap(), b"<html>editor</html>");
+        assert_eq!(std::fs::read(dest.join("assets/a.js")).unwrap().len(), 600);
+        assert!(!dest.join("other/ignored.txt").exists());
+        assert!(!dest.join("public").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

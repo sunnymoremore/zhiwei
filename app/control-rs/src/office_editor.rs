@@ -254,7 +254,9 @@ async fn run_install(job_id: &str) -> Result<(), String> {
     let mut rx = tokio_util::io::SyncIoBridge::new(reader);
     let dest_for_thread = dest.clone();
     let count = tokio::task::spawn_blocking(move || {
-        crate::tar_read::extract_reader(&mut rx, &dest_for_thread, &mut |e| {
+        // Docker 的 /containers/{id}/archive?path=/public 导出条目名均带 `public/` 前缀，
+        // 需剥离后落到 editor_root() 根部（面板按 editor_root()/editor.html 与 /sdkjs 服务）。
+        crate::tar_read::extract_reader_strip(&mut rx, &dest_for_thread, Some("public"), &mut |e| {
             if e.typeflag != b'0' && e.typeflag != b'5' {
                 return Err(format!("镜像内出现特殊条目（{}），已拒绝", e.name));
             }
