@@ -301,6 +301,20 @@ pub fn build_router(state: Arc<AppState>) -> Router {
                 move || editor_entry(entry.clone())
             }),
         )
+        // 1.2.1 起编辑器静态资源在数据卷（editor_root），不再随面板打包进 web-dist/editor：
+        // 其余 /editor/*（assets/web-apps/convert/字体…）必须显式从 editor_root 服务，
+        // 否则落到 SPA 回退 ServeDir(ZW_UI_DIR)——web-dist/editor 不存在时全部被
+        // 回退成 index.html（200 text/html），编辑器 module 脚本 MIME 不符直接崩、
+        // 桥接握手永远不就绪（表现为「编辑器初始化超时」）。
+        // axum 的 nest_service 不允许通配前缀（/editor 又已被入口 route 占用），
+        // 故用显式 handler 自己实现 nest 语义（剥前缀 + 防穿越）。
+        .route(
+            "/editor/{*rest}",
+            get({
+                let root = crate::office_editor::editor_root();
+                move |axum::extract::Path(rest): axum::extract::Path<String>| async move { editor_static_file(root.clone(), rest).await }
+            }),
+        )
         // OnlyOffice X2T 转换 worker 用根绝对路径 `/sdkjs/common/wasm/x2t/x2t.worker.js` 创建
         // （编辑器 bundle 硬编码），不挂 /editor 前缀；不路由会落到 SPA 回退返回 text/html，
         // worker 实例化报 "X2T module failed to instantiate: worker error"。直出 editor/sdkjs。
@@ -502,6 +516,33 @@ async fn editor_entry(entry: std::path::PathBuf) -> axum::response::Response {
             "内置 Office 编辑器未安装：请到 系统管理 → 文件 → 内置 Office 编辑器 点击下载安装",
         )
             .into_response(),
+    }
+}
+
+/// /editor/{*rest}：编辑器静态资源（editor_root 数据卷）。
+/// 防穿越：拒绝 ".." 与反斜杠；落盘路径 canonicalize 后必须仍在 editor_root 内。
+/// 缓存 / COEP/CORP / 压缩头由外层 cache_headers 与压缩层按 path 前缀统一处理。
+async fn editor_static_file(root: std::path::PathBuf, rest: String) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    let rel = rest.replace('\\', "/");
+    if rel.split('/').any(|s| s == "..") {
+        return (axum::http::StatusCode::BAD_REQUEST, "bad path").into_response();
+    }
+    let path = root.join(&rel);
+    // 双保险：真实路径与根都 canonicalize 后比较（根本身可能在 symlink 下，如 macOS /var）。
+    let ok = match (std::fs::canonicalize(&path), std::fs::canonicalize(&root)) {
+        (Ok(p), Ok(r)) => p.starts_with(&r),
+        _ => false,
+    };
+    if !ok {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let mime = mime_guess::from_path(&path).first_or_octet_stream();
+            ([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response()
+        }
+        Err(_) => axum::http::StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -1025,8 +1066,20 @@ mod integration_tests {
         );
         let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("doc-editor"));
+        // /editor/editor.html（以及其余 /editor/* 静态资源）必须从 editor_root 服务，
+        // 不得落到 SPA 回退返回 index.html——那会让编辑器 module 脚本 MIME 不符而崩溃、
+        // 桥接握手永不就绪（回归：编辑器迁移到数据卷后 /editor/* 走了 ZW_UI_DIR）。
+        let resp3 = app.clone().oneshot(
+            Request::builder().uri("/editor/editor.html").body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(resp3.status(), StatusCode::OK);
+        let body3 = axum::body::to_bytes(resp3.into_body(), 4096).await.unwrap();
+        assert!(
+            std::str::from_utf8(&body3).unwrap().contains("doc-editor"),
+            "/editor/editor.html 被劫持为 SPA index（编辑器静态路由缺失）"
+        );
         // /file-view 顶层页面同样要隔离（iframe 才能拿到 SharedArrayBuffer）。
-        let resp2 = app.oneshot(
+        let resp2 = app.clone().oneshot(
             Request::builder().uri("/file-view?app=x&name=y").body(Body::empty()).unwrap(),
         ).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);
