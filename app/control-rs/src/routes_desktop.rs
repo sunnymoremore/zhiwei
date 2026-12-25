@@ -314,12 +314,56 @@ fn is_inline_preview(q: &HashMap<String, String>) -> bool {
     q.get("inline").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+/// inline 读取 Office zip 容器文件（docx/xlsx/pptx…）时，把条目名里的 `\`
+/// 规范化为 `/`（某些 Windows 打包软件产物；内置编辑器的 zip 读取器会把含
+/// `\` 的条目名判为 unsafe path 拒开）。原文件不动，只改传输字节。
+/// 调用方须先确认 is_office_zip_name(name) 且大小在缓冲上限内。
+async fn office_inline_response(name: &str, dl: dtrans::FileDownload) -> Result<Response, ApiError> {
+    let mut stream = dl.stream;
+    let mut bytes = Vec::with_capacity(dl.size as usize);
+    while let Some(chunk) = stream.next().await {
+        match chunk {
+            Ok(c) => bytes.extend_from_slice(&c),
+            Err(e) => return Err(ApiError::BadRequest(format!("读取文件失败：{e}"))),
+        }
+    }
+    if let Some(fixed) = crate::zip_fix::normalize_zip_entry_names(&bytes) {
+        tracing::info!(name, bytes = bytes.len(), "inline 读取时规范了 Office zip 条目名（\\ → /）");
+        bytes = fixed;
+    }
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    for (k, v) in inline_headers(name, None) {
+        if let (Ok(hn), Ok(hv)) = (
+            axum::http::HeaderName::try_from(k.as_str()),
+            axum::http::HeaderValue::try_from(v.as_str()),
+        ) {
+            resp.headers_mut().insert(hn, hv);
+        }
+    }
+    Ok(resp)
+}
+
 fn stream_response(stream: std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Bytes, String>> + Send>>) -> Response {
     let mapped = stream.map(|r| r.map_err(|e| {
         tracing::info!(error = %e, "下载流中断");
         std::io::Error::new(std::io::ErrorKind::Other, e)
     }));
     Body::from_stream(mapped).into_response()
+}
+
+/// 组装流式响应头（inline 预览或附件下载）。
+fn stream_headers_response(name: &str, dl: dtrans::FileDownload, inline: bool) -> Response {
+    let mut resp = stream_response(dl.stream);
+    let headers = if inline { inline_headers(name, Some(dl.size)) } else { download_headers(name, Some(dl.size)) };
+    for (k, v) in headers {
+        if let (Ok(hn), Ok(hv)) = (
+            axum::http::HeaderName::try_from(k.as_str()),
+            axum::http::HeaderValue::try_from(v.as_str()),
+        ) {
+            resp.headers_mut().insert(hn, hv);
+        }
+    }
+    resp
 }
 
 /// GET /api/apps/{id}/export-file?name=[&inline=1]
@@ -331,20 +375,17 @@ pub async fn export_file(
 ) -> Result<Response, ApiError> {
     let inst = find_accessible(&s, &current, &id)?;
     let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
-    let dl = dtrans::download_from_instance(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
-    let mut resp = stream_response(dl.stream);
-    let headers = if is_inline_preview(&q) {
-        inline_headers(&name, Some(dl.size))
-    } else {
-        download_headers(&name, Some(dl.size))
-    };
-    for (k, v) in headers {
-        resp.headers_mut().insert(
-            axum::http::HeaderName::try_from(k.as_str()).unwrap(),
-            axum::http::HeaderValue::try_from(v).unwrap(),
-        );
+    let inline = is_inline_preview(&q);
+    if inline && crate::zip_fix::is_office_zip_name(&name) {
+        let dl = dtrans::download_from_instance(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
+        if dl.size <= dtrans::EDIT_SAVE_LIMIT {
+            return Ok(office_inline_response(&name, dl).await?);
+        }
+        // 超缓冲上限（罕见）：退回原流式路径
+        return Ok(stream_headers_response(&name, dl, true));
     }
-    Ok(resp)
+    let dl = dtrans::download_from_instance(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
+    Ok(stream_headers_response(&name, dl, inline))
 }
 
 /// GET /api/apps/{id}/shared-file?name=[&inline=1]
@@ -356,20 +397,16 @@ pub async fn shared_file(
 ) -> Result<Response, ApiError> {
     let inst = find_accessible(&s, &current, &id)?;
     let name = q.get("name").map(|s| s.trim().to_string()).unwrap_or_default();
-    let dl = dtrans::download_shared_file(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
-    let mut resp = stream_response(dl.stream);
-    let headers = if is_inline_preview(&q) {
-        inline_headers(&name, Some(dl.size))
-    } else {
-        download_headers(&name, Some(dl.size))
-    };
-    for (k, v) in headers {
-        resp.headers_mut().insert(
-            axum::http::HeaderName::try_from(k.as_str()).unwrap(),
-            axum::http::HeaderValue::try_from(v).unwrap(),
-        );
+    let inline = is_inline_preview(&q);
+    if inline && crate::zip_fix::is_office_zip_name(&name) {
+        let dl = dtrans::download_shared_file(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
+        if dl.size <= dtrans::EDIT_SAVE_LIMIT {
+            return Ok(office_inline_response(&name, dl).await?);
+        }
+        return Ok(stream_headers_response(&name, dl, true));
     }
-    Ok(resp)
+    let dl = dtrans::download_shared_file(&inst.container_name, &name).await.map_err(ApiError::BadRequest)?;
+    Ok(stream_headers_response(&name, dl, inline))
 }
 
 /// DELETE /api/apps/{id}/shared-file?name=

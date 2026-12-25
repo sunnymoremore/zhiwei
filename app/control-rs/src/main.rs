@@ -74,6 +74,7 @@ mod unread_notify;
 mod unread_probe;
 mod tar;
 mod tar_read;
+mod zip_fix;
 mod users;
 mod volume;
 mod watchdog;
