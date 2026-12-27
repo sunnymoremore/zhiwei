@@ -71,7 +71,11 @@ fn guard_not_downgrade(current: &str, target: &str) -> Result<(), String> {
     let (Some(c), Some(t)) = (crate::release::parse_version(current), crate::release::parse_version(target)) else {
         return Ok(()); // 任一方无法解析（dev / :latest）无法比较，放行
     };
-    if crate::release::compare_full(&t, &c) <= 0 {
+    // snapshot 等预发布 tag 按设计「同名覆盖、可反复重发」：同一 base 的预发布流内（如
+    // 1.3.0-snapshot ↔ 1.3.0-snapshot.2）视为同一版本的覆盖迭代，等版本 / 低序号一律放行；
+    // 跨 base 的降级（1.3.0-snapshot → 1.2.1-snapshot）与正式版的重复升级仍拒绝。
+    let snapshot_stream = t.1.is_some() && c.1.is_some() && t.0 == c.0;
+    if !snapshot_stream && crate::release::compare_full(&t, &c) <= 0 {
         return Err(format!(
             "目标版本 {target} 不高于当前版本 {current}，已阻止升级（避免降级或重复升级）"
         ));
@@ -1486,8 +1490,15 @@ mod tests {
         assert!(guard_not_downgrade("1.2.0-snapshot", "1.2.0").is_ok());
         assert!(guard_not_downgrade("1.1.0", "1.2.0-snapshot").is_ok());
         assert!(guard_not_downgrade("1.2.0", "1.2.0-snapshot").is_err());
-        assert!(guard_not_downgrade("1.2.0-snapshot.2", "1.2.0-snapshot.2").is_err());
+        // 同 base 的 snapshot 流内同名覆盖重升放行（tag 按设计可反复覆盖重发）
+        assert!(guard_not_downgrade("1.2.0-snapshot", "1.2.0-snapshot").is_ok());
+        assert!(guard_not_downgrade("1.2.0-snapshot.2", "1.2.0-snapshot").is_ok());
+        assert!(guard_not_downgrade("1.2.0-snapshot.2", "1.2.0-snapshot.2").is_ok());
         assert!(guard_not_downgrade("1.2.0-snapshot.1", "1.2.0-snapshot.2").is_ok());
+        // 跨 base 降级仍拒绝；正式版重复升级仍拒绝
+        assert!(guard_not_downgrade("1.3.0-snapshot", "1.2.0-snapshot").is_err());
+        assert!(guard_not_downgrade("1.2.0-snapshot.2", "1.1.0-snapshot").is_err());
+        assert!(guard_not_downgrade("1.2.0", "1.2.0").is_err());
         // 非法 tag / 无法解析：放行（交给上游）
         assert!(guard_not_downgrade("1.2.0", "latest").is_ok());
     }

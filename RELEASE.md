@@ -42,7 +42,7 @@
 
 ### guest（应用镜像）snapshot 流程
 
-- **面板 snapshot 镜像**：开发分支期间由 `release.yml` 手动触发产出（`version` 输入填 `x.y.z-snapshot`），仅推 `:V`/`:V-amd64`/`:V-arm64`，不触碰 `latest` 与正式 tag；用户在「关于」页手动填目标版本升级。guest 新版一律先只推 `zhiwei-wechat:a.b.c-snapshot[.N]`（多架构，可反复覆盖），不动 `a.b.c` / `latest`；在 NAS 实机验证通过后，才推 `a.b.c` + `latest` 正式 tag 并更新 README / RELEASE 口径（转正无需重新构建——同一 digest 直接别名推送）。
+- **面板 snapshot 镜像**：开发分支期间由 `release.yml` 手动触发产出（`version` 输入填 `x.y.z-snapshot`），仅推 `:V`/`:V-amd64`/`:V-arm64`，不触碰 `latest` 与正式 tag；snapshot tag **按设计同名覆盖重发**，用户在「关于」页填同名版本即可重复升级（面板版本保护对同 base 的预发布流放行——`1.3.0-snapshot` ↔ `1.3.0-snapshot.2` 互为覆盖迭代；跨 base 降级与正式版重复升级仍拒绝）。guest 新版一律先只推 `zhiwei-wechat:a.b.c-snapshot[.N]`（多架构，可反复覆盖），不动 `a.b.c` / `latest`；在 NAS 实机验证通过后，才推 `a.b.c` + `latest` 正式 tag 并更新 README / RELEASE 口径（转正无需重新构建——同一 digest 直接别名推送）。
 - **`latest` 语义**：`zhiwei-wechat:latest` 永远只指向最近一个**已验证**的正式版（当前 `1.0.1`）——snapshot 验证窗口期内，新部署与 `latest` 用户不会被带到未验证版本。实例教训：guest 1.1.0 开发期曾提前推过 `1.1.0` + `latest`（与 snapshot 同 digest），2026-12-27 已按本规则删除，待 NAS 实测通过后重发。
 - **面板检查更新永不报告 snapshot 版本的 guest**（机制保证，无需开关）：
   - 面板对 guest 的更新检查是「**当前锁定 tag 的 digest 比较**」（`docker_image.rs::check_remote_image_newer`），不做 tag 枚举——锁定哪个 tag 就只比哪个 tag 的 manifest digest，snapshot tag 根本不进入视野；
