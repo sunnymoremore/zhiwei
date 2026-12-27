@@ -9,6 +9,7 @@ import { APP_GLYPHS } from './assets/glyphs.js';
 const DEFAULT_GLYPH: Record<AppKind, string> = {
   wechat: 'wechat',
   chromium: 'chromium',
+  github: 'github',
   qq: 'qq',
   custom: 'app',
 };
@@ -17,6 +18,7 @@ const DEFAULT_GLYPH: Record<AppKind, string> = {
 export const APP_GLYPH_CHOICES: { key: string; label: string }[] = [
   { key: 'wechat', label: '微信' },
   { key: 'chromium', label: 'Chromium' },
+  { key: 'github', label: 'GitHub' },
   { key: 'qq', label: 'QQ' },
   { key: 'xiaohongshu', label: '小红书' },
   { key: 'douyin', label: '抖音' },

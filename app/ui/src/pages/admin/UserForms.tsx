@@ -84,11 +84,12 @@ export function CreateUser({ instances, onClose, onDone }: { instances: AppWithS
   );
 }
 
-// App types available for creation. 知微当前支持 微信 / Chromium / QQ / 自定义 四类；其余类型暂不开放。
+// App types available for creation. 知微当前支持 微信 / Chromium / QQ / GitHub / 自定义 五类；其余类型暂不开放。
 const APP_OPTIONS: { type: AppKind; desc: string; ready: boolean }[] = [
   { type: 'wechat', desc: '默认', ready: true },
   { type: 'chromium', desc: '浏览器', ready: true },
   { type: 'qq', desc: '腾讯 QQ', ready: true },
+  { type: 'github', desc: 'GitHub 网页版', ready: true },
   { type: 'custom', desc: '自定义启动命令', ready: true },
 ];
 
@@ -186,6 +187,11 @@ export function CreateInstance({ subs, onClose, onDone }: { subs: PanelAccount[]
       )}
       {appType === 'chromium' && <div className="muted small">Chromium 浏览器随镜像就绪，创建后直接「进入应用」即可（无需下载安装）。</div>}
       {appType === 'qq' && <div className="muted small">QQ 为腾讯官方 Linux 版，安装包从腾讯官方下载（约 180MB）。</div>}
+      {appType === 'github' && (
+        <div className="muted small">
+          GitHub 应用用容器内 Chromium 打开 github.com，独立数据卷隔离账号；出口与账号管理可在应用设置中配置。
+        </div>
+      )}
       <div className="field-label">允许访问的成员（系统管理员默认可访问全部）</div>
       <ChipMultiSelect
         options={subs.map((u) => ({ id: u.id, label: u.username }))}

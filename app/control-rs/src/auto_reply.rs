@@ -37,7 +37,7 @@ JSON 必须包含 shouldReply、reason、chatType、contact、speaker、message�
 const CHAT_CROP: &str = "crop=iw-256:ih:256:0";
 const DISPLAY_SETUP: &str = "display=\"${DISPLAY:-}\"; if [ -z \"$display\" ]; then for x in /tmp/.X11-unix/X*; do [ -e \"$x\" ] || continue; display=\":${x##*X}\"; break; done; fi; export DISPLAY=\"${display:-:1}\"";
 
-fn x_prelude() -> String {
+pub(crate) fn x_prelude() -> String {
     [
         "display=\"${DISPLAY:-}\"",
         "if [ -z \"$display\" ]; then for x in /tmp/.X11-unix/X*; do [ -e \"$x\" ] || continue; display=\":${x##*X}\"; break; done; fi",

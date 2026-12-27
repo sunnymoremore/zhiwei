@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::RwLock;
 
-const APP_KINDS: [&str; 4] = ["wechat", "chromium", "qq", "custom"];
+const APP_KINDS: [&str; 5] = ["wechat", "chromium", "qq", "custom", "github"];
 
 fn iso_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -66,11 +66,12 @@ pub struct AppRecord {
 /// config 按应用 id 隔离。display 所有桌面应用都有；notify/ai/sched 目前只有微信有
 /// 可用的读取+发送链路；link = 微信（取链接）+ Chromium（打开目标）。
 pub fn app_has_feature(kind: &str, feature: &str) -> bool {
-    const FEATURES: [(&str, [&str; 5]); 4] = [
+    const FEATURES: [(&str, [&str; 5]); 5] = [
         ("wechat", ["display", "notify", "ai", "sched", "link"]),
         ("qq", ["display", "link", "", "", ""]),
         ("chromium", ["display", "link", "", "", ""]),
         ("custom", ["display", "", "", "", ""]),
+        ("github", ["display", "link", "", "", ""]),
     ];
     FEATURES
         .iter()
@@ -423,6 +424,7 @@ fn auto_app_name(kind: &str, apps: &[AppRecord]) -> String {
     let label = match kind {
         "chromium" => "Chromium",
         "qq" => "QQ",
+        "github" => "GitHub",
         "custom" => "自定义应用",
         _ => "微信",
     };
@@ -457,6 +459,17 @@ mod tests {
         assert!(!valid_hhmm("24:00"));
         assert!(!valid_hhmm("12:60"));
         assert!(!valid_hhmm("1:30"));
+    }
+
+    #[test]
+    fn github_kind_is_recognized_with_display_and_link_only() {
+        assert!(APP_KINDS.contains(&"github"));
+        assert!(app_has_feature("github", "display"));
+        assert!(app_has_feature("github", "link"));
+        assert!(!app_has_feature("github", "ai"));
+        assert!(!app_has_feature("github", "notify"));
+        assert!(!app_has_feature("github", "sched"));
+        assert!(format!("{} 1", auto_app_name("github", &[])).starts_with("GitHub"));
     }
 
     #[test]

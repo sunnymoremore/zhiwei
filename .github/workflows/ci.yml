@@ -37,6 +37,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: 时区统一检查（禁 chrono::Local 直连）
+        run: |
+          if grep -rnE '^[[:space:]]*(use chrono::(\{[^}]*Local[,}][^}]*\}|Local);|.*\bLocal::now\(|.*\bLocal\.with_ymd_and_hms|.*with_timezone\(&chrono::Local\))' app/control-rs/src; then
+            echo '::error::请统一使用 crate::zwtime，勿直连 chrono::Local（容器无 tzdata 时 Local 会退化为 UTC）'
+            exit 1
+          fi
       - name: cargo test
         working-directory: app/control-rs
         run: cargo test --locked

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { APP_FEATURES, APP_PRESETS, appHasFeature, appPreset, type AppKind } from '../client.js';
 
-const TYPES: AppKind[] = ['wechat', 'chromium', 'qq', 'custom'];
+const TYPES: AppKind[] = ['wechat', 'chromium', 'qq', 'custom', 'github'];
 
 describe('前端应用能力矩阵', () => {
   it('覆盖全部应用类型', () => {
@@ -19,6 +19,9 @@ describe('前端应用能力矩阵', () => {
     expect(appHasFeature('qq', 'sched')).toBe(false);
     expect(appHasFeature('chromium', 'ai')).toBe(false);
     expect(appHasFeature('chromium', 'link')).toBe(true);
+    expect(appHasFeature('github', 'display')).toBe(true);
+    expect(appHasFeature('github', 'link')).toBe(true);
+    expect(appHasFeature('github', 'ai')).toBe(false);
     expect(appHasFeature(undefined, 'ai')).toBe(true);
   });
 

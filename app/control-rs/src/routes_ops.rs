@@ -18,6 +18,15 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// GET /api/admin/store/status —— 持久层只读诊断（后端 / schema 版本 / 迁移 / 文档行数 / FTS / WAL）。
+pub async fn store_status(State(s): State<Arc<AppState>>, _admin: AdminUser) -> ApiResult<Json<Value>> {
+    let mut out = json!({ "backend": s.store.backend() });
+    if let Some(st) = crate::store::global_sqlite() {
+        out = st.status()?;
+    }
+    Ok(Json(out))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct IdParam {
     pub id: String,

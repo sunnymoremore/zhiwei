@@ -2,6 +2,13 @@
 
 本项目以首个公开版本开始记录变更；此前的内部迭代不再逐条列出。
 
+## [1.3.0] - 开发中
+
+- **内置 GitHub 应用 P0（接通 kind）**：Rust `APP_KINDS` / `FEATURES` / 自动命名与路由校验、前端 `AppKind` / 能力矩阵 / 预设 / 创建选项 / 内置图标同步支持 `github`；仅开放 display 与 link 能力，创建即用容器内 Chromium 打开 github.com，独立数据卷隔离账号。出口与账号保险库为后续 P1/P2。
+- **持久层 SQLite S3（migrations + FTS5 全文索引 + 状态诊断）**：schema 升到 v2，由 `migrations` 表驱动；`docs_fts` 采用 unicode61 + CJK 空格归一化，覆盖写同事务同步索引，旧 v1 库打开自动回填；`quarantine_legacy` 兼容 v1/v2 本系统库，仅归档 Node 时代遗留库；新增只读 `GET /api/admin/store/status` 查看后端、schema 版本、文档行数、FTS 条目与 WAL 大小。
+- **公众号未读过滤钩子落地**：对齐 Node `isUnreadSessionOfficial`，在「忽略公众号/服务号」开启且已配置非 ocr 视觉模型时，仅在无→有未读的批次转换截会话列表判一次，明确 YES 才抑制提醒；失败按「不是公众号」照常提醒；修复被抑制后缓存被提前清除导致反复调用模型的问题。补 2 项单测。
+- **时区收尾**：`tree_dump.rs`、`ai_history.rs`、`journal.rs`、`night_restart.rs` 全部改为统一走 `zwtime`（固定偏移，不依赖容器 tzdata），`ai_history` 按配置时区聚合跨日统计；CI 增加禁 `chrono::Local` 直连的回归门禁。
+
 ## [1.2.1] - 2026-12-27
 
 - **发布前回归修复（12-27）**：修复内置编辑器安装卡片缺少 `progress` 初值的类型错误、11 处前端格式偏差与 5 处新增裸 hex 颜色（改用既有 CSS 令牌），补齐 CI 全绿（Rust 405 项、前端 96 项、tsc / check:css / Biome / OpenAPI 漂移检查均通过）。

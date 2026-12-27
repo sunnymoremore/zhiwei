@@ -5,6 +5,8 @@
 use crate::adaptive_poll::{AdaptiveController, PollOutcome, resolve_profile};
 use crate::ai_settings::AiSettings;
 use crate::apps::AppRecord;
+use crate::llm::ModelConn;
+use crate::state::AppState;
 use crate::unread_probe::probe_unread;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -77,15 +79,51 @@ fn broadcast_to(id: &str, has_unread: bool, badges: i64) {
     }
 }
 
-/// 公众号判定钩子：依赖 VLM 会话读取引擎（P6b-3c）。
-/// Node 在 AI 已配置且 none→有 转换时判一次，公众号则抑制本次提醒。
-/// 引擎未就绪时返回 None（失败一律按「不是公众号」处理——宁可错报不漏报）。
-async fn is_unread_session_official(_inst: &AppRecord) -> Option<bool> {
-    None // TODO：接入 draft 引擎后实现「最新未读会话类型」判定
+/// 公众号判定的前置条件：开启「忽略公众号/服务号」且存在可用视觉模型（非 ocr）。
+/// 对齐 Node `isUnreadSessionOfficial` 的 `!cfg.ignoreOfficial || !cfg.apiKey || /ocr/i.test(cfg.model)`。
+fn official_check_conn(state: &AppState, inst: &AppRecord) -> Option<ModelConn> {
+    let cfg = state.ai_app.config_get(&inst.id);
+    if !cfg.get("ignoreOfficial").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    let conn = crate::llm::resolve_model_conn(&state.ai_settings, &state.ai_app, &inst.id, "vision")?;
+    if conn.model.to_lowercase().contains("ocr") {
+        return None;
+    }
+    Some(conn)
+}
+
+/// 解析「最靠上带红点会话是否为公众号」的 YES/NO 回答。
+/// 只有明确 YES 且不含 NO 才判 true；NO 或含糊一律 Some(false)（照常提醒，宁可错报不漏报）。
+fn parse_official_answer(text: &str) -> Option<bool> {
+    let upper = text.to_uppercase();
+    let has_word = |word: &str| upper.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w == word);
+    let yes = has_word("YES");
+    let no = has_word("NO");
+    Some(yes && !no)
+}
+
+/// 公众号判定钩子：对齐 Node `isUnreadSessionOfficial`（P6b-3c）。
+/// 只在 AI 已配置且 none→有 转换时判一次；看带红色未读角标会话里位置最靠上的那一个，
+/// 是公众号/服务号/订阅号则抑制本次提醒。引擎未就绪或截图/模型失败返回 None
+/// （失败一律按「不是公众号」处理——宁可错报不漏报）。
+async fn is_unread_session_official(state: &AppState, inst: &AppRecord) -> Option<bool> {
+    let conn = official_check_conn(state, inst)?;
+    let cmd = [
+        crate::auto_reply::x_prelude(),
+        "xwd -root -silent -out /tmp/.zw_off.xwd 2>/dev/null || exit 3".into(),
+        "ffmpeg -y -loglevel error -i /tmp/.zw_off.xwd -vf \"crop=256:ih:0:0,scale=512:-2\" -f image2pipe -vcodec png pipe:1 2>/dev/null || exit 4".into(),
+        "rm -f /tmp/.zw_off.xwd".into(),
+    ]
+    .join("\n");
+    let png = crate::docker_shared::exec_capture_binary(&inst.container_name, &["bash", "-c", &cmd], "abc").await.ok()?;
+    let prompt = "这是微信桌面端会话列表截图。看带红色未读数角标的会话里位置最靠上的那一个，判断它是不是公众号、服务号或订阅号（而不是普通好友或群聊）。只回答 YES 或 NO，不要别的。";
+    let answer = crate::llm::chat_completion(&conn, prompt, Some(&png), false, None).await.ok()?;
+    parse_official_answer(&answer)
 }
 
 /// 立即探测指定 app 并广播（前端「检查未读」按钮手动触发）。
-pub async fn poll_once(_settings: &AiSettings, inst: &AppRecord) -> Value {
+pub async fn poll_once(state: &AppState, inst: &AppRecord) -> Value {
     let r = probe_unread(inst).await;
     let id = &inst.id;
     let prev = current_unread(id);
@@ -101,7 +139,7 @@ pub async fn poll_once(_settings: &AiSettings, inst: &AppRecord) -> Value {
         let official = match cached {
             Some((b, o, at)) if b == badges && chrono::Utc::now().timestamp_millis() - at < OFFICIAL_TTL_MS => o,
             _ => {
-                let o = is_unread_session_official(inst).await;
+                let o = is_unread_session_official(state, inst).await;
                 inner().official_cache.insert(id.clone(), (badges, o, chrono::Utc::now().timestamp_millis()));
                 o
             }
@@ -110,8 +148,8 @@ pub async fn poll_once(_settings: &AiSettings, inst: &AppRecord) -> Value {
             effective = false;
         }
     }
-    if !effective {
-        inner().official_cache.remove(id); // 红点归零清缓存，下一批重新判
+    if !r["hasUnread"].as_bool().unwrap_or(false) {
+        inner().official_cache.remove(id); // 红点归零清缓存，下一批重新判（对齐 Node；抑制提醒时保留缓存避免反复调模型）
     }
 
     inner().last_state.insert(id.clone(), effective);
@@ -163,7 +201,7 @@ pub fn start_unread_poller(state: Arc<crate::state::AppState>) {
                     let state = state.clone();
                     let inst = inst.clone();
                     jobs.push(tokio::spawn(async move {
-                        let r = poll_once(&state.ai_settings, &inst).await;
+                        let r = poll_once(&state, &inst).await;
                         if adaptive_on {
                             let err = r.get("error").map(|v| !v.is_null()).unwrap_or(false);
                             let outcome = if err {
@@ -198,8 +236,55 @@ pub fn adaptive_snapshot(id: &str, poll_sec: i64) -> Value {
 mod tests {
     use super::*;
 
-    fn settings_fixture() -> AiSettings {
-        AiSettings::new(Arc::new(crate::registry::RegistryDoc::memory()))
+    fn state_fixture(tag: &str) -> Arc<AppState> {
+        let path = std::env::temp_dir().join(format!("zw-unread-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        let config = crate::config::Config::with_data_dir(path);
+        let sessions = crate::sessions::SessionStore::new(config.sessions_file(), 30 * 86_400_000);
+        let users = crate::users::UserStore::from_accounts(vec![
+            crate::users::UserStore::make_test_account("admin", "test-secret-pw", "admin"),
+        ]);
+        let apps = crate::apps::AppStore::from_apps(vec![]);
+        Arc::new(AppState::new(sessions, users, apps, 30).with_log_file(config.log_file()))
+    }
+
+    fn inst_fixture(id: &str) -> AppRecord {
+        serde_json::from_value(json!({
+            "id": id, "name": "微信", "containerName": "zhiwei-app-pt1", "volumeName": "zhiwei-data-pt1",
+            "kasmUser": "u1", "kasmPassword": "deadbeef", "createdBy": "test",
+            "createdAt": "2026-01-01T00:00:00.000Z"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn parse_official_answer_only_explicit_yes_suppresses() {
+        assert_eq!(parse_official_answer("YES"), Some(true));
+        assert_eq!(parse_official_answer("  yes.\n"), Some(true));
+        assert_eq!(parse_official_answer("NO"), Some(false));
+        assert_eq!(parse_official_answer("YES 或 NO"), Some(false), "同时出现 YES/NO 时按不抑制处理");
+        assert_eq!(parse_official_answer("这是一个公众号"), Some(false), "含糊回答不抑制，宁可错报不漏报");
+        assert_eq!(parse_official_answer(""), Some(false));
+    }
+
+    #[test]
+    fn official_check_conn_requires_ignore_official_and_vision_model() {
+        let state = state_fixture("official-gate");
+        let inst = inst_fixture("og1");
+        assert!(official_check_conn(&state, &inst).is_none(), "未开忽略公众号时不判");
+
+        state.ai_app.config_save(&inst.id, &json!({ "ignoreOfficial": true })).unwrap();
+        assert!(official_check_conn(&state, &inst).is_none(), "未配视觉模型时不判");
+
+        state.ai_app.config_save(&inst.id, &json!({
+            "baseURL": "https://example.invalid/v1", "apiKey": "test-key", "model": "gpt-4o-mini"
+        })).unwrap();
+        let conn = official_check_conn(&state, &inst).expect("应解析出视觉连接");
+        assert_eq!(conn.model, "gpt-4o-mini");
+
+        state.ai_app.config_save(&inst.id, &json!({ "model": "ocr-local" })).unwrap();
+        assert!(official_check_conn(&state, &inst).is_none(), "ocr 模型不做语义判定");
     }
 
     #[test]
@@ -230,15 +315,9 @@ mod tests {
 
     #[tokio::test]
     async fn poll_once_updates_state() {
-        let s = settings_fixture();
-        let inst: AppRecord = serde_json::from_value(json!({
-            "id": "pt1", "name": "微信", "containerName": "zhiwei-app-pt1", "volumeName": "zhiwei-data-pt1",
-            "kasmUser": "u1", "kasmPassword": "deadbeef",
-            "createdBy": "test",
-            "createdAt": "2026-01-01T00:00:00.000Z"
-        }))
-        .unwrap();
-        let r = poll_once(&s, &inst).await;
+        let state = state_fixture("poll-once");
+        let inst = inst_fixture("pt1");
+        let r = poll_once(&state, &inst).await;
         // 无 docker 环境：探测失败 → hasUnread=false + error，但状态仍落 lastState
         assert_eq!(r["hasUnread"], false);
         assert!(!current_unread("pt1"));

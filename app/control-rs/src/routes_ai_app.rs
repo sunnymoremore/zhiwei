@@ -344,7 +344,7 @@ pub async fn unread_check(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let inst = require_notify_app(&s, &current.0.id, &id)?;
-    Ok(Json(crate::unread_notify::poll_once(&s.ai_settings, &inst).await))
+    Ok(Json(crate::unread_notify::poll_once(&s, &inst).await))
 }
 
 /// GET /api/apps/{id}/unread/events：SSE 事件流。httpOnly cookie 经 EventSource

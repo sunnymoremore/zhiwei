@@ -402,37 +402,32 @@ fn persist(file: &PathBuf, store: &HashMap<String, Vec<Value>>) {
 }
 
 /// 本地时区 YYYY-MM-DD（对齐 Node getFullYear/getMonth/getDate 聚合）。
+/// 统一走 zwtime 固定偏移，不依赖容器系统 tz 数据库（alpine 无 tzdata 时 Local 会退化为 UTC）。
 fn local_day(at_ms: i64) -> String {
-    let d = chrono::DateTime::from_timestamp_millis(at_ms)
-        .unwrap_or_else(chrono::Utc::now)
-        .with_timezone(&chrono::Local);
-    format!("{:04}-{:02}-{:02}", d.year_c(), d.month_c(), d.day_c())
+    local_day_in(at_ms, crate::zwtime::tz())
 }
 
-// chrono Datelike 的别名，避免在本文件顶部引入整个 trait 造成命名冲突。
-trait DateParts {
-    fn year_c(&self) -> i32;
-    fn month_c(&self) -> u32;
-    fn day_c(&self) -> u32;
-}
-impl DateParts for chrono::DateTime<chrono::Local> {
-    fn year_c(&self) -> i32 {
-        use chrono::Datelike;
-        self.year()
-    }
-    fn month_c(&self) -> u32 {
-        use chrono::Datelike;
-        self.month()
-    }
-    fn day_c(&self) -> u32 {
-        use chrono::Datelike;
-        self.day()
-    }
+fn local_day_in(at_ms: i64, offset: chrono::FixedOffset) -> String {
+    use chrono::Datelike;
+    let d = chrono::DateTime::from_timestamp_millis(at_ms)
+        .unwrap_or_else(chrono::Utc::now)
+        .with_timezone(&offset);
+    format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_day_uses_configured_offset_not_system_tz() {
+        // UTC 2026-12-11T16:30Z = 北京时间 2026-12-12 00:30；按 UTC 聚合会错归到前一天。
+        let at_ms = chrono::DateTime::parse_from_rfc3339("2026-12-11T16:30:00Z").unwrap().timestamp_millis();
+        let east8 = crate::zwtime::parse_offset("+08:00").unwrap();
+        let utc = crate::zwtime::parse_offset("UTC").unwrap();
+        assert_eq!(local_day_in(at_ms, east8), "2026-12-12");
+        assert_eq!(local_day_in(at_ms, utc), "2026-12-11");
+    }
 
     fn no_policy() -> PolicyFn {
         Arc::new(|_id: &str, _ct: &str| HistoryPolicy::default())

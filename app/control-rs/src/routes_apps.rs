@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
-const APP_KINDS: [&str; 4] = ["wechat", "chromium", "qq", "custom"];
+const APP_KINDS: [&str; 5] = ["wechat", "chromium", "qq", "custom", "github"];
 
 #[derive(Debug, Deserialize)]
 pub struct CreateAppBody {

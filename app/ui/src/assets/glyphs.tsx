@@ -228,10 +228,19 @@ const labelGlyph = (text: string, fontSize = 22) => (
 
 export type AppGlyph = { background: string; shape: ReactNode };
 
+const githubGlyph = (
+  <g fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M15 15c-1.5-1.5-1.5-3.5-1-5 2 0 3.8 1 5 2.5a15 15 0 0 1 10 0c1.2-1.5 3-2.5 5-2.5.5 1.5.5 3.5-1 5 1.8 2 2.8 4.6 2.8 7.3 0 5.2-3.2 8.7-9.3 9.7-1 .2-1.6-.3-1.6-1.1v-3c0-1.2-.6-2-1.8-2.4 3-.3 5.1-1.4 5.1-4.6 0-1.1-.4-2-1.1-2.7.1-1.1-.3-2.4-1.1-3.2-1 .1-2.1.7-2.9 1.6a11 11 0 0 0-5.8 0c-.8-.9-1.9-1.5-2.9-1.6-.8.8-1.2 2.1-1.1 3.2-.7.7-1.1 1.6-1.1 2.7 0 3.2 2.1 4.3 5.1 4.6-1.2.4-1.8 1.2-1.8 2.4v3c0 .8-.6 1.3-1.6 1.1-6.1-1-9.3-4.5-9.3-9.7 0-2.7 1-5.3 2.8-7.3Z" />
+    <circle cx="20.5" cy="25" r="1.2" fill="#fff" stroke="none" />
+    <circle cx="27.5" cy="25" r="1.2" fill="#fff" stroke="none" />
+  </g>
+);
+
 /** Builtin app icons: key -> brand background + glyph. The key also backs the `builtin:<key>` persisted value. */
 export const APP_GLYPHS: Record<string, AppGlyph> = {
   wechat: { background: '#07c160', shape: chatGlyph },
   chromium: { background: '#4285f4', shape: chromiumGlyph },
+  github: { background: '#24292f', shape: githubGlyph },
   qq: { background: '#12b7f5', shape: labelGlyph('QQ', 17) },
   xiaohongshu: { background: '#ff2442', shape: labelGlyph('书') },
   douyin: { background: '#111111', shape: labelGlyph('抖') },

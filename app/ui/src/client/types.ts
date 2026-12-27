@@ -35,12 +35,13 @@ export interface ClipboardHistoryItem {
 }
 
 export type UpdatePhase = 'running' | 'stopped' | 'missing';
-export type AppKind = 'wechat' | 'chromium' | 'qq' | 'custom';
+export type AppKind = 'wechat' | 'chromium' | 'qq' | 'custom' | 'github';
 export const APP_KIND_LABELS: Record<AppKind, string> = {
   wechat: '微信',
   chromium: 'Chromium',
   qq: 'QQ',
   custom: '自定义应用',
+  github: 'GitHub',
 };
 
 // App capability list (kept in sync with server core/store.ts): per-app menus are gated by app type.
@@ -52,6 +53,7 @@ export const APP_FEATURES: Record<AppKind, AppFeature[]> = {
   // The backend poller for unread alerts skips non-WeChat apps, so keeping notify would be a dead feature -> keep only display/link (consistent with the server)
   qq: ['display', 'link'],
   chromium: ['display', 'link'],
+  github: ['display', 'link'],
   custom: ['display'],
 };
 export const appHasFeature = (t: AppKind | undefined, f: AppFeature): boolean => APP_FEATURES[t ?? 'wechat'].includes(f);
@@ -69,6 +71,7 @@ export const APP_PRESETS: Record<AppKind, AppPreset> = {
   wechat: { label: '微信', needsInstall: true, enterHint: '首次进入请扫码登录微信', updateLabel: '更新微信' },
   chromium: { label: 'Chromium', needsInstall: false, enterHint: '浏览器已就绪，直接使用即可', updateLabel: '' },
   qq: { label: 'QQ', needsInstall: true, enterHint: '首次进入请用手机 QQ 扫码登录', updateLabel: '更新 QQ' },
+  github: { label: 'GitHub', needsInstall: false, enterHint: '已就绪，打开 GitHub 网页版；可在设置里配置出口与账号', updateLabel: '' },
   custom: { label: '自定义应用', needsInstall: true, enterHint: '', updateLabel: '更新' },
 };
 export const appPreset = (t?: AppKind): AppPreset => APP_PRESETS[t ?? 'wechat'] ?? APP_PRESETS.wechat;

@@ -1,10 +1,10 @@
 //! 持久层抽象：把「具名文档存在哪、怎么写」从「业务怎么用」里分离出来。
 //!
-//! 当前阶段（S1）只提供骨架与开关：
-//!  - `ZW_STORE=json`（缺省）→ 行为与今天完全一致，业务仍各自读写 JSON 文件；
-//!  - `ZW_STORE=sqlite`     → 本模块可开库、建表、做具名文档往返，但**业务读写尚未接线**。
-//! 之所以先落抽象再接线：Node→Rust 换栈时整块漏掉 SQLite 层，直接教训是
-//! 「持久层默认值变更必须可回滚、可对照」，所以这里坚持「先并存、再切默认」。
+//! 当前阶段（S2/S3）：
+//!  - `ZW_STORE=sqlite`（缺省）→ SQLite 为主存，6 份具名文档由各业务域双写 JSON 镜像，
+//!    启动自动从 JSON 导入（哈希水印幂等），FTS5 全文索引 + migrations 版本升级；
+//!  - `ZW_STORE=json` → 纯 JSON 主存，用于回退与对照。
+//! 坚持「先并存、再切默认」，保证任意时刻可回退到 JSON 且不丢数据。
 //!
 //! 文档名与现网文件名一一对应（见 `json::file_for`），将来切后端等于换实现、不换路径，
 //! 备份口径（整目录拷贝面板数据目录）与人工排查习惯都不变。
@@ -87,7 +87,11 @@ fn quarantine_legacy(path: &Path) {
                 |r| r.get(0),
             )
             .ok()?;
-        Some(ver == sqlite::SCHEMA_VERSION && n > 0)
+        // 本系统 v1/v2 库都要认作自家库（v1 打开时自动迁移到 v2 并回填 FTS），
+        // 只有非数字版本 / 无 meta 表 / docs 缺 updated_at 列的 Node 遗留库才归档。
+        let ver_num: i32 = ver.parse().ok()?;
+        let cur: i32 = sqlite::SCHEMA_VERSION.parse().unwrap_or(2);
+        Some(ver_num > 0 && ver_num <= cur && n > 0)
     })()
     .unwrap_or(false);
     if ours {
@@ -325,6 +329,35 @@ mod tests {
         let ver: String = c.query_row("SELECT v FROM meta WHERE k = 'schema_version'", [], |r| r.get(0)).unwrap();
         assert_eq!(ver, sqlite::SCHEMA_VERSION);
         assert!(std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().contains(".node-legacy-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v1 本系统库（schema_version=1）升级时必须原地迁移，不得被误判为 Node 遗留库归档。
+    #[test]
+    fn v1_sqlite_db_is_migrated_in_place_not_quarantined() {
+        use rusqlite::Connection;
+        let dir = tmp_dir("v1-inplace");
+        let data = json!({ "schema": "zhiwei-1", "users": [{ "username": "admin" }], "apps": [] });
+        std::fs::write(dir.join("registry.json"), serde_json::to_string(&data).unwrap()).unwrap();
+        {
+            let c = Connection::open(dir.join("zhiwei.sqlite")).unwrap();
+            c.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+                 CREATE TABLE docs (name TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, data TEXT NOT NULL);
+                 CREATE TABLE migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, applied_at INTEGER NOT NULL);
+                 INSERT INTO meta(k,v) VALUES('schema_version','1');
+                 INSERT INTO migrations(id,name,applied_at) VALUES(1,'001_initial_docs',1);
+                 INSERT INTO docs(name,updated_at,data) VALUES('registry',1,'{\"stale\":\"v1\"}');",
+            ).unwrap();
+        }
+        let mut cfg = Config::with_data_dir(dir.clone());
+        cfg.store_backend = StoreBackend::Sqlite;
+        let s = open(&cfg).unwrap();
+        assert!(std::fs::read_dir(&dir).unwrap()
+            .all(|e| !e.unwrap().file_name().to_string_lossy().contains(".node-legacy-")),
+            "v1 本系统库绝不可归档");
+        assert_eq!(s.load_doc(DOC_REGISTRY).unwrap().unwrap(), data, "JSON 变化后应重新导入覆盖 v1 旧快照");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

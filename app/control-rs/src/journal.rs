@@ -1,7 +1,7 @@
 //! 持久日志（对齐 Node `core/journal.ts`）：logs/panel.zw.log 全局 + logs/<appId>.log 单应用。
 //! 行戳本地时间 `[2026-12-01 20:52:10.123 LEVEL]`；单文件 512KB 截半保留。
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::{Datelike, Timelike};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -166,7 +166,7 @@ mod tests {
         let old = stamp_line(60_000, "INFO", "old line");
         let new = stamp_line(1_000, "INFO", "new line");
         let text = format!("{old}\n{new}\n    at foo.bar(baz.java:1)\n    at x.y(z.java:2)");
-        let out = filter_since(&text, Local::now().timestamp_millis() - 30_000);
+        let out = filter_since(&text, crate::zwtime::now().timestamp_millis() - 30_000);
         assert!(out.contains("new line"));
         assert!(out.contains("at foo.bar"));
         assert!(!out.contains("old line"));

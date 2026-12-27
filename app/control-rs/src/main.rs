@@ -115,6 +115,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/panel/upgrade-progress", get(routes_ops::panel_upgrade_progress))
         .route("/api/admin/panel/auto-upgrade", get(routes_ops::panel_auto_upgrade_get).post(routes_ops::panel_auto_upgrade_set))
         .route("/api/admin/inspect", get(routes_ops::inspect))
+        .route("/api/admin/store/status", get(routes_ops::store_status))
         .route(
             "/api/admin/shared-config",
             get(routes_ops::shared_config_get).post(routes_ops::shared_config_set),

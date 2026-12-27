@@ -6,8 +6,6 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use chrono::Local;
-
 use crate::atspi::{AtspiNode, AtspiTree};
 use crate::journal;
 
@@ -20,14 +18,14 @@ pub fn dump_tree_for_instance(instance_id: &str, tree: &AtspiTree, reason: &str)
         journal::append_instance(instance_id, "[tree-dump] 目录创建失败，跳过");
         return None;
     }
-    let ts = Local::now().format("%Y%m%d-%H%M%S%.3f");
+    let ts = crate::zwtime::now().format("%Y%m%d-%H%M%S%.3f");
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let file = dir.join(format!("{}-{}-{}.jsonl", instance_id, ts, seq));
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!(
         "{{\"kind\":\"meta\",\"reason\":\"{}\",\"reason_ts\":\"{}\",\"apps\":{}}}",
         reason.replace('"', "'"),
-        Local::now().to_rfc3339(),
+        crate::zwtime::now().to_rfc3339(),
         tree.apps.len()
     ));
     let mut doc_hits: Vec<(String, String)> = Vec::new();
