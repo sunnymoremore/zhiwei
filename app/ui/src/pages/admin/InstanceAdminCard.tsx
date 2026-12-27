@@ -76,7 +76,8 @@ export function InstanceAdminCard({
   else if (busy) sub = wx.percent >= 0 ? `${wx.message || '处理中'} ${wx.percent}%` : wx.message || '请稍候…';
   else if (wx.phase === 'error') sub = wx.message || '操作失败，可重试';
   else if (offline) sub = inst.guest === 'missing' ? '容器尚未创建' : '容器已停止';
-  else if (installed && (inst.mount_drift || inst.mountDrift || inst.rebuildHint)) sub = inst.rebuildHint?.pending || inst.rebuildHint?.detail || '挂载配置有更新，重建后生效';
+  else if (installed && (inst.mount_drift || inst.mountDrift || inst.rebuildHint))
+    sub = inst.rebuildHint?.pending || inst.rebuildHint?.detail || '挂载配置有更新，重建后生效';
   else if (installed) sub = wx.version ? `版本 ${wx.version}` : '已就绪';
   else sub = '还没安装';
 
@@ -93,12 +94,14 @@ export function InstanceAdminCard({
       badge: outdated ? <span className="tag tag-warn">可升级</span> : undefined,
     },
     ...(inst.mountDrift || inst.rebuildHint
-      ? [{
-          label: '重建应用（修复待生效配置）',
-          title: '按当前配置重算挂载并重建（1-2 分钟，登录态与聊天记录保留，期间微信闪断）',
-          onClick: onRebuild,
-          badge: <span className="tag tag-warn">待生效</span>,
-        } as RowMenuItem]
+      ? [
+          {
+            label: '重建应用（修复待生效配置）',
+            title: '按当前配置重算挂载并重建（1-2 分钟，登录态与聊天记录保留，期间微信闪断）',
+            onClick: onRebuild,
+            badge: <span className="tag tag-warn">待生效</span>,
+          } as RowMenuItem,
+        ]
       : []),
     ...(!offline
       ? [

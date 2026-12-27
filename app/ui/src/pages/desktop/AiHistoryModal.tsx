@@ -308,7 +308,8 @@ function HistoryCard({ h, onDelete }: { h: AutoReplyHistoryItem; onDelete: () =>
         )}
         {h.status === 'error' && h.reason && <div className="ai-hist-error">失败原因：{h.reason}</div>}
         <div className="muted small" style={{ marginTop: 4 }}>
-          {h.model || '-'} · {h.elapsedMs}ms · {h.source === 'auto' ? '自动' : h.source === 'sched' ? '定时' : '手动'} · {TYPE_LABEL[h.chatType] || h.chatType}
+          {h.model || '-'} · {h.elapsedMs}ms · {h.source === 'auto' ? '自动' : h.source === 'sched' ? '定时' : '手动'} ·{' '}
+          {TYPE_LABEL[h.chatType] || h.chatType}
           {!!h.tokens?.total && ` · tokens ${h.tokens.prompt}+${h.tokens.completion}=${h.tokens.total}`}
         </div>
       </div>

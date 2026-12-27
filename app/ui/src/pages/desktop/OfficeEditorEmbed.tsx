@@ -236,13 +236,7 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
         )}
       </div>
       {phase !== 'editor' && <div className="center-screen muted small">{phase === 'load' ? '正在打开文档…' : ''}</div>}
-      <iframe
-        ref={iframeRef}
-        src={EDITOR_IFRAME_SRC}
-        title={`编辑 ${name}`}
-        className="office-embed-frame"
-        allow="clipboard-write"
-      />
+      <iframe ref={iframeRef} src={EDITOR_IFRAME_SRC} title={`编辑 ${name}`} className="office-embed-frame" allow="clipboard-write" />
     </div>
   );
 }

@@ -2,7 +2,9 @@
 
 本项目以首个公开版本开始记录变更；此前的内部迭代不再逐条列出。
 
-## [1.2.1] - 开发中（snapshot）
+## [1.2.1] - 2026-12-27
+
+- **发布前回归修复（12-27）**：修复内置编辑器安装卡片缺少 `progress` 初值的类型错误、11 处前端格式偏差与 5 处新增裸 hex 颜色（改用既有 CSS 令牌），补齐 CI 全绿（Rust 405 项、前端 96 项、tsc / check:css / Biome / OpenAPI 漂移检查均通过）。
 
 - **修复：Word/Office 文件打不开——zip 条目名反斜杠被判 unsafe path（12-25）**：某些 Windows 打包软件在 docx/xlsx/pptx 的 zip 条目名里用 `\` 当路径分隔符（如 `word\theme/`、`word\_rels/`）。Word/WPS 宽容处理，但内置编辑器（ranuts/document）的 zip 读取器把含 `\` 的条目名判为 path-traversal 直接拒开，报「ZIP entry "word\theme/" contains an unsafe path」。`\`→`/` 为 1:1 字节替换，长度/偏移/CRC 均不变，新增 `zip_fix` 按 EOCD→central directory→local header 结构就地修补文件名字段（按结构定位不误伤压缩数据里的假 PK 签名，解析不一致即放弃保持原样）；`export-file` / `shared-file` 的 inline 路径对 Office 扩展名缓冲后规范化（≤100MB），下载路径与原文件字节不受影响。同时修复 inline 整包响应携带空 `content-length` 头导致 hyper 写响应断连的问题。补单元测试；NAS 端到端实测：肇事文件 inline 返回 19 条目无反斜杠、`word/document.xml` 可读，下载路径仍字节一致（原文件未动）。
 

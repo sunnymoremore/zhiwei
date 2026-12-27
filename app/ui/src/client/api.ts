@@ -61,8 +61,7 @@ const sessionApi = {
     }),
   panelRollbackStable: () => sendRequest<UpgradeStart>('/api/admin/panel/rollback-stable', { method: 'POST' }),
   panelUpgradeResult: () => sendRequest<UpgradeResultState | null>('/api/admin/panel/upgrade-result'),
-  panelUpgradeProgress: () =>
-    sendRequest<UpgradePullProgress | null>('/api/admin/panel/upgrade-progress'),
+  panelUpgradeProgress: () => sendRequest<UpgradePullProgress | null>('/api/admin/panel/upgrade-progress'),
   autoUpgradeGet: () => sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade'),
   autoUpgradeSet: (enabled: boolean) =>
     sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade', {
@@ -327,9 +326,14 @@ const filesApi = {
     sendRequest<{ ok: boolean }>('/api/admin/file-open-config', { method: 'POST', body: JSON.stringify(cfg) }),
   // 镜像与网络（系统管理）：镜像源前缀 / 应用镜像 tag / 出网代理 + 可达性检测
   imageConfigGet: () =>
-    sendRequest<{ imagePrefix: string; wechatTag: string; httpProxy: string; effectiveWechatImage: string; envWechatImage: boolean; defaultPrefix: string }>(
-      '/api/admin/image-config',
-    ),
+    sendRequest<{
+      imagePrefix: string;
+      wechatTag: string;
+      httpProxy: string;
+      effectiveWechatImage: string;
+      envWechatImage: boolean;
+      defaultPrefix: string;
+    }>('/api/admin/image-config'),
   imageConfigSet: (cfg: { imagePrefix: string; wechatTag: string; httpProxy: string }) =>
     sendRequest<{ ok: boolean; effectiveWechatImage: string }>('/api/admin/image-config', { method: 'POST', body: JSON.stringify(cfg) }),
   imageConfigCheck: () =>
@@ -338,8 +342,7 @@ const filesApi = {
       { method: 'POST' },
     ),
   // 内置 Office 编辑器（ranuts/document 插件式安装）
-  officeEditorStatus: () =>
-    sendRequest<{ installed: boolean; image: string; migrating?: boolean }>('/api/admin/office-editor'),
+  officeEditorStatus: () => sendRequest<{ installed: boolean; image: string; migrating?: boolean }>('/api/admin/office-editor'),
   officeEditorInstall: () => sendRequest<{ job: string }>('/api/admin/office-editor/install', { method: 'POST' }),
   officeEditorJob: (job: string) =>
     sendRequest<{
@@ -347,9 +350,7 @@ const filesApi = {
       stage: string;
       error: string | null;
       progress: UpgradePullProgress | null;
-    }>(
-      `/api/admin/office-editor/jobs/${encodeURIComponent(job)}`,
-    ),
+    }>(`/api/admin/office-editor/jobs/${encodeURIComponent(job)}`),
   sharedFiles: (id: string) =>
     sendRequest<{ files: { name: string; size: number; mtime: number }[]; enabled: boolean }>(`/api/apps/${id}/shared`),
   deleteFile: (id: string, name: string) => sendRequest(`/api/apps/${id}/storage?name=${encodeURIComponent(name)}`, { method: 'DELETE' }),

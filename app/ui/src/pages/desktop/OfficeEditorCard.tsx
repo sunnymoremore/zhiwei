@@ -91,7 +91,7 @@ export function OfficeEditorCard({ toast }: { toast: (m: string, t?: 'ok' | 'err
   const install = async () => {
     try {
       const r = await api.officeEditorInstall();
-      setJob({ state: 'running', stage: '拉取编辑器镜像', error: null });
+      setJob({ state: 'running', stage: '拉取编辑器镜像', error: null, progress: null });
       poll(r.job);
     } catch (e) {
       toast((e as Error)?.message || '启动安装失败', 'error');
@@ -109,7 +109,7 @@ export function OfficeEditorCard({ toast }: { toast: (m: string, t?: 'ok' | 'err
             width: `${p.pct ?? 4}%`,
             height: '100%',
             borderRadius: 999,
-            background: 'var(--accent, var(--ok, #2e7d32))',
+            background: 'var(--accent-fill)',
             transition: 'width .6s ease',
           }}
         />
@@ -145,9 +145,7 @@ export function OfficeEditorCard({ toast }: { toast: (m: string, t?: 'ok' | 'err
           />
           启用（Office 文件在新标签页内直接编辑）
         </label>
-        <span className="muted small">
-          {installed === null ? '' : installed ? '已安装' : '未安装'}
-        </span>
+        <span className="muted small">{installed === null ? '' : installed ? '已安装' : '未安装'}</span>
         {!installed && (
           <button type="button" className="btn small" disabled={!!job && job.state === 'running'} onClick={() => void install()}>
             {job && job.state === 'running' ? '安装中…' : '下载安装'}
@@ -155,8 +153,16 @@ export function OfficeEditorCard({ toast }: { toast: (m: string, t?: 'ok' | 'err
         )}
       </div>
       {pullBar}
-      {job && job.state === 'running' && !pullBar && <div className="muted small" style={{ marginTop: 8 }}>{job.stage}…</div>}
-      {job?.error && <div className="muted small" style={{ color: 'var(--danger)', marginTop: 8 }}>安装失败：{job.error}</div>}
+      {job && job.state === 'running' && !pullBar && (
+        <div className="muted small" style={{ marginTop: 8 }}>
+          {job.stage}…
+        </div>
+      )}
+      {job?.error && (
+        <div className="muted small" style={{ color: 'var(--danger)', marginTop: 8 }}>
+          安装失败：{job.error}
+        </div>
+      )}
     </div>
   );
 }

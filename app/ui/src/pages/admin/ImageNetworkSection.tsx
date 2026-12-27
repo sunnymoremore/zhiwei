@@ -40,7 +40,11 @@ export function ImageNetworkSection() {
     setBusy(true);
     setMsg('');
     try {
-      const r = await api.imageConfigSet({ imagePrefix: cfg.imagePrefix.trim(), wechatTag: cfg.wechatTag.trim(), httpProxy: cfg.httpProxy.trim() });
+      const r = await api.imageConfigSet({
+        imagePrefix: cfg.imagePrefix.trim(),
+        wechatTag: cfg.wechatTag.trim(),
+        httpProxy: cfg.httpProxy.trim(),
+      });
       setEffective(r.effectiveWechatImage);
       setMsg('已保存，应用镜像源即刻生效（新建/升级应用按新源拉取；已运行容器不受影响）');
     } catch (e: any) {
@@ -136,7 +140,13 @@ export function ImageNetworkSection() {
             'registry[/命名空间]，不要带 http(s)://；官方源留空即可',
           )}
           {field('应用镜像 tag', 'wechatTag', 'latest（默认）', '与面板版本独立：面板升级不牵动应用镜像，反之亦然；一般保持 latest', true)}
-          {field('面板出网代理', 'httpProxy', '如 http://192.168.1.1:7890（留空 = 不走代理）', '仅面板自身的版本检查/源探测使用；应用镜像拉取需在 Docker 层配代理', true)}
+          {field(
+            '面板出网代理',
+            'httpProxy',
+            '如 http://192.168.1.1:7890（留空 = 不走代理）',
+            '仅面板自身的版本检查/源探测使用；应用镜像拉取需在 Docker 层配代理',
+            true,
+          )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>
               {busy ? '保存中…' : '保存'}
@@ -148,16 +158,17 @@ export function ImageNetworkSection() {
             <div className="muted small" style={{ marginTop: 8 }}>
               检测 <span className="mono">{check.image}</span>：
               {check.status === 'ok' ? (
-                <span style={{ color: 'var(--ok, #2e7d32)' }}>✓ {check.message}</span>
+                <span style={{ color: 'var(--wx-green-dark)' }}>✓ {check.message}</span>
               ) : check.status === 'missing' ? (
-                <span style={{ color: 'var(--warn, #b26a00)' }}>△ {check.message}</span>
+                <span style={{ color: 'var(--warn)' }}>△ {check.message}</span>
               ) : (
                 <span style={{ color: 'var(--danger)' }}>✗ {check.message}</span>
               )}
             </div>
           )}
           <div className="muted small" style={{ marginTop: 10 }}>
-            说明：面板升级 / 应用「一键升级」也会按此镜像源拉取；若整个源都不可达，可在 Docker 层配置代理（daemon.json 或 systemd 环境变量）后重启 Docker。
+            说明：面板升级 / 应用「一键升级」也会按此镜像源拉取；若整个源都不可达，可在 Docker 层配置代理（daemon.json 或 systemd
+            环境变量）后重启 Docker。
           </div>
         </>
       )}

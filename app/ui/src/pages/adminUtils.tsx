@@ -104,7 +104,11 @@ export const DIAG_RANGE_OPTIONS = [
 // panel ops logs + every app container's status/logs + the container inventory, for troubleshooting deployment issues / stuck creation / black screens / unavailability.
 
 // mountDrift 验收：漂移/待重建 → 卡片角标与文案的唯一真源（供单测）
-export function appRebuildNotice(inst: { mount_drift?: boolean; mountDrift?: boolean; rebuildHint?: { pending?: string | null; detail?: string | null } | null }): { badge: string; sub: string } | null {
+export function appRebuildNotice(inst: {
+  mount_drift?: boolean;
+  mountDrift?: boolean;
+  rebuildHint?: { pending?: string | null; detail?: string | null } | null;
+}): { badge: string; sub: string } | null {
   if (!inst.mount_drift && !inst.mountDrift && !inst.rebuildHint) return null;
   const sub = inst.rebuildHint?.pending || inst.rebuildHint?.detail || '挂载配置有更新，重建后生效';
   return { badge: '配置待生效', sub };

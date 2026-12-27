@@ -31,7 +31,7 @@ English | [中文](README.md)
 - **No client modifications**: containers run stock WeChat / QQ / Chromium; the clients themselves are untouched.
 - **Chinese input just works**: type with your local IME; no IME needed inside the container.
 - **Genuinely usable on phones**: touch mode gives one-finger scrolling, tap to open, long-press for menus — close to the native app feel.
-- **Low-maintenance ops**: persistent logs, full volume backup / restore, full / incremental chat backups, crash-safe JSON panel state. (v1.0.0 ships **linux/amd64 and linux/arm64** for both the panel and app images — see "Multi-architecture support".)
+- **Low-maintenance ops**: persistent logs, full volume backup / restore, full / incremental chat backups, SQLite panel state with JSON mirror for rollback. Since 1.2.1, **Settings → Images & Network** lets you pick domestic free GHCR mirrors (1ms.run / SparkCR or custom), set the app image tag independently of the panel version, and configure an outbound proxy for version checks, with a one-click reachability test. Panel upgrades and editor installs show pull progress, and the built-in Office editor assets persist on the data volume so upgrades never re-download them. (Both panel and app images ship **linux/amd64 and linux/arm64** — see "Multi-architecture support".)
 - **Chat files never get lost**: files saved from WeChat / QQ land in the in-panel file library automatically (search / batch download / zip backup, all from the panel); images / text / PDF / audio-video **preview inline**, and text files plus Word / Excel / PPT (docx / xlsx / pptx) can be **edited online and saved back** — important files no longer stay buried in chat history or disappear when you clear a chat.
 - **Files viewable and editable online, anywhere**: built-in same-origin Office editor (open-source OnlyOffice local wasm core, one-click optional install with an enable switch), consistent over LAN and public access; phone / tablet / PC open a browser and read or edit right away, with 8-second idle auto-save, multi-client conflict detection and version backups. No dependency on NAS host apps or external deep links; changes write straight back to the data volume and appear in the apps in real time.
 - **Cross-app shared file library**: one click "collect" makes a file **instantly shared** across WeChat / QQ / Chromium — sending, receiving and cross-app relaying all go through it. Library files live on the NAS data disk, can be viewed and edited online in the panel, and can also be mounted over SMB if desired, with changes visible inside the apps in real time.
@@ -167,8 +167,8 @@ services:
       # 会话时长：登录会话（天，默认 30）落盘持久化，面板重启/自更新不再踢人；调小更安全、调大更省事。
       - ZW_SESSION_DAYS=${ZW_SESSION_DAYS:-30}
 
-      # 应用镜像：多架构（amd64/arm64 自动匹配）；前缀跟随 ZW_IMAGE_PREFIX，可用 ZW_WECHAT_IMAGE 单独覆盖（升级应用需重建容器，谨慎）。
-      - ZW_WECHAT_IMAGE=${ZW_WECHAT_IMAGE:-ghcr.io/sunnymoremore/zhiwei-wechat}:${ZW_VERSION:-latest}
+      # App image: multi-arch (amd64/arm64); prefix follows ZW_IMAGE_PREFIX, tag is independent via ZW_WECHAT_TAG since 1.2.1 (or override the full reference with ZW_WECHAT_IMAGE).
+      - ZW_WECHAT_IMAGE=${ZW_WECHAT_IMAGE:-ghcr.io/sunnymoremore/zhiwei-wechat}:${ZW_WECHAT_TAG:-latest}
       # 版本检查源：auto=按镜像所在 registry 就近选（默认）；ghcr/dockerhub=只查指定源。
       # 定制版指向自有 GHCR 时设 ghcr，避免官方 Docker Hub 新版本混进来误报"有新版"。
       - ZW_VERSION_SOURCE=${ZW_VERSION_SOURCE:-auto}
@@ -270,7 +270,7 @@ docker compose up -d
 
 ```bash
 docker compose ps                                  # panel should be Up (healthy)
-curl http://localhost:28888/api/public/version     # returns a version, e.g. {"current":"1.0.0"}
+curl http://localhost:28888/api/public/version     # returns a version, e.g. {"current":"1.2.1"}
 ```
 
 Open `http://<your-machine-ip>:28888` in a browser and sign in with the default account **admin / wechat**. For more information, visit the project website: <https://zhiwei.zsunny.top>. The first login forces a security setup wizard — you must set your own strong password before continuing; other preferences live in the panel's settings and never need a container rebuild.
@@ -294,9 +294,10 @@ Common environment variables (see `.env.example` for all):
 | `ZW_PASSWORD` | Admin password (change the default) |
 | `ZW_SCHED_TZ` | Panel scheduler clock as a fixed offset (default `+08:00`). Scheduled sending, night restart, quiet hours, backup windows and log timestamps all follow it, without depending on tzdata being present in the image; outside UTC+8 also set `ZW_TZ` |
 | `ZW_PORT` | Panel port, default 28888 |
-| `ZW_VERSION` | Panel image version |
+| `ZW_VERSION` | Panel image version (e.g. `1.2.1`) |
 | `ZW_IMAGE_PREFIX` | Image registry prefix (switch to a mirror if needed) |
-| `ZW_WECHAT_IMAGE` | App image (defaults to the panel version) |
+| `ZW_WECHAT_TAG` | App image tag (defaults to `latest` since 1.2.1, decoupled from the panel version) |
+| `ZW_WECHAT_IMAGE` | Full app image reference (overrides prefix and tag) |
 
 > The panel is the only exposed port; app containers stay on the internal Docker network and are reverse-proxied by the panel. Always put an HTTPS reverse proxy in front for public access — see "Public access checklist" below.
 
@@ -353,7 +354,7 @@ Common environment variables (see `.env.example` for all):
 - Full / incremental chat backups, downloadable and restorable (see "Data & backups")
 - Chat files never get lost / files viewable and editable online anywhere: one file panel for everything saved from chats (search / batch download / zip backup); images / text / PDF / audio-video preview inline, text and Office (docx / xlsx / pptx) files editable online via the built-in same-origin editor ("Office edit" toggle / install); one-click collect into the cross-app shared library, instantly shared across apps
 - Full volume backup / restore / file browser (system admins)
-- Panel and app images v1.0.0: amd64 + arm64
+- Panel and app images are version-decoupled (panel 1.2.1 / app 1.0.1 currently): amd64 + arm64
 - Panel state (users / apps / AI config / reply history / scheduled tasks / sessions / clipboard index): since 1.1.0 the primary store is SQLite (`zhiwei.sqlite`), with every write mirrored to JSON files for inspection and emergency recovery (see "Data & backups")
 - GitHub feedback reports: configure a token, describe the issue and attach a screenshot; guest logs are redacted automatically
 - Three member tiers: system admin / collaborator (operate apps) / viewer (status and logs only)
@@ -429,10 +430,11 @@ Panel logs: `docker logs -f zhiwei-panel`; app logs: `docker logs -f zhiwei-app-
 
 Zhiwei is **self-hosted cloud desktop**: the panel (`zhiwei-panel`) and the app runtime image (`zhiwei-wechat`, shared by WeChat / QQ / Chromium) are pulled from GHCR by default. Direct access to `ghcr.io` often times out from mainland-China NAS networks, so a new app may fail with "failed to pull app image". **Since 1.0.0 (updated in place) the panel's fallback is relaxed**: after a pull fails it scans the host and, as long as any image whose repository name is `zhiwei-wechat` exists locally (GHCR prefix or exact tag not required), it picks one by priority — exact reference > same version > `latest` > highest version > any — and continues the create without you having to rename anything.
 
-- **Make sure the panel itself is current** (latest is `1.2.0`): `docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.0`, then `docker compose up -d` in your own deploy directory to recreate the panel.
-- **Get the app image by any means**: ① `docker pull ghcr.io/sunnymoremore/zhiwei-wechat:1.2.0`; ② fetch the same image via a reachable mirror / accelerator; ③ `docker save` / `docker load` it from another machine. Once any local image named `zhiwei-wechat` exists, the panel can fall back to it.
-- **For a guaranteed exact match (optional)**: `docker tag <your downloaded zhiwei-wechat image ID> ghcr.io/sunnymoremore/zhiwei-wechat:1.2.0`, then "Retry create" on the app card.
-- You can also set `ZW_WECHAT_IMAGE` (a full reference incl. tag) or `ZW_IMAGE_PREFIX` in `.env` to point at a reachable source.
+- **Make sure the panel itself is current** (latest is `1.2.1`): `docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.1`, then `docker compose up -d` in your own deploy directory to recreate the panel.
+- **Switch mirrors in Settings → Images & Network (1.2.1+)**: built-in free domestic mirrors (`ghcr.1ms.run` / `ghcr.sparkcr.cn` or custom), one-click reachability check, independent app image tag (`ZW_WECHAT_TAG`, no longer tied to the panel version), and an outbound proxy for version checks.
+- **Get the app image by any means**: ① `docker pull ghcr.io/sunnymoremore/zhiwei-wechat:latest`; ② fetch the same image via a reachable mirror / accelerator; ③ `docker save` / `docker load` it from another machine. Once any local image named `zhiwei-wechat` exists, the panel can fall back to it.
+- **For a guaranteed exact match (optional)**: `docker tag <your downloaded zhiwei-wechat image ID> ghcr.io/sunnymoremore/zhiwei-wechat:latest`, then "Retry create" on the app card.
+- You can also set `ZW_WECHAT_IMAGE` (full reference incl. tag), `ZW_WECHAT_TAG`, or `ZW_IMAGE_PREFIX` in `.env` to point at a reachable source.
 - If it's the **panel image itself** that can't be pulled, pre-seed `zhiwei-panel` the same way. On arm64 hosts make sure you fetched the arm64 variant.
 
 ## Forgot the admin password (offline recovery)
@@ -447,7 +449,7 @@ Zhiwei is **self-hosted cloud desktop**: the panel (`zhiwei-panel`) and the app 
 
 ## Multi-architecture support
 
-Both the panel image `zhiwei-panel` and the app image `zhiwei-wechat` (the desktop runtime shared by WeChat / QQ / Chromium) are published for **linux/amd64 and linux/arm64**, merged into a single `:1.0.0` / `:latest` multi-arch manifest. You **don't have to pick an architecture**: `docker pull` / `docker compose up -d` resolve the right layer for your CPU automatically, so just keep `:latest` (or `:1.0.0`) in `docker-compose.yml`.
+Both the panel image `zhiwei-panel` and the app image `zhiwei-wechat` (the desktop runtime shared by WeChat / QQ / Chromium) are published for **linux/amd64 and linux/arm64**, merged into a single `:1.2.1` / `:latest` multi-arch manifest. You **don't have to pick an architecture**: `docker pull` / `docker compose up -d` resolve the right layer for your CPU automatically, so just keep `:latest` (or panel `:1.2.1` and app `:latest`) in `docker-compose.yml`.
 
 | Device | Architecture | Usage |
 |---|---|---|
@@ -458,7 +460,7 @@ Check which variant your machine resolves to:
 
 ```bash
 uname -m                                                                      # x86_64 → amd64; aarch64 → arm64
-docker buildx imagetools inspect ghcr.io/sunnymoremore/zhiwei-panel:1.0.0     # lists both sub-manifests
+docker buildx imagetools inspect ghcr.io/sunnymoremore/zhiwei-panel:1.2.1     # lists both sub-manifests
 ```
 
 - The desktop runtime is built on KasmVNC for both amd64 and arm64. Whether an app can be installed inside it also depends on that app shipping a matching Linux client (WeChat / QQ official Linux builds cover x86_64 and arm64; Chromium follows the base image on both).

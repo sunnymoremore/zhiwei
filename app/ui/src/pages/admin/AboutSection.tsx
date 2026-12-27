@@ -1,12 +1,6 @@
 // Split out of Admin.tsx (P1-7).
 import { useEffect, useRef, useState } from 'react';
-import {
-  api,
-  type CommunityLinks,
-  type ReleaseInfo,
-  type UpgradePullProgress,
-  type UpgradeResultState,
-} from '../../client';
+import { api, type CommunityLinks, type ReleaseInfo, type UpgradePullProgress, type UpgradeResultState } from '../../client';
 import { useUI } from '../../overlays';
 import { fmtDate } from '../adminUtils.js';
 
@@ -93,8 +87,14 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
           setRemoteNewer(s.remoteNewer === true && s.apps.length > 0);
         })
         .catch(() => {});
-      api.panelUpgradeResult().then(consumeUpgradeResult).catch(() => {});
-      api.autoUpgradeGet().then((r) => setAutoUpgrade(r.enabled)).catch(() => {});
+      api
+        .panelUpgradeResult()
+        .then(consumeUpgradeResult)
+        .catch(() => {});
+      api
+        .autoUpgradeGet()
+        .then((r) => setAutoUpgrade(r.enabled))
+        .catch(() => {});
     }
     // 卸载时清轮询，避免切页后继续
     return () => {
@@ -142,7 +142,10 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
           setPhase('done');
           setPhaseNote(`面板已切换到 ${v.current} 并重新就绪`);
           // 刷新版本信息
-          api.getVersion().then(setInfo).catch(() => {});
+          api
+            .getVersion()
+            .then(setInfo)
+            .catch(() => {});
           toast(`已完成：面板当前为 ${v.current}`, 'ok');
           return;
         }
@@ -259,7 +262,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
             width: `${pull.pct ?? 4}%`,
             height: '100%',
             borderRadius: 999,
-            background: 'var(--accent, var(--ok, #2e7d32))',
+            background: 'var(--accent-fill)',
             transition: 'width .6s ease',
           }}
         />
@@ -268,7 +271,8 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
         拉取 {pull.image.split('/').pop() || pull.image}
         {pull.pct != null ? ` ${pull.pct}%` : ''}
         {pull.bytesTotal > 0 && `（${fmtMB(pull.bytesCurrent)}/${fmtMB(pull.bytesTotal)}`}
-        {pull.layersTotal > 0 && (pull.bytesTotal > 0 ? `，层 ${pull.layersDone}/${pull.layersTotal}）` : `（层 ${pull.layersDone}/${pull.layersTotal}）`)}
+        {pull.layersTotal > 0 &&
+          (pull.bytesTotal > 0 ? `，层 ${pull.layersDone}/${pull.layersTotal}）` : `（层 ${pull.layersDone}/${pull.layersTotal}）`)}
         {pull.bytesTotal === 0 && pull.layersTotal === 0 && '…'}
       </div>
     </div>
@@ -325,28 +329,17 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               </div>
             )}
             {phase === 'starting' && pullBar}
-            {phase === 'failed' && (
-              <div className="upgrade-result upgrade-result-fail">{phaseNote}</div>
-            )}
-            {phase === 'done' && (
-              <div className="upgrade-result upgrade-result-ok">{phaseNote}</div>
-            )}
+            {phase === 'failed' && <div className="upgrade-result upgrade-result-fail">{phaseNote}</div>}
+            {phase === 'done' && <div className="upgrade-result upgrade-result-ok">{phaseNote}</div>}
             <div className="upgrade-actions">
-              <button
-                type="button"
-                className="btn btn-primary btn-small"
-                disabled={upgrading}
-                onClick={() => void startUpgrade()}
-              >
+              <button type="button" className="btn btn-primary btn-small" disabled={upgrading} onClick={() => void startUpgrade()}>
                 {upgrading ? '升级中…' : '一键升级'}
               </button>
-              <label className="upgrade-auto" title="开启后，检测到新正式版将在后台自动升级（仅正式版；开发版与 snapshot 永不自动升级，snapshot 只能手动指定确切版本）">
-                <input
-                  type="checkbox"
-                  checked={autoUpgrade}
-                  disabled={upgrading}
-                  onChange={(e) => void toggleAuto(e.target.checked)}
-                />
+              <label
+                className="upgrade-auto"
+                title="开启后，检测到新正式版将在后台自动升级（仅正式版；开发版与 snapshot 永不自动升级，snapshot 只能手动指定确切版本）"
+              >
+                <input type="checkbox" checked={autoUpgrade} disabled={upgrading} onChange={(e) => void toggleAuto(e.target.checked)} />
                 <span>自动升级</span>
               </label>
               {isAdmin && !upgrading && info?.current?.includes('snapshot') && (
@@ -391,7 +384,8 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
                   </button>
                 </div>
                 <p className="group-foot" style={{ marginTop: 6 }}>
-                  检查更新 / 自动升级只认正式版；snapshot 等预发布需把确切 tag 填进 compose 镜像 pin 后执行上面的拉取命令，或用「指定版本升级」。
+                  检查更新 / 自动升级只认正式版；snapshot 等预发布需把确切 tag 填进 compose 镜像 pin
+                  后执行上面的拉取命令，或用「指定版本升级」。
                 </p>
               </>
             )}
@@ -404,8 +398,8 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
             <span className="g-value">{info ? (info.checkedAt ? `上次 ${fmtDate(info.checkedAt)}` : '尚未检查') : ''}</span>
           </button>
         )}
-        {isAdmin && (
-          showTarget ? (
+        {isAdmin &&
+          (showTarget ? (
             <div className="upgrade-target" role="group" aria-label="指定版本升级">
               <input
                 type="text"
@@ -413,7 +407,9 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
                 placeholder="确切镜像 tag，如 1.2.0-snapshot.2"
                 disabled={upgrading}
                 onChange={(e) => setTargetInput(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && targetInput.trim() && !upgrading) void startUpgradeTarget(); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && targetInput.trim() && !upgrading) void startUpgradeTarget();
+                }}
               />
               <button
                 type="button"
@@ -433,8 +429,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               <span className="g-label">指定版本升级</span>
               <span className="g-value">手动拉取确切 tag（含 snapshot）</span>
             </button>
-          )
-        )}
+          ))}
       </div>
       {(updateNote || (isAdmin && (outdatedInst > 0 || remoteNewer)) || info?.error || info?.source) && (
         <p className="group-foot">
