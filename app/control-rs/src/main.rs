@@ -32,6 +32,7 @@ mod docker_transfer;
 mod error;
 mod feedback;
 mod file_open;
+mod image_registry;
 mod journal;
 mod link_prompt;
 mod llm;
@@ -73,6 +74,7 @@ mod unread_notify;
 mod unread_probe;
 mod tar;
 mod tar_read;
+mod zip_fix;
 mod users;
 mod volume;
 mod watchdog;
@@ -110,6 +112,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/panel/upgrade", post(routes_ops::panel_upgrade))
         .route("/api/admin/panel/rollback-stable", post(routes_ops::panel_rollback_stable))
         .route("/api/admin/panel/upgrade-result", get(routes_ops::panel_upgrade_result))
+        .route("/api/admin/panel/upgrade-progress", get(routes_ops::panel_upgrade_progress))
         .route("/api/admin/panel/auto-upgrade", get(routes_ops::panel_auto_upgrade_get).post(routes_ops::panel_auto_upgrade_set))
         .route("/api/admin/inspect", get(routes_ops::inspect))
         .route(
@@ -120,6 +123,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/admin/file-open-config",
             get(routes_ops::file_open_config_get).post(routes_ops::file_open_config_set),
         )
+        // 镜像与网络（系统管理）：镜像源前缀 / 应用镜像 tag / 出网代理 + 可达性检测
+        .route(
+            "/api/admin/image-config",
+            get(routes_ops::image_config_get).post(routes_ops::image_config_set),
+        )
+        .route("/api/admin/image-config/check", post(routes_ops::image_config_check))
         // 内置 Office 编辑器（插件式安装；状态/安装入口挂在文件库面板的「打开方式」区）
         .route("/api/admin/office-editor", get(office_editor::editor_status))
         .route("/api/admin/office-editor/install", post(office_editor::editor_install))
@@ -289,9 +298,22 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/editor/",
             get({
-                let ui_dir = std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string());
-                let entry = std::path::PathBuf::from(&ui_dir).join("editor/editor.html");
+                let entry = crate::office_editor::editor_root().join("editor.html");
                 move || editor_entry(entry.clone())
+            }),
+        )
+        // 1.2.1 起编辑器静态资源在数据卷（editor_root），不再随面板打包进 web-dist/editor：
+        // 其余 /editor/*（assets/web-apps/convert/字体…）必须显式从 editor_root 服务，
+        // 否则落到 SPA 回退 ServeDir(ZW_UI_DIR)——web-dist/editor 不存在时全部被
+        // 回退成 index.html（200 text/html），编辑器 module 脚本 MIME 不符直接崩、
+        // 桥接握手永远不就绪（表现为「编辑器初始化超时」）。
+        // axum 的 nest_service 不允许通配前缀（/editor 又已被入口 route 占用），
+        // 故用显式 handler 自己实现 nest 语义（剥前缀 + 防穿越）。
+        .route(
+            "/editor/{*rest}",
+            get({
+                let root = crate::office_editor::editor_root();
+                move |axum::extract::Path(rest): axum::extract::Path<String>| async move { editor_static_file(root.clone(), rest).await }
             }),
         )
         // OnlyOffice X2T 转换 worker 用根绝对路径 `/sdkjs/common/wasm/x2t/x2t.worker.js` 创建
@@ -299,10 +321,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // worker 实例化报 "X2T module failed to instantiate: worker error"。直出 editor/sdkjs。
         .nest_service(
             "/sdkjs",
-            {
-                let ui_dir = std::env::var("ZW_UI_DIR").unwrap_or_else(|_| "/app/web-dist".to_string());
-                tower_http::services::ServeDir::new(std::path::PathBuf::from(&ui_dir).join("editor/sdkjs"))
-            },
+            tower_http::services::ServeDir::new(crate::office_editor::editor_root().join("sdkjs")),
         )
         // /api 未匹配 → JSON 404（避免把 SPA index.html 当 JSON 返回，误导前端调试）。
         .route("/api/{*path}", axum::routing::any(api_not_found))
@@ -501,6 +520,33 @@ async fn editor_entry(entry: std::path::PathBuf) -> axum::response::Response {
     }
 }
 
+/// /editor/{*rest}：编辑器静态资源（editor_root 数据卷）。
+/// 防穿越：拒绝 ".." 与反斜杠；落盘路径 canonicalize 后必须仍在 editor_root 内。
+/// 缓存 / COEP/CORP / 压缩头由外层 cache_headers 与压缩层按 path 前缀统一处理。
+async fn editor_static_file(root: std::path::PathBuf, rest: String) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    let rel = rest.replace('\\', "/");
+    if rel.split('/').any(|s| s == "..") {
+        return (axum::http::StatusCode::BAD_REQUEST, "bad path").into_response();
+    }
+    let path = root.join(&rel);
+    // 双保险：真实路径与根都 canonicalize 后比较（根本身可能在 symlink 下，如 macOS /var）。
+    let ok = match (std::fs::canonicalize(&path), std::fs::canonicalize(&root)) {
+        (Ok(p), Ok(r)) => p.starts_with(&r),
+        _ => false,
+    };
+    if !ok {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let mime = mime_guess::from_path(&path).first_or_octet_stream();
+            ([(header::CONTENT_TYPE, mime.to_string())], bytes).into_response()
+        }
+        Err(_) => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 /// 静态缓存头：`/assets/*`（文件名含内容 hash）→ immutable；其余静态路径（含 SPA 回退的
 /// /login、/i/:id 等 HTML）→ no-cache；/api、/remote 原样放行。
 /// 压缩豁免标记：cache_headers 给 /remote（容器大文件下载反代）响应插入，
@@ -659,6 +705,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState::load(&config)?);
     // 共享文件库配置：registry.settings.sharedConfig 优先（面板「文件」菜单维护），env 兜底。
     crate::docker_shared::hydrate_shared_override(&state.ai_settings.settings_public());
+    // 1.2.0 装在容器内 web-dist/editor 的编辑器（升级重建容器会丢）→ 后台迁移到数据卷
+    tokio::spawn(async move {
+        crate::office_editor::start_legacy_migration();
+    });
+    // 镜像源与网络配置（系统管理「镜像与网络」）：持久化配置优先于 env，启动即生效
+    // （应用镜像引用 = 配置前缀/tag > ZW_WECHAT_IMAGE > 内置默认；见 image_registry.rs）。
+    crate::image_registry::apply_to_runtime();
     // 归一化层包在整个 router service 外层（matchit 建表前改写 path），兜住前端历史 `//` 调用。
     let app = tower::ServiceBuilder::new()
         .layer(middleware::from_fn(normalize_slashes))
@@ -995,8 +1048,11 @@ mod integration_tests {
         std::fs::write(ui.join("editor/editor.html"), "<html>doc-editor</html>").unwrap();
         std::fs::write(ui.join("index.html"), "<html><body>zhiwei-spa</body></html>").unwrap();
         std::env::set_var("ZW_UI_DIR", &ui);
+        // 1.2.1 起编辑器从数据卷（ZW_EDITOR_DIR）服务；测试同样显式指向临时目录
+        std::env::set_var("ZW_EDITOR_DIR", ui.join("editor"));
         let app = build_router(test_state("spa"));
         std::env::remove_var("ZW_UI_DIR");
+        std::env::remove_var("ZW_EDITOR_DIR");
         let resp = app.clone().oneshot(
             Request::builder().uri("/editor/").body(Body::empty()).unwrap(),
         ).await.unwrap();
@@ -1011,8 +1067,20 @@ mod integration_tests {
         );
         let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("doc-editor"));
+        // /editor/editor.html（以及其余 /editor/* 静态资源）必须从 editor_root 服务，
+        // 不得落到 SPA 回退返回 index.html——那会让编辑器 module 脚本 MIME 不符而崩溃、
+        // 桥接握手永不就绪（回归：编辑器迁移到数据卷后 /editor/* 走了 ZW_UI_DIR）。
+        let resp3 = app.clone().oneshot(
+            Request::builder().uri("/editor/editor.html").body(Body::empty()).unwrap(),
+        ).await.unwrap();
+        assert_eq!(resp3.status(), StatusCode::OK);
+        let body3 = axum::body::to_bytes(resp3.into_body(), 4096).await.unwrap();
+        assert!(
+            std::str::from_utf8(&body3).unwrap().contains("doc-editor"),
+            "/editor/editor.html 被劫持为 SPA index（编辑器静态路由缺失）"
+        );
         // /file-view 顶层页面同样要隔离（iframe 才能拿到 SharedArrayBuffer）。
-        let resp2 = app.oneshot(
+        let resp2 = app.clone().oneshot(
             Request::builder().uri("/file-view?app=x&name=y").body(Body::empty()).unwrap(),
         ).await.unwrap();
         assert_eq!(resp2.status(), StatusCode::OK);

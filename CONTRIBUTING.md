@@ -53,7 +53,7 @@ cd app/ui && npm test && npm run build            # 前端单测 + 生产构建
   1. **新开发版本的分支一律从 `main` 切出**，命名 `vx.y.z`（带 v 前缀）；迭代期推 `x.y.z-snapshot[.N]` 镜像 tag，可反复覆盖。
   2. 定稿后推 `x.y.z` + `latest` 多架构镜像，在版本分支头打**裸版本号** tag（`git tag x.y.z`）并发 GitHub Release；正式 tag 永不覆盖。
   3. 版本分支发布后 `--no-ff` 合回 `main`；已发布版本分支（v1.0.1 / v1.1.0 / …）保留为存档，热修复从对应分支切 `hotfix/*`。
-  4. GitHub Actions（`release.yml`）在 tag 推送时构建镜像并推 GHCR（兼容 `v` 前缀与裸版本号两种 tag 形态）。
+  4. GitHub Actions（`release.yml`）为手动触发（workflow_dispatch），维护者按需运行构建并推 GHCR；也可按维护者发布流程本机交叉编译 + NAS 打包双架构镜像推送。
 - 每次对外可见的版本变更记入 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 注意事项

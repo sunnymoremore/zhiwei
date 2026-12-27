@@ -85,7 +85,8 @@ services:
       - ZW_SESSION_DAYS=${ZW_SESSION_DAYS:-30}
 
       # 应用镜像：多架构（amd64/arm64 自动匹配）；前缀跟随 ZW_IMAGE_PREFIX，可用 ZW_WECHAT_IMAGE 单独覆盖（升级应用需重建容器，谨慎）。
-      - ZW_WECHAT_IMAGE=${ZW_WECHAT_IMAGE:-ghcr.io/sunnymoremore/zhiwei-wechat}:${ZW_VERSION:-latest}
+      # 版本解耦：应用镜像 tag 独立用 ZW_WECHAT_TAG（默认 latest），不跟随面板 ZW_VERSION——面板与应用各自发版互不牵连。
+      - ZW_WECHAT_IMAGE=${ZW_WECHAT_IMAGE:-ghcr.io/sunnymoremore/zhiwei-wechat}:${ZW_WECHAT_TAG:-latest}
       # 版本检查源：auto=按镜像所在 registry 就近选（默认）；ghcr/dockerhub=只查指定源。
       # 定制版指向自有 GHCR 时设 ghcr，避免官方 Docker Hub 新版本混进来误报"有新版"。
       - ZW_VERSION_SOURCE=${ZW_VERSION_SOURCE:-auto}

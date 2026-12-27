@@ -13,26 +13,12 @@ use tokio::sync::Mutex;
 use bollard::models::{ContainerInspectResponse, ContainerSummary};
 
 // ---------- 应用镜像引用（对齐 shared.resolveWechatImage / setWechatImage） ----------
+// 版本解耦（1.2.1 起）：应用镜像 tag 不再跟随面板 ZW_VERSION（面板与应用各自独立发版），
+// 由 image_registry::effective_wechat_image() 统一解析：持久化配置（系统管理「镜像与网络」）
+// 优先，其次 env ZW_WECHAT_IMAGE / ZW_WECHAT_TAG，最后内置默认 ghcr.io/sunnymoremore/zhiwei-wechat:latest。
+// 启动时 image_registry::apply_to_runtime() 已把生效值写入 WECHAT_IMAGE 缓存；这里只做兜底。
 fn resolve_wechat_image() -> String {
-    let raw = std::env::var("ZW_WECHAT_IMAGE").unwrap_or_else(|_| "ghcr.io/sunnymoremore/zhiwei-wechat:latest".into());
-    let ver = std::env::var("ZW_VERSION").unwrap_or_default().trim().trim_start_matches('v').to_string();
-    let semver = ver.split('.').count() == 3 && ver.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
-    if !semver {
-        return raw;
-    }
-    let no_digest = raw.split('@').next().unwrap_or(&raw).to_string();
-    let tag = no_digest
-        .rfind(':')
-        .filter(|i| *i > no_digest.rfind('/').unwrap_or(0))
-        .map(|i| no_digest[i + 1..].to_string());
-    match tag {
-        Some(t) if t != "latest" => raw,
-        Some(_) => {
-            let repo = no_digest[..no_digest.rfind(':').unwrap()].to_string();
-            format!("{repo}:{ver}")
-        }
-        None => format!("{no_digest}:{ver}"),
-    }
+    crate::image_registry::effective_wechat_image()
 }
 
 static WECHAT_IMAGE: RwLock<Option<String>> = RwLock::new(None);

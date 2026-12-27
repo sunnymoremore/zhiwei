@@ -5,7 +5,7 @@
 # Legacy apps with no ZW_APP_TYPE leave the marker absent and autostart falls
 # back to WeChat, preserving full backward compatibility.
 
-ALLOWED_KINDS='wechat chromium qq custom'
+ALLOWED_KINDS='wechat chromium qq github custom'
 marker=/config/.zw-app
 
 # 仅允许已知的简单标识，杜绝写入异常内容；未知或空一律不写。

@@ -33,11 +33,11 @@ import {
 
 import { AboutSection } from './admin/AboutSection';
 
-
 import { ChatBackupPanel } from './admin/ChatBackupPanel';
 import { ChipMultiSelect } from './admin/ChipMultiSelect';
 
 import { FeedbackSection } from './admin/FeedbackSection';
+import { ImageNetworkSection } from './admin/ImageNetworkSection';
 import { FilesTab } from './admin/FilesTab';
 import { OfficeEditorCard } from './desktop/OfficeEditorCard';
 import { PermissionsTab } from './admin/PermissionsTab';
@@ -197,6 +197,22 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
     load();
     return () => window.clearTimeout(timer.current);
   }, []);
+
+  // Refresh "app image outdated" status periodically: a newly pushed app image or a changed
+  // image config should surface its update banner without requiring a manual page reload.
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.hidden || !isAdmin) return;
+      api
+        .upgradeStatus()
+        .then((s) => {
+          setUpg({ outdatedCount: s.outdatedCount, outdatedIds: s.outdatedIds, remoteNewer: s.remoteNewer === true });
+          if (s.upgradeAll.running && !pollingRef.current) void pollUpgradeAll();
+        })
+        .catch(() => {});
+    }, 30_000);
+    return () => window.clearInterval(id);
+  }, [isAdmin]);
 
   // Poll progress while install/update or background creation (image pull) is in flight
   useEffect(() => {
@@ -499,99 +515,95 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
 
             {isAdmin && tab === 'users' && (
               <>
-              {/* 管理员账号：此前只列成员账号，主管理员的用户名无处可改；改名接口本就支持所有账号（会话绑 userId，改名不掉登录）。 */}
-              <section className="panel-card">
-                <div className="section-row">
-                  <span className="section-title">管理员账号</span>
-                </div>
-                <p className="section-desc">系统管理员拥有全部权限；改名后用新用户名重新登录即可（当前登录态不受影响）。</p>
-                <ul className="entry-table no-av" aria-label="管理员账号">
-                  {admins.map((u) => (
-                    <li key={u.id} className="entry">
-                      <div className="entry-main">
-                        <div className="entry-body">
-                          <GridName name={u.username} className="entry-name" />
-                          <div className="entry-meta">
-                            <span className="tag tag-on">系统管理员</span>
-                            <span>{u.lastLoginAt ? `最近登录 ${fmtDate(Date.parse(u.lastLoginAt))}` : '从未登录'}</span>
-                          </div>
-                        </div>
-                      </div>
-                      <div className="entry-state" />
-                      <div className="entry-act">
-                        <RowMenu
-                          items={[
-                            { label: '改名', onClick: () => setRenameUserTarget(u) },
-                          ]}
-                        />
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-              <section className="panel-card">
-                <div className="section-row">
-                  <span className="section-title">成员账号</span>
-                  <button type="button" className="btn-text btn-text-icon" onClick={() => setCreatingUser(true)}>
-                    <IcPlus size={16} />
-                    新建成员
-                  </button>
-                </div>
-                <p className="section-desc">协作成员可进入被授权应用并操作；只读成员只能看应用状态与日志，不能进入桌面或修改任何设置。</p>
-                {subs.length === 0 ? (
-                  <div className="muted small" style={{ padding: '12px 0' }}>
-                    还没有成员账号。成员是登录这套面板的身份，可按账号分配能访问哪些应用。
+                {/* 管理员账号：此前只列成员账号，主管理员的用户名无处可改；改名接口本就支持所有账号（会话绑 userId，改名不掉登录）。 */}
+                <section className="panel-card">
+                  <div className="section-row">
+                    <span className="section-title">管理员账号</span>
                   </div>
-                ) : (
-                  <ul className="entry-table no-av" aria-label="成员账号">
-                    {subs.map((u) => (
+                  <p className="section-desc">系统管理员拥有全部权限；改名后用新用户名重新登录即可（当前登录态不受影响）。</p>
+                  <ul className="entry-table no-av" aria-label="管理员账号">
+                    {admins.map((u) => (
                       <li key={u.id} className="entry">
                         <div className="entry-main">
                           <div className="entry-body">
                             <GridName name={u.username} className="entry-name" />
                             <div className="entry-meta">
-                              <span className={u.role === 'viewer' ? 'tag tag-muted' : 'tag tag-on'}>
-                                {u.role === 'viewer' ? '只读成员' : '协作成员'}
-                              </span>
+                              <span className="tag tag-on">系统管理员</span>
                               <span>{u.lastLoginAt ? `最近登录 ${fmtDate(Date.parse(u.lastLoginAt))}` : '从未登录'}</span>
-                              {u.permittedApps.length > 0 ? (
-                                u.permittedApps.map((id) => (
-                                  <span key={id} className="chip chip-static">
-                                    {instName(id)}
-                                  </span>
-                                ))
-                              ) : (
-                                <span>未分配应用，登录后看不到任何应用</span>
-                              )}
                             </div>
                           </div>
                         </div>
-                        <div className="entry-state">
-                          {u.disabled ? <span className="tag tag-off">已禁用</span> : <span className="tag tag-on">正常</span>}
-                        </div>
+                        <div className="entry-state" />
                         <div className="entry-act">
-                          <button type="button" className="btn entry-btn" onClick={() => setAssignUser(u)}>
-                            可访问应用
-                          </button>
-                          <RowMenu
-                            items={[
-                              { label: '改名', onClick: () => setRenameUserTarget(u) },
-                              {
-                                label: u.role === 'viewer' ? '设为协作成员' : '设为只读成员',
-                                onClick: () => changeRole(u, u.role === 'viewer' ? 'sub' : 'viewer'),
-                              },
-                              { label: u.disabled ? '启用' : '禁用', onClick: () => toggle(u) },
-                              { label: '重置密码', onClick: () => setResetTarget(u) },
-                              { sep: true },
-                              { label: '删除成员', danger: true, onClick: () => removeUser(u) },
-                            ]}
-                          />
+                          <RowMenu items={[{ label: '改名', onClick: () => setRenameUserTarget(u) }]} />
                         </div>
                       </li>
                     ))}
                   </ul>
-                )}
-              </section>
+                </section>
+                <section className="panel-card">
+                  <div className="section-row">
+                    <span className="section-title">成员账号</span>
+                    <button type="button" className="btn-text btn-text-icon" onClick={() => setCreatingUser(true)}>
+                      <IcPlus size={16} />
+                      新建成员
+                    </button>
+                  </div>
+                  <p className="section-desc">协作成员可进入被授权应用并操作；只读成员只能看应用状态与日志，不能进入桌面或修改任何设置。</p>
+                  {subs.length === 0 ? (
+                    <div className="muted small" style={{ padding: '12px 0' }}>
+                      还没有成员账号。成员是登录这套面板的身份，可按账号分配能访问哪些应用。
+                    </div>
+                  ) : (
+                    <ul className="entry-table no-av" aria-label="成员账号">
+                      {subs.map((u) => (
+                        <li key={u.id} className="entry">
+                          <div className="entry-main">
+                            <div className="entry-body">
+                              <GridName name={u.username} className="entry-name" />
+                              <div className="entry-meta">
+                                <span className={u.role === 'viewer' ? 'tag tag-muted' : 'tag tag-on'}>
+                                  {u.role === 'viewer' ? '只读成员' : '协作成员'}
+                                </span>
+                                <span>{u.lastLoginAt ? `最近登录 ${fmtDate(Date.parse(u.lastLoginAt))}` : '从未登录'}</span>
+                                {u.permittedApps.length > 0 ? (
+                                  u.permittedApps.map((id) => (
+                                    <span key={id} className="chip chip-static">
+                                      {instName(id)}
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span>未分配应用，登录后看不到任何应用</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="entry-state">
+                            {u.disabled ? <span className="tag tag-off">已禁用</span> : <span className="tag tag-on">正常</span>}
+                          </div>
+                          <div className="entry-act">
+                            <button type="button" className="btn entry-btn" onClick={() => setAssignUser(u)}>
+                              可访问应用
+                            </button>
+                            <RowMenu
+                              items={[
+                                { label: '改名', onClick: () => setRenameUserTarget(u) },
+                                {
+                                  label: u.role === 'viewer' ? '设为协作成员' : '设为只读成员',
+                                  onClick: () => changeRole(u, u.role === 'viewer' ? 'sub' : 'viewer'),
+                                },
+                                { label: u.disabled ? '启用' : '禁用', onClick: () => toggle(u) },
+                                { label: '重置密码', onClick: () => setResetTarget(u) },
+                                { sep: true },
+                                { label: '删除成员', danger: true, onClick: () => removeUser(u) },
+                              ]}
+                            />
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
               </>
             )}
 
@@ -710,13 +722,16 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
                   <div className="section-row">
                     <span className="section-title">文件预览与编辑</span>
                   </div>
-                  <p className="section-desc">Office 文件（docx/xlsx/pptx/pdf）在浏览器内直接编辑保存的内置编辑器：启用开关与插件安装管理。</p>
+                  <p className="section-desc">
+                    Office 文件（docx/xlsx/pptx/pdf）在浏览器内直接编辑保存的内置编辑器：启用开关与插件安装管理。
+                  </p>
                   <OfficeEditorCard toast={toast} />
                 </section>
                 <FilesTab />
               </>
             )}
             {isAdmin && tab === 'perms' && <PermissionsTab />}
+            {isAdmin && tab === 'system' && <ImageNetworkSection />}
             {isAdmin && tab === 'system' && <FeedbackSection apps={instances} />}
             {(!isAdmin || tab === 'about') && <AboutSection isAdmin={isAdmin} />}
           </div>

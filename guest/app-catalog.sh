@@ -10,14 +10,14 @@
 
 zw_normalize_app() {
   case "${1:-wechat}" in
-    wechat | chromium | qq | custom) printf '%s' "$1" ;;
+    wechat | chromium | qq | github | custom) printf '%s' "$1" ;;
     *) printf '%s' wechat ;;
   esac
 }
 
 zw_app_binary() {
   case "$(zw_normalize_app "$1")" in
-    chromium) printf '%s' /usr/bin/chromium ;;
+    chromium | github) printf '%s' /usr/bin/chromium ;;
     qq) printf '%s' /config/qq/opt/QQ/qq ;;
     custom) printf '%s' "${ZW_CUSTOM_BIN:-}" ;;
     *) printf '%s' /config/wechat/opt/wechat/wechat ;;
@@ -27,6 +27,7 @@ zw_app_binary() {
 zw_app_display_name() {
   case "$(zw_normalize_app "$1")" in
     chromium) printf '%s' Chromium ;;
+    github) printf '%s' GitHub ;;
     qq) printf '%s' QQ ;;
     custom) printf '%s' 自定义应用 ;;
     *) printf '%s' 微信 ;;
@@ -47,6 +48,13 @@ zw_app_launch_cmd() {
       #   · --disable-metrics* / --disable-crash-reporter / --disable-breakpad：避免无头容器把
       #     延迟指标与崩溃缓存长期写进数据卷（曾见 DeferredBrowserMetrics 膨胀到数百 GiB）。
       printf '%s' '/usr/bin/chromium --no-sandbox --no-first-run --no-default-browser-check --start-maximized --password-store=basic --disable-gpu --force-device-scale-factor=1 --disable-background-networking --disable-metrics --disable-metrics-reporting --disable-crash-reporter --disable-breakpad --user-data-dir=/config/chromium'
+      ;;
+    github)
+      # GitHub 应用：复用镜像内置的 Chromium，独立 user-data-dir（每实例=每账号隔离），
+      # --app 直达 github.com。--proxy-server 由 phase-2 的 per-instance 出口注入（ZW_GITHUB_PROXY 为空则直连）。
+      _gh='/usr/bin/chromium --no-sandbox --no-first-run --no-default-browser-check --start-maximized --password-store=basic --disable-gpu --force-device-scale-factor=1 --disable-background-networking --disable-metrics --disable-metrics-reporting --disable-crash-reporter --disable-breakpad --user-data-dir=/config/github --app=https://github.com'
+      [ -n "${ZW_GITHUB_PROXY:-}" ] && _gh="${_gh} --proxy-server=${ZW_GITHUB_PROXY}"
+      printf '%s' "$_gh"
       ;;
     qq)
       # QQ Linux 官方版（QQNT/Electron）：app-ops.sh 下载 deb 后解压到 /config/qq。

@@ -37,7 +37,7 @@
 - **聊天文件永不丢失**：微信 / QQ 收到的文件另存后自动进文件库（面板里搜索 / 批量下载 / 打包备份一站式完成），图片 / 文本 / PDF / 音视频**在线预览**，文本类与 Word / Excel / PPT 直接**在线编辑保存**——重要文件不再埋在聊天记录里，也不会因清聊天记录而丢失。
 - **文件随时随地在线查看编辑**：内置同源 Office 编辑器（基于开源 OnlyOffice 本地 wasm 内核，按需一键安装并带启用开关），局域网与外网统一可用；手机 / 平板 / PC 打开浏览器即看即改，8 秒空闲自动保存、多端冲突检测与历史备份，不依赖 NAS 自带应用或外部深链，改完直接回写数据卷，应用内实时可见。
 - **跨应用共享文件库**：文件「一键入库」后微信 / QQ / 浏览器三端**即时共享**同一份文件，发文件、收文件、跨应用中转都走这里；库文件就存在 NAS 数据盘上，可在面板内在线查看编辑，也可按需用 SMB 直挂宿主目录，应用内实时可见。
-- **部署省心**：BuildKit 分层缓存、建应用前主动磁盘预检、一键升级到最新镜像。（面板与应用镜像均提供 **linux/amd64 与 linux/arm64 双架构**，`docker pull` 自动匹配你的机型，详见「多架构支持」。）
+- **部署省心**：BuildKit 分层缓存、建应用前主动磁盘预检、一键升级到最新镜像；系统管理新增「镜像与网络」，可配置**国内免费加速源**（毫秒镜像 / SparkCR 或自定义前缀）、**应用镜像 tag** 与**面板出网代理**，带一键可达性检测；面板与应用镜像版本解耦，各自独立发版。升级与编辑器安装均带镜像拉取进度条，内置 Office 编辑器静态资源持久化到数据卷，升级面板不再重复下载。（面板与应用镜像均提供 **linux/amd64 与 linux/arm64 双架构**，`docker pull` 自动匹配你的机型，详见「多架构支持」。）
 - **权限分级**：系统管理员 / 协作成员（可操作应用）/ 只读成员（仅看状态与日志），docker API 绝不暴露给前端。
 - **稳定性自研**（少被打扰即是它的价值）：优雅停机（先让应用正常退出再停 Xvnc，消除 Chromium"恢复页面？"）、崩溃循环指数退避、内存与"卡死无应答"watchdog 自愈、X 显示锁残留清理。
 - **设备身份与伪装**（降低风控误判）：每个应用独立 `machine-id`（存数据卷、跨重启稳定，避免成千上万账号共用同一"设备农场"指纹），并可把系统伪装成微信官方支持的 deepin 发行版。
@@ -173,8 +173,8 @@ services:
       # 会话时长：登录会话（天，默认 30）落盘持久化，面板重启/自更新不再踢人；调小更安全、调大更省事。
       - ZW_SESSION_DAYS=${ZW_SESSION_DAYS:-30}
 
-      # 应用镜像：多架构（amd64/arm64 自动匹配）；前缀跟随 ZW_IMAGE_PREFIX，可用 ZW_WECHAT_IMAGE 单独覆盖（升级应用需重建容器，谨慎）。
-      - ZW_WECHAT_IMAGE=${ZW_WECHAT_IMAGE:-ghcr.io/sunnymoremore/zhiwei-wechat}:${ZW_VERSION:-latest}
+      # 应用镜像：多架构（amd64/arm64 自动匹配）；前缀跟随 ZW_IMAGE_PREFIX，版本用 ZW_WECHAT_TAG 独立指定（1.2.1 起不再跟随面板 ZW_VERSION），也可用 ZW_WECHAT_IMAGE 完整覆盖（升级应用需重建容器，谨慎）。
+      - ZW_WECHAT_IMAGE=${ZW_WECHAT_IMAGE:-ghcr.io/sunnymoremore/zhiwei-wechat}:${ZW_WECHAT_TAG:-latest}
       # 版本检查源：auto=按镜像所在 registry 就近选（默认）；ghcr/dockerhub=只查指定源。
       # 定制版指向自有 GHCR 时设 ghcr，避免官方 Docker Hub 新版本混进来误报"有新版"。
       - ZW_VERSION_SOURCE=${ZW_VERSION_SOURCE:-auto}
@@ -298,9 +298,10 @@ curl http://localhost:28888/api/public/version     # 返回版本号，如 {"cur
 | `ZW_PASSWORD` | 管理员密码（务必修改默认值） |
 | `ZW_SCHED_TZ` | 面板调度时区，固定偏移（默认 `+08:00`）。定时发送 / 夜间重启 / 免打扰 / 备份窗口与面板日志时间戳都按它走，不依赖镜像是否装 tzdata；非 UTC+8 用户请同时改 `ZW_TZ` |
 | `ZW_PORT` | 面板对外端口，默认 28888 |
-| `ZW_VERSION` | 面板镜像版本 |
+| `ZW_VERSION` | 面板镜像版本（如 `1.2.1`） |
 | `ZW_IMAGE_PREFIX` | 镜像源前缀（可切换国内加速） |
-| `ZW_WECHAT_IMAGE` | 应用镜像（默认跟随面板版本） |
+| `ZW_WECHAT_TAG` | 应用镜像 tag（1.2.1 起默认 `latest`，与面板版本解耦） |
+| `ZW_WECHAT_IMAGE` | 应用镜像完整引用（覆盖前缀与 tag） |
 
 > 面板是唯一对外端口；应用容器只在 docker 网络内，由面板反代。公网访问务必套 HTTPS 反代，见下文「公网访问三件事」。
 
@@ -357,7 +358,7 @@ curl http://localhost:28888/api/public/version     # 返回版本号，如 {"cur
 - 聊天数据全量 / 增量备份，可下载、可恢复（见下文「数据与备份」）
 - 聊天文件永不丢失、随时随地在线查看编辑：文件传输面板统一管理（搜索 / 批量下载 / 打包备份）；图片 / 文本 / PDF / 音视频在线预览，文本类与 Office（docx / xlsx / pptx）由内置同源编辑器在线编辑保存（「Office 编辑」开关/安装）；跨应用共享库一键入库、三端即时共享
 - 数据卷整卷备份 / 恢复 / 文件浏览（系统管理员）
-- 面板与应用镜像 v1.0.0：amd64 + arm64 双架构
+- 面板与应用镜像版本解耦（当前面板 1.2.1 / 应用 1.0.1）：amd64 + arm64 双架构
 - 面板状态（用户 / 应用 / AI 配置 / 回复记录 / 定时任务 / 会话 / 剪贴板索引）主存 SQLite（`zhiwei.sqlite`，1.1.0 起，见下文「数据与备份」）；回复记录、定时任务、AI 风格等同时镜像为 JSON 文件，便于查看与手工应急恢复
 - GitHub 反馈直报：配置 Token 后填写现象与截图即可创建 Issue，运行日志自动脱敏附带
 - 成员分三级：系统管理员 / 协作成员（可操作应用）/ 只读成员（仅看状态与日志）
@@ -433,10 +434,11 @@ AI 辅助、消息提醒等扩展能力仅对聊天类应用开放；浏览器�
 
 知微是**自托管的云上桌面**：面板（`zhiwei-panel`）与桌面应用镜像（`zhiwei-wechat`，微信 / QQ / Chromium 共用运行时）默认从 GHCR 拉取。国内 NAS 直连 `ghcr.io` 常超时或失败，新建应用时若面板拉不到应用镜像，就会提示「拉取应用镜像失败」。**从 1.0.0（覆盖更新）起面板已放宽回退**：拉取失败后会自动扫描本机，只要存在仓库名为 `zhiwei-wechat` 的镜像（不要求 GHCR 前缀、不要求 tag 完全一致），就按 精确引用 > 同版本号 > `latest` > 最高版本 > 任意 的顺序择一直接创建，无需再手动改名。
 
-- **先确保面板本身是最新版**（当前最新 `1.2.0`）：`docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.0` 后在你自己的部署目录 `docker compose up -d` 重建面板。
-- **拿到应用镜像的任一途径**：① 直连 GHCR：`docker pull ghcr.io/sunnymoremore/zhiwei-wechat:1.2.0`；② 用可达的镜像站 / 加速器把同一镜像拉到本机；③ 从其它机器 `docker save` / `docker load` 导入。只要本机有仓库名 `zhiwei-wechat` 的镜像，面板即可自动回退使用。
-- **想最稳妥命中精确引用**（可选）：`docker tag <你已下载到的 zhiwei-wechat 镜像ID> ghcr.io/sunnymoremore/zhiwei-wechat:1.2.0`，然后在应用卡片点「重试创建」。
-- 也可在 `.env` 设 `ZW_WECHAT_IMAGE`（完整引用，含 tag）或 `ZW_IMAGE_PREFIX` 指向你能连通的镜像源。
+- **先确保面板本身是最新版**（当前最新 `1.2.1`）：`docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.1` 后在你自己的部署目录 `docker compose up -d` 重建面板。
+- **在系统管理 →「镜像与网络」切换加速源**（1.2.1 起）：内置毫秒镜像 `ghcr.1ms.run` / SparkCR `ghcr.sparkcr.cn` 等实测可用的国内免费加速源，支持一键可达性检测、自定义镜像源前缀、应用镜像 tag（`ZW_WECHAT_TAG`，不再跟随面板版本）与面板出网代理，保存即生效。
+- **拿到应用镜像的任一途径**：① 直连 GHCR：`docker pull ghcr.io/sunnymoremore/zhiwei-wechat:latest`；② 用可达的镜像站 / 加速器把同一镜像拉到本机；③ 从其它机器 `docker save` / `docker load` 导入。只要本机有仓库名 `zhiwei-wechat` 的镜像，面板即可自动回退使用。
+- **想最稳妥命中精确引用**（可选）：`docker tag <你已下载到的 zhiwei-wechat 镜像ID> ghcr.io/sunnymoremore/zhiwei-wechat:latest`，然后在应用卡片点「重试创建」。
+- 也可在 `.env` 设 `ZW_WECHAT_IMAGE`（完整引用，含 tag）、`ZW_WECHAT_TAG` 或 `ZW_IMAGE_PREFIX` 指向你能连通的镜像源。
 - 若提示拉不到的是**面板自身镜像**，说明 `zhiwei-panel` 也要按上面任一途径预置到本机。arm64 机器请确保拉到的是 arm64 版。
 
 ## 忘记管理员密码（离线找回）
@@ -450,7 +452,7 @@ AI 辅助、消息提醒等扩展能力仅对聊天类应用开放；浏览器�
 
 ## 多架构支持
 
-面板镜像 `zhiwei-panel` 与应用镜像 `zhiwei-wechat`（微信 / QQ / Chromium 共用的桌面运行时）都发布为 **linux/amd64 与 linux/arm64 双架构**，并合并进同一个 `:1.0.0` / `:latest` 多架构清单。你**不必手动区分架构**：`docker pull` / `docker compose up -d` 会按宿主机 CPU 自动选取对应层，`docker-compose.yml` 里保持 `:latest`（或 `:1.0.0`）即可。
+面板镜像 `zhiwei-panel` 与应用镜像 `zhiwei-wechat`（微信 / QQ / Chromium 共用的桌面运行时）都发布为 **linux/amd64 与 linux/arm64 双架构**，并合并进同一个 `:1.2.1` / `:latest` 多架构清单。你**不必手动区分架构**：`docker pull` / `docker compose up -d` 会按宿主机 CPU 自动选取对应层，`docker-compose.yml` 里保持 `:latest`（或面板 `:1.2.1`、应用 `:latest`）即可。
 
 | 设备类型 | 架构 | 用法 |
 |---|---|---|

@@ -2,6 +2,30 @@
 
 本项目以首个公开版本开始记录变更；此前的内部迭代不再逐条列出。
 
+## [1.2.1] - 2026-12-27
+
+- **发布前回归修复（12-27）**：修复内置编辑器安装卡片缺少 `progress` 初值的类型错误、11 处前端格式偏差与 5 处新增裸 hex 颜色（改用既有 CSS 令牌），补齐 CI 全绿（Rust 405 项、前端 96 项、tsc / check:css / Biome / OpenAPI 漂移检查均通过）。
+
+- **修复：Word/Office 文件打不开——zip 条目名反斜杠被判 unsafe path（12-25）**：某些 Windows 打包软件在 docx/xlsx/pptx 的 zip 条目名里用 `\` 当路径分隔符（如 `word\theme/`、`word\_rels/`）。Word/WPS 宽容处理，但内置编辑器（ranuts/document）的 zip 读取器把含 `\` 的条目名判为 path-traversal 直接拒开，报「ZIP entry "word\theme/" contains an unsafe path」。`\`→`/` 为 1:1 字节替换，长度/偏移/CRC 均不变，新增 `zip_fix` 按 EOCD→central directory→local header 结构就地修补文件名字段（按结构定位不误伤压缩数据里的假 PK 签名，解析不一致即放弃保持原样）；`export-file` / `shared-file` 的 inline 路径对 Office 扩展名缓冲后规范化（≤100MB），下载路径与原文件字节不受影响。同时修复 inline 整包响应携带空 `content-length` 头导致 hyper 写响应断连的问题。补单元测试；NAS 端到端实测：肇事文件 inline 返回 19 条目无反斜杠、`word/document.xml` 可读，下载路径仍字节一致（原文件未动）。
+
+- **修复：Office 编辑器打不开——/editor/* 静态资源被 SPA 回退劫持（12-25）**：1.2.1 编辑器迁到数据卷后，`/editor/` 入口走 `editor_root()`，但其余 `/editor/*`（assets / web-apps / convert / 字体）仍靠 SPA 回退 `ServeDir(ZW_UI_DIR)` 命中容器内 `web-dist/editor/`——新镜像不再打包该目录，全部未命中被回退成 index.html（200 text/html），编辑器 module 脚本 MIME 不符直接崩溃、桥接握手永不就绪，界面报「编辑器初始化超时」且与网络无关。修复：`/editor/{*rest}` 显式 handler 从数据卷服务（axum `nest_service` 不允许通配前缀；剥前缀 + `..` 防穿越 + canonicalize 双侧校验 + mime_guess MIME），补回归测试断言 `/editor/editor.html` 返回编辑器内容而非 SPA index。
+
+- **体验：Office 编辑器打开提速与防超时（12-25）**：外网首次打开 Office 文件需现场下载约 10MB 编辑器引擎（wasm+字体），弱网下曾撞上 iframe 握手 60 秒上限报「编辑器初始化超时」。三管齐下：① 进文件面板 / 开启编辑器开关 / 安装完成时后台**预热**引擎资源（30 天长缓存，之后秒开）；② PWA Service Worker 对 `/sdkjs`、`/editor` 静态资源加 **StaleWhileRevalidate 运行时缓存**（`zw-editor-assets`，30 天/256 条），iOS 与微信/飞牛 WebView 的 HTTP 缓存不可靠时兜底，编辑器升级后后台自动刷新；③ 握手超时放宽到 5 分钟并在打开文案提示首次加载较慢。
+
+- **体验：应用镜像更新提示自动刷新（12-25）**：系统管理页此前只在进入页面时拉取一次 `/api/admin/apps/update-status`，新应用镜像发布或「镜像与网络」切换 tag 后必须手动刷新页面才出现「可升级」横幅；现每 30 秒静默刷新该状态（页面隐藏时跳过），无需刷新即可看到更新提示。
+
+- **修复：QQ 应用点「下载安装」进度闪一下就回「待安装」（应用镜像 1.0.1，12-25）**：`guest/app-ops.sh` 的 `install_qq` 在一条 `local` 语句里写 `work=/config/.zw-dl ... tmp="$work/qq.deb"`——bash 会先展开全部右值再赋值，`set -u` 下 `$work` 未绑定直接崩溃退出，状态文件从未生成（面板因此永远回到未安装）。改为分两行赋值；应用镜像发 `1.0.1`（双架构，基于 `1.0.0` 增量替换 `/zw/app-ops.sh`，不覆盖 `1.0.0`），gate 探针补充 `set -u` 冒烟防回归。
+
+- **修复：内置 Office 编辑器安装失败 + 安装进度条（12-25）**：`tar_read::extract_reader` 写出文件数据时已消费 `data_len` 字节，随后「跳过数据区」又按 `data_len+填充` 再跳一遍——第一个带数据的条目之后流错位、校验和必挂，报「不是有效的 tar 包（或文件已损坏）」，NAS 安装 431MB 静态资源必失败；改为只跳填充块并补多文件回归测试。又发现 Docker `/containers/{id}/archive?path=/public` 导出条目带 `public/` 前缀，解包多套一层导致 `editor.html` 缺失，新增 `extract_reader_strip` 剥离前缀并跳过前缀外条目（流对齐正确）。安装任务复用面板升级的逐层/字节聚合，新增 `progress` 字段与识别 Docker `error_detail`；前端卡片增加与升级同款百分比/MB/层数进度条。NAS 端到端实测安装成功（2960 个文件）。
+
+- **面板升级加镜像拉取进度条（12-24）**：升级/回滚请求同步拉镜像（几分钟）期间，新增 `GET /api/admin/panel/upgrade-progress` 供前端每秒轮询——按 Docker 拉取流事件聚合（层总数/已完成层、跨层字节进度、百分比与最近状态），「一键升级」「指定版本升级」「回滚稳定版」三处入口在拉取阶段都显示进度条与明细文案，拉完自动转入「等待面板重启」。
+- **内置 Office 编辑器持久化到数据卷（12-24）**：1.2.0 及以前编辑器装在容器内 `web-dist/editor`，面板升级重建容器即丢失、需重新下载 431MB；1.2.1 起安装目录改为数据卷 `dirname(PANEL_DATA)/editor`（`ZW_EDITOR_DIR` 可覆盖），升级 / 容器重建均保留。存量安装升级后自动从旧位置本地迁移（进程内单飞 + 与安装互斥，拷贝远快于重新下载）；`/editor` 与 `/sdkjs` 静态服务路由同步切换，`editor_status` 返回新增 `migrating` 字段。
+
+- **系统管理新增「镜像与网络」配置（12-24）**：应用镜像拉取由 Docker 守护进程直连镜像源执行（面板无法对单次拉取挂代理），国内网络不稳的正解是换镜像源——新增 `GET/POST /api/admin/image-config` + `POST /api/admin/image-config/check`，管理界面可配置**镜像源前缀**（默认官方 GHCR，预设实测可用的国内免费加速源：毫秒镜像 `ghcr.1ms.run` / SparkCR `ghcr.sparkcr.cn`，亦支持自定义）、**应用镜像 tag**、**面板出网代理**（仅版本检查/源探测使用），带一键可达性检测（HEAD manifest，区分 可拉取/源上不存在/不可达）。配置持久化（`/data/image-registry.json`）、保存即生效（`set_wechat_image` 内存覆盖）、启动时自动应用。
+- **面板与应用镜像版本解耦（12-24）**：应用镜像 tag 不再跟随面板 `ZW_VERSION`（原 `resolve_wechat_image` 在 latest 时强制 pin 面板版本）——面板与应用各自独立发版（如 panel 1.2.1 只改面板无需重发 wechat 镜像）。解析链：配置（前缀+tag）> env `ZW_WECHAT_IMAGE`/`ZW_WECHAT_TAG` > 内置默认 `ghcr.io/sunnymoremore/zhiwei-wechat:latest`；compose 模板同步改为 `${ZW_WECHAT_TAG:-latest}`。出网代理应用于版本检查（release.rs）与 registry 探测（docker_image.rs probe/fetch）的 reqwest 客户端。
+- （实测 12-24）**国内免费加速源验证**：NAS 实测 `ghcr.1ms.run`、`ghcr.sparkcr.cn` 可完整拉取本面板镜像（digest 与 GHCR 官方一致 `sha256:87559163…`，SparkCR 热缓存秒级、毫秒镜像冷缓存约 3 分钟），DaoCloud `ghcr.m.daocloud.io` 因白名单未收录拒绝；预设已内置前两者。Docker `registry-mirrors` 只对 docker.io 生效、无法加速 ghcr.io，因此采用「镜像名域名替换」方案。GHCR 已清理 8 个垃圾 tag（1.2.0-snapshot×3、dev-65ec6ff×3、1.0.1-tmp×2），仅保留正式版。
+- **修复：可达性检测对第三方加速源全误报「不可达」（12-24）**：`registry_auth` 此前只对 docker.io / ghcr.io 取匿名 token，其余主机不带 token 直接请求，而毫秒镜像/SparkCR 的 manifest 接口要求 Bearer token（各源 token 端点还不固定：毫秒在 `/openapi/v1/auth/token`、SparkCR service 为 `sparkcr`）。改为按 Docker registry 规范请求 `/v2/` 解析 `WWW-Authenticate` 的 realm/service 动态取 token，免认证源（dockerproxy.net）匿名直连；实测毫秒 835ms / SparkCR 317ms 均报 `ok` 且 digest 与官方一致。
+
 ## [1.2.0] - 2026-12-23
 
 - **多端抢占改为确认制（12-23）**：同一应用仍只在一处显示桌面（单链接机制不变），但新页面打开前先查询当前 viewer 列表——有「别人」在看时弹窗列出（用户名/设备/已打开时长/已冻结旧窗口数），由用户点「在这里显示（接管）」才连接；「暂不打开」则本页停留在提示卡、不踢对方。预检完成前 iframe 保持 about:blank（否则首帧就带桌面地址连上去，变成「先踢人再弹窗」），预检失败自动回退旧行为（连接时服务端按单链接接管）。同时修复 Rust 移植遗漏：VNC 接管时补调 `pilot::mark_superseded`，被接管的旧页面 3s 轮询即可收到 superseded，正常显示「已在别处打开」冻结提示卡并可一键重连（此前旧页面只能冻在最后一帧、重连被 409）。新增 `GET /api/apps/{id}/pilot/viewers`，`remote_viewers` 登记补充设备标签与打开时间。

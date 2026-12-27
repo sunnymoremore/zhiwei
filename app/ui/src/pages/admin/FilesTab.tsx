@@ -173,7 +173,10 @@ export function FilesTab() {
     try {
       await api.rebuildApp(id);
       const r = await api.sharedConfig();
-      setCfg(r); setDir(r.dir); setIso(r.isolation); setRo(r.ro);
+      setCfg(r);
+      setDir(r.dir);
+      setIso(r.isolation);
+      setRo(r.ro);
       if (!r.apps.find((a) => a.id === id)?.sharedMounted) throw new Error('重建后仍未检测到 /shared 挂载');
       toast(`「${name}」已挂载`, 'ok');
     } catch (e: any) {
@@ -195,13 +198,21 @@ export function FilesTab() {
       try {
         const r = await api.sharedConfig();
         const mountedNow = r.apps.filter((a) => a.sharedMounted).length;
-        if (mountedNow > done) { done = mountedNow; setBatch(`正在挂载 ${Math.min(done, pend.length)}/${pend.length}…`); }
-      } catch { /* 面板瞬时不可达，下轮再查 */ }
+        if (mountedNow > done) {
+          done = mountedNow;
+          setBatch(`正在挂载 ${Math.min(done, pend.length)}/${pend.length}…`);
+        }
+      } catch {
+        /* 面板瞬时不可达，下轮再查 */
+      }
     }, 4000);
     try {
       const res = await api.rebuildAllApps();
       const r = await api.sharedConfig();
-      setCfg(r); setDir(r.dir); setIso(r.isolation); setRo(r.ro);
+      setCfg(r);
+      setDir(r.dir);
+      setIso(r.isolation);
+      setRo(r.ro);
       const failNote = res.failed.length ? `，失败 ${res.failed.length} 个（详见应用日志）` : '';
       toast(`批量挂载完成：成功 ${res.ok.length}/${res.total}${failNote}`, res.failed.length ? 'error' : 'ok');
     } catch (e: any) {
@@ -316,12 +327,7 @@ export function FilesTab() {
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexShrink: 0 }}>
               {!a.sharedMounted && batch === null && (
-                <button
-                  type="button"
-                  className="btn btn-small"
-                  disabled={!!perBusy[a.id]}
-                  onClick={() => void mountOne(a.id, a.name)}
-                >
+                <button type="button" className="btn btn-small" disabled={!!perBusy[a.id]} onClick={() => void mountOne(a.id, a.name)}>
                   {perBusy[a.id] ? '挂载中…' : '挂载'}
                 </button>
               )}

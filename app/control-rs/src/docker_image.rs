@@ -158,13 +158,79 @@ async fn registry_auth(client: &reqwest::Client, ref_: &ImageRef) -> Result<(Str
                 Err(_) => return Err(ManifestProbe::Unreachable),
             }
         }
-        _ => {}
+        _ => {
+            // 其他第三方源（ghcr.1ms.run / ghcr.sparkcr.cn / ghcr.dockerproxy.net 等）：
+            // 按 Docker registry 规范先打 /v2/ 拿 WWW-Authenticate，从 realm/service 动态取
+            // 匿名拉取 token（各加速源的 token 端点并不固定在 <host>/token，写死会全 401）；
+            // 免认证源（如 dockerproxy.net 直接 200）则不带 token 匿名请求。
+            let resp = match client
+                .get(format!("https://{}/v2/", ref_.registry))
+                .timeout(Duration::from_secs(8))
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(_) => return Err(ManifestProbe::Unreachable),
+            };
+            let www_auth = resp
+                .headers()
+                .get(reqwest::header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            if www_auth.is_empty() {
+                return Ok((host, String::new()));
+            }
+            if !www_auth.starts_with("Bearer") {
+                return Err(ManifestProbe::Unreachable);
+            }
+            let realm = match bearer_field(&www_auth, "realm") {
+                Some(r) => r,
+                None => return Err(ManifestProbe::Unreachable),
+            };
+            let mut url = format!("{}?scope=repository:{}:pull", realm, ref_.repo);
+            if let Some(service) = bearer_field(&www_auth, "service") {
+                url.push_str(&format!("&service={service}"));
+            }
+            match client.get(&url).timeout(Duration::from_secs(8)).send().await {
+                Ok(r) => {
+                    if let Ok(j) = r.json::<serde_json::Value>().await {
+                        token = j
+                            .get("token")
+                            .or_else(|| j.get("access_token"))
+                            .and_then(|t| t.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                    }
+                }
+                Err(_) => return Err(ManifestProbe::Unreachable),
+            }
+        }
     }
     Ok((host, token))
 }
 
+/// 从 `WWW-Authenticate: Bearer realm="…",service="…"` 头里取指定字段值。
+fn bearer_field(header: &str, key: &str) -> Option<String> {
+    for part in header.split(',') {
+        let Some((left, value)) = part.trim().split_once('=') else {
+            continue;
+        };
+        // 左侧可能带 scheme 前缀（`Bearer realm="…"`），取最后一个空白分隔词作为字段名
+        let field = left.trim().split_whitespace().last().unwrap_or("");
+        if field == key {
+            let v = value.trim().trim_matches('"');
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
 async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
-    let client = reqwest::Client::new();
+    // 走「镜像与网络」配置的出网代理（系统管理可配；仅面板自身请求）。
+    let client = crate::image_registry::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(12)));
     let (host, token) = match registry_auth(&client, ref_).await {
         Ok(v) => v,
         Err(p) => return p,
@@ -191,11 +257,19 @@ async fn probe_manifest(ref_: &ImageRef) -> ManifestProbe {
     }
 }
 
+/// 「镜像与网络」配置页可达性检测入口：解析引用串 → 探测 manifest（Ok=可拉取）。
+pub async fn probe_ref_str(ref_str: &str) -> ManifestProbe {
+    match parse_image_ref(ref_str) {
+        Some(r) => probe_manifest(&r).await,
+        None => ManifestProbe::Missing,
+    }
+}
+
 /// GET 指定 tag 的 manifest，返回顶层 digest +（多架构 index 时）各平台子 manifest 的 digest。
 /// 用于「是否有新版本」判定：本地 repo_digests 常记录平台子 manifest digest，而 HEAD 只拿得到
 /// 顶层 index digest，二者直接比较会永远不等 → 假阳性。取回子 digest 后按「命中任一」判定即修正。
 async fn fetch_manifest_digests(ref_: &ImageRef) -> Result<(String, Vec<String>), ManifestProbe> {
-    let client = reqwest::Client::new();
+    let client = crate::image_registry::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(12)));
     let (host, token) = registry_auth(&client, ref_).await?;
     let url = format!("https://{}/v2/{}/manifests/{}", host, ref_.repo, ref_.tag);
     let mut req = client.get(&url).timeout(Duration::from_secs(8)).header("accept", MANIFEST_ACCEPT);
@@ -681,6 +755,16 @@ mod tests {
     // WECHAT_IMAGE 是进程级全局：两个 fallback_latest_ref_* 测试并行写同一全局会互相串扰
     // （一个设 1.2.3、一个设 latest 交错时，前者读到 latest 得到 None → 假失败）。串行化它们。
     static WECHAT_IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn bearer_field_parses_realm_and_service() {
+        let h = r#"Bearer realm="https://auth.example.com/token",service="ghcr.1ms.run""#;
+        assert_eq!(bearer_field(h, "realm").as_deref(), Some("https://auth.example.com/token"));
+        assert_eq!(bearer_field(h, "service").as_deref(), Some("ghcr.1ms.run"));
+        assert_eq!(bearer_field(h, "scope"), None);
+        assert_eq!(bearer_field("Basic realm=\"x\"", "realm").as_deref(), Some("x"));
+        assert_eq!(bearer_field("", "realm"), None);
+    }
 
     #[test]
     fn parse_image_ref_basic() {
