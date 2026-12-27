@@ -26,6 +26,8 @@
 - **同一分支承载两份源码，但两份产物不必同版发布**：面板修 bug 只打面板 tag，不重烘约 3GB 的 guest 镜像；guest 升级 Chromium / 烘入新运行依赖（如 1.1.0 的 sing-box）只打 `guest-*` tag，面板版本不动。
 - **兼容矩阵**：新面板必须兼容上一版 guest（新能力在 guest 缺依赖时优雅降级，例如 GitHub 出口在 guest 1.0.1 上自动直连），新 guest 也必须兼容旧面板。升级顺序无强依赖，先升哪个都安全。
 - **guest 独立热修**：仅在需要脱离面板版本线维护 guest 时，从对应 tag 切 `guest/a.b.x` 分支，修完打 `guest-a.b.(c+1)` 并合回当前开发分支。
+- **分支命名只随面板版本（定稿）**：分支名 = 面板版本（如 `v1.3.0`），**不**随 guest 升版改名（否决 `v1.3.0-guest1.1.0` 式命名）——guest 在一个版本线内可能连续滚动多个小版本，每次改名都会牵动 PR/CI/协作者本地分支；且 `guest-a.b.c` tag 已把「guest 版本 ↔ 源码状态」精确锚定，无需把 guest 版本重复编码进分支名。guest 升版流程：改 `guest/VERSION` → 提交 → 打 `guest-a.b.c` tag → 发 `zhiwei-wechat:a.b.c(-snapshot)` 镜像，全程不动分支名。
+- **guest 升版节奏**：guest 按自身节奏走独立 semver——新增运行依赖 / 新应用支持 → minor；修 bug / 替换二进制 → patch；与面板版本号无任何联动。
 
 ## snapshot（预发布）规则
 
@@ -37,6 +39,16 @@
   - **指定版本升级**：关于页「指定版本升级」入口（或 `POST /api/admin/panel/upgrade` body `{"target": "1.2.0-snapshot.2"}`）可显式指定任意更高 tag——用于从正式版首次引导到 snapshot。版本保护（拒绝降级 / 重复升级）对快照同样生效：`1.2.0 → 1.2.0-snapshot` 会被拒绝（降级），`1.2.0-snapshot.1 → 1.2.0-snapshot.2` 放行。
 - **GitHub Release**：正式版发正式 Release；snapshot 可发 `prerelease` 标记的 Release（或只推镜像不发 Release，按需）。
 - **镜像构建**：snapshot 镜像 `APP_VERSION=1.2.0-snapshot.2` 由构建参数注入，多架构清单只合并到 `x.y.z-snapshot[.N]`，**绝不合并进 `latest` / `x.y.z`**。
+
+### guest（应用镜像）snapshot 流程
+
+- **先 snapshot 后转正**：guest 新版一律先只推 `zhiwei-wechat:a.b.c-snapshot[.N]`（多架构，可反复覆盖），不动 `a.b.c` / `latest`；在 NAS 实机验证通过后，才推 `a.b.c` + `latest` 正式 tag 并更新 README / RELEASE 口径（转正无需重新构建——同一 digest 直接别名推送）。
+- **面板检查更新永不报告 snapshot 版本的 guest**（机制保证，无需开关）：
+  - 面板对 guest 的更新检查是「**当前锁定 tag 的 digest 比较**」（`docker_image.rs::check_remote_image_newer`），不做 tag 枚举——锁定哪个 tag 就只比哪个 tag 的 manifest digest，snapshot tag 根本不进入视野；
+  - 做 tag 枚举的只有 panel 侧检查（`release.rs::check_for_update`），它只查 `zhiwei-panel` 仓库且 `pick_best_stable` 排除一切 prerelease；
+  - 因此：正式版用户锁 `1.0.1` → 只会看到 1.0.1 的 digest 变化；手动锁 `1.1.0-snapshot` → 只跟随该 snapshot，都不会被其它 snapshot 打扰。
+- **手动升级到 snapshot**：系统管理 → 运维 → 镜像与网络 → 「应用镜像 tag」填 `a.b.c-snapshot` 保存（即刻生效、持久化）→ 应用卡片「升级应用」（或新建应用）按新 tag 拉取重建；回退同理把 tag 改回正式版。tag 校验允许字母数字与 `. _ -`，snapshot 形态直接可用。
+- **迭代序号**：同一 guest 版本反复修补时递增 `a.b.c-snapshot.N`（可覆盖推送）；`docker_image.rs` 的本地回退、面板升级历史等机制对 snapshot tag 无特殊处理，行为与正式 tag 一致。
 
 ## 命令速查（以 1.2.0 为例）
 

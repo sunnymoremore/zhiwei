@@ -139,7 +139,7 @@ export function ImageNetworkSection() {
             DEFAULT_PREFIX + '（留空 = 官方源）',
             'registry[/命名空间]，不要带 http(s)://；官方源留空即可',
           )}
-          {field('应用镜像 tag', 'wechatTag', 'latest（默认）', '与面板版本独立：面板升级不牵动应用镜像，反之亦然；一般保持 latest', true)}
+          {field('应用镜像 tag', 'wechatTag', 'latest（默认）', '与面板版本独立：面板升级不牵动应用镜像，反之亦然；一般保持 latest。可填 snapshot tag（如 1.1.0-snapshot）手动升级预发布版本——检查更新按 digest 对比，不会主动报告 snapshot', true)}
           {field(
             '面板出网代理',
             'httpProxy',
