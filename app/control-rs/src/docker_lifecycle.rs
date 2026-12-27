@@ -1,7 +1,7 @@
 //! 容器生命周期（对齐 Node `instances/docker/lifecycle.ts`）：
 //! 重建/启停/升级/删除、孤儿卷与残留容器、设备身份重置。
 
-use super::docker_image::{ensure_image, pull_image};
+use super::docker_image::{ensure_image, ensure_image_ref, instance_image, pull_image_for};
 use super::docker_provision::*;
 use super::docker_shared::*;
 use crate::apps::AppRecord;
@@ -51,8 +51,16 @@ async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), Strin
             return restart_in_place(&inst, ov).await;
         }
     }
+    // 目标镜像：keep_image 重建沿用容器具名引用；否则单应用独立 tag 或全局锁定 tag。
+    let target_image = image_override.clone().unwrap_or_else(|| instance_image(&inst));
     if image_override.is_none() {
-        ensure_image(Some(&inst.id)).await?;
+        // 独立 tag 应用按自身引用确保镜像（不走全局本地回退，避免改写全局镜像选择）
+        let has_own_tag = inst.image_tag.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false);
+        if has_own_tag {
+            ensure_image_ref(&target_image, Some(&inst.id)).await?;
+        } else {
+            ensure_image(Some(&inst.id)).await?;
+        }
     }
     if let Some(_info) = &existing {
         // 重建前快照旧容器日志
@@ -68,7 +76,7 @@ async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), Strin
             .await;
         invalidate_inspect(&inst.container_name);
     }
-    ensure_instance_volume(&inst, image_override.as_deref().unwrap_or(&wechat_image())).await?;
+    ensure_instance_volume(&inst, image_override.as_deref().unwrap_or(&target_image)).await?;
     let vids = video_devices();
     let dris = if enable_gpu() { dri_devices() } else { Vec::new() };
     let mut binds = vec![format!("{}:/config", inst.volume_name)];
@@ -78,7 +86,7 @@ async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), Strin
         } else {
             shared_dir()
         };
-        match ensure_shared_dir(&shared_host, image_override.as_deref().unwrap_or(&wechat_image())).await {
+        match ensure_shared_dir(&shared_host, image_override.as_deref().unwrap_or(&target_image)).await {
             Ok(_) => binds.push(format!("{shared_host}:/shared{}", if shared_ro() { ":ro" } else { "" })),
             Err(e) => {
                 // 成因定位修正：预备失败绝不静默 bind——明确配置错误入日志（面板可见），跳过挂载。
@@ -148,7 +156,7 @@ async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), Strin
         bollard::models::NetworkingConfig { endpoints_config: Some(endpoints) }
     });
     let config = ContainerCreateBody {
-        image: Some(image_override.clone().unwrap_or_else(wechat_image)),
+        image: Some(target_image),
         hostname: Some(realistic_hostname(&inst.id)),
         env: Some(env_list(&inst)),
         exposed_ports: Some(vec!["3000/tcp".into()]),
@@ -254,9 +262,10 @@ pub async fn ensure_running(inst: &AppRecord) -> Result<(), String> {
 
 // ---------- 升级（拉最新镜像后重建；对齐 upgradeInstance 的诚实上报） ----------
 pub async fn upgrade_instance(inst: &AppRecord, skip_pull: bool) -> Result<(), String> {
+    let target = instance_image(inst);
     let mut pull_err: Option<String> = None;
     if !skip_pull {
-        if let Err(e) = pull_image().await {
+        if let Err(e) = pull_image_for(&target).await {
             pull_err = Some(e.clone());
             tracing::warn!("升级时拉取镜像失败，改用本地镜像重建: {e}");
         }
@@ -270,7 +279,7 @@ pub async fn upgrade_instance(inst: &AppRecord, skip_pull: bool) -> Result<(), S
     if let Some(err) = &pull_err {
         if !before.is_empty() {
             let target = docker()
-                .inspect_image(&wechat_image(), None::<bollard::query_parameters::InspectImageOptions>)
+                .inspect_image(&target, None::<bollard::query_parameters::InspectImageOptions>)
                 .await
                 .ok()
                 .and_then(|i| i.id)

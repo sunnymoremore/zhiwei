@@ -97,6 +97,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
   const [upgradingAll, setUpgradingAll] = useState(false);
   const [upgProgress, setUpgProgress] = useState(''); // one-click upgrade progress text ("2/5 · upgrading xxx...")
   const [verOpen, setVerOpen] = useState(false); // 指定版本升级（应用镜像 tag）展开态
+  const [tagInst, setTagInst] = useState<AppWithStatus | null>(null); // 单应用「指定镜像升级」对话框目标
   const [verTag, setVerTag] = useState('');
   const [verBusy, setVerBusy] = useState(false);
   const pollingRef = useRef(false); // prevent load()-restored polling from coexisting with manually started polling
@@ -275,29 +276,33 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
     await load();
   };
 
+  // Single-app upgrade: async backend task (image pull can take minutes); poll upgradingIds until the id disappears,
+  // instead of blocking synchronously and getting cut off by the reverse proxy into a false failure (observed in the old version).
+  const pollUpgradeSingle = async (id: string) => {
+    for (let i = 0; i < 400; i++) {
+      await new Promise((res) => setTimeout(res, 3000));
+      try {
+        const s = await api.upgradeStatus();
+        if (!s.upgradingIds.includes(id)) {
+          // When done, conclude based on whether the app is still outdated (failure details live in panel logs)
+          if (s.outdatedIds.includes(id)) toast('升级未完成，请查看「面板日志」', 'error');
+          else toast('已升级并重启', 'ok');
+          break;
+        }
+      } catch {
+        /* Panel briefly unreachable; keep polling */
+      }
+    }
+  };
+
   const lifecycle = async (inst: AppWithStatus, kind: 'stop' | 'restart' | 'upgrade') => {
     const label = kind === 'stop' ? '停止中…' : kind === 'upgrade' ? '升级中…' : '重启中…';
     setAct(inst.id, label);
     try {
       if (kind === 'upgrade') {
-        // Upgrading is an async backend task (image pull can take minutes): after triggering, poll upgradingIds until done,
-        // instead of blocking synchronously and getting cut off by the reverse proxy into a false failure (observed in the old version).
         await api.upgradeApp(inst.id);
         toast('已开始升级：拉取最新镜像并重建（后台进行）…', 'info');
-        for (let i = 0; i < 400; i++) {
-          await new Promise((res) => setTimeout(res, 3000));
-          try {
-            const s = await api.upgradeStatus();
-            if (!s.upgradingIds.includes(inst.id)) {
-              // When done, conclude based on whether apps are still outdated (failure details live in panel logs)
-              if (s.outdatedIds.includes(inst.id)) toast('升级未完成，请查看「面板日志」', 'error');
-              else toast('已升级到最新镜像并重启', 'ok');
-              break;
-            }
-          } catch {
-            /* Panel briefly unreachable; keep polling */
-          }
-        }
+        await pollUpgradeSingle(inst.id);
       } else {
         await (kind === 'stop' ? api.stopApp(inst.id) : api.restartApp(inst.id));
         toast(kind === 'stop' ? '已停止' : '已重启', 'ok');
@@ -559,6 +564,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
                         onStop={() => lifecycle(inst, 'stop')}
                         onRestart={() => lifecycle(inst, 'restart')}
                         onUpgrade={() => lifecycle(inst, 'upgrade')}
+                        onUpgradeTag={() => setTagInst(inst)}
                         onRebuild={() => rebuild(inst)}
                         onRename={() => setRenameInst(inst)}
                         onLaunch={() => setLaunchInst(inst)}
@@ -885,6 +891,18 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
           }}
         />
       )}
+      {tagInst && (
+        <UpgradeTagDialog
+          inst={tagInst}
+          onClose={() => setTagInst(null)}
+          onDone={async (tag, id) => {
+            setTagInst(null);
+            toast(tag ? `已开始升级到镜像 ${tag}（后台进行）…` : '已回归全局镜像 tag，升级已开始…', 'info');
+            await pollUpgradeSingle(id);
+            await load();
+          }}
+        />
+      )}
       {launchInst && (
         <EditLaunch
           inst={launchInst}
@@ -930,4 +948,4 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
   );
 }
 
-import { RenameInstance, RenameUser, ResetPassword, InstanceSecurity, DeleteInstance, EditLaunch } from './adminDialogs.js';
+import { RenameInstance, RenameUser, ResetPassword, InstanceSecurity, DeleteInstance, EditLaunch, UpgradeTagDialog } from './adminDialogs.js';

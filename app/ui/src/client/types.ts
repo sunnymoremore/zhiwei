@@ -121,6 +121,7 @@ export interface PanelApp {
   memHardLimitMB?: number;
   nightRestart?: { enabled?: boolean; stopAt?: string; startAt?: string };
   customLaunch?: string; // in-container launch command for custom apps
+  imageTag?: string; // per-app image tag override (set = use prefix:this-tag; empty = follow global wechat tag)
 }
 export interface MemQuota {
   soft: number | null;

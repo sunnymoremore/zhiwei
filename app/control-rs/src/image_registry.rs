@@ -74,7 +74,7 @@ fn validate_prefix(p: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_tag(t: &str) -> Result<(), String> {
+pub fn validate_tag(t: &str) -> Result<(), String> {
     if t.is_empty() {
         return Ok(());
     }

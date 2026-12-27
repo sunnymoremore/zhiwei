@@ -60,6 +60,10 @@ pub struct AppRecord {
     pub create_error_hint: Option<String>,
     #[serde(rename = "createErrorAt", default, skip_serializing_if = "Option::is_none")]
     pub create_error_at: Option<String>,
+    /// 单应用独立镜像 tag：设置后该应用按「全局镜像前缀:此 tag」拉取重建，不跟随全局「应用镜像 tag」；
+    /// None / 空 = 回归跟随全局。用于预发布版本（snapshot）灰度到单个应用实测。
+    #[serde(rename = "imageTag", default, skip_serializing_if = "Option::is_none")]
+    pub image_tag: Option<String>,
 }
 
 /// 应用能力清单（对齐 Node APP_FEATURES / appHasFeature）：app 级菜单按类型开门，
@@ -101,6 +105,7 @@ impl AppRecord {
             "memHardLimitMB": self.mem_hard_limit_mb,
             "nightRestart": self.night_restart,
             "customLaunch": self.custom_launch,
+            "imageTag": self.image_tag,
         })
     }
 }
@@ -233,6 +238,7 @@ impl AppStore {
             create_error: None,
             create_error_hint: None,
             create_error_at: None,
+            image_tag: None,
         };
         self.apps.write().unwrap().push(app.clone());
         // 授权成员（对齐 createApp 的 allowedUserIds 循环）。
@@ -318,6 +324,16 @@ impl AppStore {
     }
 
     /// 对齐 setInstanceNightRestart：HH:MM 校验、stop != start。
+    /// 单应用独立镜像 tag：Some(非空) 指定（validate_tag 校验），Some("") / None 清除回归全局。
+    pub fn set_image_tag(&self, id: &str, tag: Option<&str>) -> ApiResult<serde_json::Value> {
+        let tag = tag.map(str::trim).unwrap_or("");
+        crate::image_registry::validate_tag(tag).map_err(ApiError::BadRequest)?;
+        self.mut_one(id, |app| {
+            app.image_tag = if tag.is_empty() { None } else { Some(tag.to_string()) };
+            Ok(app.public_view())
+        })
+    }
+
     /// 记录/清除创建失败原因（对齐 Node repo.apps.setCreateError）。
     /// Some((error, hint)) 写入；None 清除。at 字段随写入刷新。
     pub fn set_create_error(&self, id: &str, v: Option<(&str, &str)>) -> ApiResult<()> {

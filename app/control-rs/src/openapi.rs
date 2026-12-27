@@ -50,6 +50,7 @@ struct AppView {
     mem_soft_limit_mb: Option<f64>,
     mem_hard_limit_mb: Option<f64>,
     custom_launch: Option<String>,
+    image_tag: Option<String>,
 }
 /// 应用列表响应。
 #[derive(ToSchema)]

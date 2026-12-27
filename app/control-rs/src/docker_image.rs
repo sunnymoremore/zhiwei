@@ -395,6 +395,11 @@ pub fn image_pull_progress() -> Option<PullProgress> {
 static PULL_INFLIGHT: Mutex<Option<Arc<tokio::sync::Mutex<()>>>> = Mutex::new(None);
 
 pub async fn pull_image() -> Result<(), String> {
+    pull_image_for(&wechat_image()).await
+}
+
+/// 指定镜像引用的拉取（单应用独立 tag 升级用）：与全局拉取共用并发合并与进度超时机制。
+pub async fn pull_image_for(image: &str) -> Result<(), String> {
     // 并发合并：只允许一个真实拉取，其余等它结束后返回
     let lock = {
         let mut guard = PULL_INFLIGHT.lock().unwrap();
@@ -402,11 +407,11 @@ pub async fn pull_image() -> Result<(), String> {
         entry.clone()
     };
     let _g = lock.lock().await;
-    do_pull_image().await
+    do_pull_image(image).await
 }
 
-async fn do_pull_image() -> Result<(), String> {
-    let image = wechat_image();
+async fn do_pull_image(image: &str) -> Result<(), String> {
+    let image = image.to_string();
     let stall = Duration::from_millis(pull_stall_ms());
     let state = Arc::new(Mutex::new(PullState {
         image: image.clone(),
@@ -652,6 +657,54 @@ pub async fn app_image_behind(container_name: &str, latest_id: Option<&str>) -> 
     let Some(info) = inspect_container(container_name).await else { return false };
     let Some(cur) = info.image.clone().filter(|s| !s.is_empty()) else { return false };
     cur != latest
+}
+
+/// 应用是否"镜像落后"（按指定镜像引用判定）：容器镜像 ≠ 该引用在本地解析出的镜像 id。
+/// 引用本地不存在时返回 false（无从判定；拉取失败会在升级路径上报错）。
+pub async fn app_image_behind_ref(container_name: &str, image_ref: &str) -> bool {
+    let expected = docker()
+        .inspect_image(image_ref, None::<InspectImageOptions>)
+        .await
+        .ok()
+        .and_then(|i| i.id.clone())
+        .filter(|s| !s.is_empty());
+    app_image_behind(container_name, expected.as_deref()).await
+}
+
+// ---------- 单应用独立镜像 tag（app.imageTag） ----------
+/// 单应用生效镜像：应用设置了独立 `imageTag` → 全局引用替换 tag；否则跟随全局锁定 tag。
+pub fn instance_image(inst: &crate::apps::AppRecord) -> String {
+    let tag = inst.image_tag.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    match tag {
+        Some(t) => image_with_tag(&wechat_image(), t),
+        None => wechat_image(),
+    }
+}
+
+/// 在镜像引用 base 上替换 tag（跳过 registry 端口冒号：`host:port/repo:tag` 的 tag 冒号在最后一个 `/` 之后）。
+fn image_with_tag(base: &str, tag: &str) -> String {
+    match base.rfind(':') {
+        Some(i) if i > base.rfind('/').unwrap_or(0) => format!("{}:{tag}", &base[..i]),
+        _ => format!("{base}:{tag}"),
+    }
+}
+
+/// ensureImage 的指定引用版（单应用独立 tag 用）：本地缺失时拉取。
+/// 不走全局的本地回退兜底（那会改写全局镜像选择，污染其他应用）。
+pub async fn ensure_image_ref(image: &str, inst_id: Option<&str>) -> Result<(), String> {
+    if docker().inspect_image(image, None::<InspectImageOptions>).await.is_ok() {
+        return Ok(());
+    }
+    journal::append_panel("INFO", &format!("本地无应用镜像 {image}，开始拉取（首次较慢）…"));
+    if let Some(id) = inst_id {
+        journal::append_instance(id, &format!("本地没有应用镜像，开始拉取 {image}（约 1~2GB，首次较慢）"));
+    }
+    let t0 = Instant::now();
+    pull_image_for(image).await.map_err(|e| {
+        let msg = provision_pull_error(&e, image);
+        journal::append_panel("ERROR", &format!("应用镜像拉取失败 {image}（耗时 {}s）：{msg}", t0.elapsed().as_secs()));
+        msg
+    })
 }
 
 // ---------- 应用镜像版本（CI label / 短 id；5 分钟缓存） ----------
@@ -1020,6 +1073,19 @@ mod tests {
         assert!(!config_digest_matches("sha256:localaaa", &["sha256:otherbbb".to_string()]));
         assert!(!config_digest_matches("sha256:localaaa", &[]));
         assert!(!config_digest_matches("", &["sha256:otherbbb".to_string()]));
+    }
+
+    // ---------- image_with_tag（单应用独立 tag 替换） ----------
+
+    #[test]
+    fn image_with_tag_replaces_trailing_tag() {
+        assert_eq!(image_with_tag("ghcr.io/acme/zhiwei-wechat:1.0.1", "1.1.0-snapshot"), "ghcr.io/acme/zhiwei-wechat:1.1.0-snapshot");
+        assert_eq!(image_with_tag("ghcr.1ms.run/acme/zhiwei-wechat:latest", "dev-1"), "ghcr.1ms.run/acme/zhiwei-wechat:dev-1");
+        // registry 带端口：tag 冒号在最后一个 / 之后，端口冒号不能被误伤
+        assert_eq!(image_with_tag("192.168.1.5:5000/acme/zhiwei-wechat:1.0.1", "latest"), "192.168.1.5:5000/acme/zhiwei-wechat:latest");
+        // 无 tag 的引用：追加
+        assert_eq!(image_with_tag("ghcr.io/acme/zhiwei-wechat", "1.0.1"), "ghcr.io/acme/zhiwei-wechat:1.0.1");
+        assert_eq!(image_with_tag("192.168.1.5:5000/zhiwei-wechat", "1.0.1"), "192.168.1.5:5000/zhiwei-wechat:1.0.1");
     }
 
     // ---------- provision_pull_error 文案 ----------

@@ -42,13 +42,13 @@
 
 ### guest（应用镜像）snapshot 流程
 
-- **先 snapshot 后转正**：guest 新版一律先只推 `zhiwei-wechat:a.b.c-snapshot[.N]`（多架构，可反复覆盖），不动 `a.b.c` / `latest`；在 NAS 实机验证通过后，才推 `a.b.c` + `latest` 正式 tag 并更新 README / RELEASE 口径（转正无需重新构建——同一 digest 直接别名推送）。
+- **面板 snapshot 镜像**：开发分支期间由 `release.yml` 手动触发产出（`version` 输入填 `x.y.z-snapshot`），仅推 `:V`/`:V-amd64`/`:V-arm64`，不触碰 `latest` 与正式 tag；用户在「关于」页手动填目标版本升级。guest 新版一律先只推 `zhiwei-wechat:a.b.c-snapshot[.N]`（多架构，可反复覆盖），不动 `a.b.c` / `latest`；在 NAS 实机验证通过后，才推 `a.b.c` + `latest` 正式 tag 并更新 README / RELEASE 口径（转正无需重新构建——同一 digest 直接别名推送）。
 - **`latest` 语义**：`zhiwei-wechat:latest` 永远只指向最近一个**已验证**的正式版（当前 `1.0.1`）——snapshot 验证窗口期内，新部署与 `latest` 用户不会被带到未验证版本。实例教训：guest 1.1.0 开发期曾提前推过 `1.1.0` + `latest`（与 snapshot 同 digest），2026-12-27 已按本规则删除，待 NAS 实测通过后重发。
 - **面板检查更新永不报告 snapshot 版本的 guest**（机制保证，无需开关）：
   - 面板对 guest 的更新检查是「**当前锁定 tag 的 digest 比较**」（`docker_image.rs::check_remote_image_newer`），不做 tag 枚举——锁定哪个 tag 就只比哪个 tag 的 manifest digest，snapshot tag 根本不进入视野；
   - 做 tag 枚举的只有 panel 侧检查（`release.rs::check_for_update`），它只查 `zhiwei-panel` 仓库且 `pick_best_stable` 排除一切 prerelease；
   - 因此：正式版用户锁 `1.0.1` → 只会看到 1.0.1 的 digest 变化；手动锁 `1.1.0-snapshot` → 只跟随该 snapshot，都不会被其它 snapshot 打扰。
-- **手动升级到 snapshot**：系统管理 → 应用页 → 「指定版本升级」填 `a.b.c-snapshot` 确认（自动保存 tag → 拉取 → 全部应用重建，聊天记录保留）；也可在 运维 → 镜像与网络 → 「应用镜像 tag」手填保存后对应用「升级应用」。回退同理改回正式版本号再升级。tag 校验允许字母数字与 `. _ -`，snapshot 形态直接可用。
+- **手动升级到 snapshot**：全量切换走 系统管理 → 应用页 → 「指定版本升级」填 `a.b.c-snapshot` 确认（自动保存全局 tag → 拉取 → 全部应用重建，聊天记录保留）；**灰度实测**可对单个应用「指定镜像升级…」填 `a.b.c-snapshot`（仅该应用按独立 tag 重建，其他应用不动），实测通过后再全量切换。也可在 运维 → 镜像与网络 → 「应用镜像 tag」手填保存后对应用「升级应用」。tag 校验允许字母数字与 `. _ -`，snapshot 形态直接可用。
 - **迭代序号**：同一 guest 版本反复修补时递增 `a.b.c-snapshot.N`（可覆盖推送）；`docker_image.rs` 的本地回退、面板升级历史等机制对 snapshot tag 无特殊处理，行为与正式 tag 一致。
 
 ## 命令速查（以 1.2.0 为例）

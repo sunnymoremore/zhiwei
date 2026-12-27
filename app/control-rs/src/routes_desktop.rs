@@ -1077,6 +1077,7 @@ mod tests {
             create_error: None,
             create_error_hint: None,
             create_error_at: None,
+            image_tag: None,
         };
         // 保存现场，测完恢复（共享配置是全局态，不动 env，只动内存覆盖）
         let saved = crate::docker_shared::shared_cfg_override();

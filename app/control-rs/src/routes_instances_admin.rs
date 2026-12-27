@@ -275,7 +275,29 @@ pub async fn begin_provisioning(s: &Arc<AppState>, inst: &crate::apps::AppRecord
 }
 
 // ---------- POST /api/admin/apps/{id}/pull-update （后台升级） ----------
-pub async fn pull_update(State(s): State<Arc<AppState>>, _admin: AdminUser, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+pub async fn pull_update(
+    State(s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Path(id): Path<String>,
+    body: Option<Json<serde_json::Value>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let inst = find_app(&s, &id)?;
+    // 可选 body.tag：非空 = 给该应用设置独立镜像 tag（validate_tag 校验）；
+    // 空串 = 清除独立 tag 回归全局；缺省/无 tag 键 = 不动，仅按当前生效镜像升级。
+    if let Some(tag) = body.and_then(|Json(v)| v.get("tag").and_then(|t| t.as_str()).map(String::from)) {
+        let tag = tag.trim().to_string();
+        if tag != inst.image_tag.as_deref().unwrap_or("") {
+            s.apps.set_image_tag(&id, Some(&tag))?;
+            let prev = inst.image_tag.clone().unwrap_or_else(|| "跟随全局".into());
+            if tag.is_empty() {
+                journal::append_instance(&id, &format!("清除独立镜像 tag（原 {prev}），回归全局应用镜像 tag"));
+                journal::append_panel("INFO", &format!("应用「{}」(id={id}) 清除独立镜像 tag（原 {prev}）", inst.name));
+            } else {
+                journal::append_instance(&id, &format!("设置独立镜像 tag：{tag}（原 {prev}）"));
+                journal::append_panel("INFO", &format!("应用「{}」(id={id}) 设置独立镜像 tag：{tag}（原 {prev}）", inst.name));
+            }
+        }
+    }
     let inst = find_app(&s, &id)?;
     if s.upgrade_all_state.read().unwrap().running {
         return Err(ApiError::ApiError409("「一键升级全部应用」进行中，请等它完成".into()));
@@ -309,11 +331,13 @@ pub async fn update_status(State(s): State<Arc<AppState>>, _admin: AdminUser) ->
     let mut apps = Vec::new();
     let mut outdated_ids: Vec<String> = Vec::new();
     for inst in &list {
-        let outdated = docker_image::app_image_behind(&inst.container_name, latest.as_deref()).await;
+        // 独立 tag 应用按其自身镜像引用比较，其余按全局锁定 tag 比较
+        let img = docker_image::instance_image(inst);
+        let outdated = docker_image::app_image_behind_ref(&inst.container_name, &img).await;
         if outdated {
             outdated_ids.push(inst.id.clone());
         }
-        apps.push(json!({ "id": inst.id, "name": inst.name, "outdated": outdated }));
+        apps.push(json!({ "id": inst.id, "name": inst.name, "outdated": outdated, "imageTag": inst.image_tag }));
     }
     let upgrade_all = s.upgrade_all_state.read().unwrap().clone();
     let upgrading_ids: Vec<String> = s.upgrading_ids.lock().await.iter().cloned().collect();
@@ -357,23 +381,16 @@ pub async fn update_all(State(s): State<Arc<AppState>>, _admin: AdminUser) -> Ap
 }
 
 async fn run_upgrade_all(s: &Arc<AppState>) -> Result<(), ()> {
-    // ① 共享拉取（失败不致命）
+    // ① 共享拉取全局镜像（失败不致命；独立 tag 应用随后按各自 tag 再拉）
     if docker_image::pull_image().await.is_err() {
         journal::append_panel("WARN", "一键升级：拉取镜像失败，改用本地镜像重建");
     }
-    // ② 拉取后判定过期列表
-    let latest = match docker_image::latest_instance_image_id().await {
-        Some(v) => v,
-        None => {
-            journal::append_panel("ERROR", "一键升级：本地尚无应用镜像且拉取失败，无法继续");
-            *s.upgrade_all_state.write().unwrap() = UpgradeAllState::default();
-            return Ok(());
-        }
-    };
-    let mut outdated = Vec::new();
+    // ② 按各应用生效镜像判定过期（独立 tag 应用按其自身 tag 比较）
+    let mut outdated: Vec<(crate::apps::AppRecord, String)> = Vec::new();
     for inst in s.apps.list() {
-        if docker_image::app_image_behind(&inst.container_name, Some(&latest)).await {
-            outdated.push(inst);
+        let img = docker_image::instance_image(&inst);
+        if docker_image::app_image_behind_ref(&inst.container_name, &img).await {
+            outdated.push((inst, img));
         }
     }
     let total = outdated.len();
@@ -386,10 +403,16 @@ async fn run_upgrade_all(s: &Arc<AppState>) -> Result<(), ()> {
     // ③ 逐个重建（共享拉取已做，跳过单独 pull）
     let mut done = 0usize;
     let mut failed = 0usize;
-    for inst in outdated {
+    for (inst, img) in outdated {
         s.upgrade_all_state.write().unwrap().phase = format!("升级「{}」…", inst.name);
         s.upgrading_ids.lock().await.insert(inst.id.clone());
         journal::append_panel("INFO", &format!("一键升级应用「{}」(id={})…", inst.name, inst.id));
+        // 独立 tag 应用先补拉自身镜像（全局共享拉取不覆盖它）
+        if inst.image_tag.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false)
+            && docker_image::pull_image_for(&img).await.is_err()
+        {
+            journal::append_panel("WARN", &format!("一键升级：拉取 {img} 失败，改用本地镜像重建"));
+        }
         if docker_lifecycle::upgrade_instance(&inst, true).await.is_err() {
             failed += 1;
             journal::append_panel("ERROR", &format!("一键升级应用「{}」(id={}) 失败", inst.name, inst.id));

@@ -156,7 +156,12 @@ const appsApi = {
       method: 'POST',
     }),
   // Single-app upgrade: async (the backend registers it and returns immediately); poll upgradeStatus().upgradingIds until the id disappears.
-  upgradeApp: (id: string) => sendRequest<{ ok: boolean; started: boolean }>(`/api/admin/apps/${id}/pull-update`, { method: 'POST' }),
+  // tag 传 undefined = 不动 tag 仅升级；传字符串（含空串）= 设置/清除该应用的独立镜像 tag 后升级。
+  upgradeApp: (id: string, tag?: string) =>
+    sendRequest<{ ok: boolean; started: boolean }>(`/api/admin/apps/${id}/pull-update`, {
+      method: 'POST',
+      ...(tag !== undefined ? { body: JSON.stringify({ tag }) } : {}),
+    }),
   // App image upgrade status (which apps lag behind the latest local image, whether the remote has a newer version, per-app and batch upgrade progress).
   upgradeStatus: () =>
     sendRequest<{

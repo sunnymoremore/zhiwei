@@ -2219,6 +2219,7 @@ export interface components {
             custom_launch?: string | null;
             icon?: string | null;
             id: string;
+            image_tag?: string | null;
             kind: string;
             /** Format: double */
             mem_hard_limit_mb?: number | null;

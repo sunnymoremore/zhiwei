@@ -48,6 +48,52 @@ export function EditLaunch({ inst, onClose, onDone }: { inst: AppWithStatus; onC
   );
 }
 
+// 单应用「指定镜像升级」：给该应用设置独立镜像 tag（空 = 清除回归全局）后仅升级这一个应用；
+// snapshot（如 1.1.0-snapshot）可先灰度到单个应用实测，其他应用不受影响。
+export function UpgradeTagDialog({ inst, onClose, onDone }: { inst: AppWithStatus; onClose: () => void; onDone: (tag: string, id: string) => void }) {
+  const [tag, setTag] = useState(inst.imageTag || '');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr('');
+    setBusy(true);
+    try {
+      const t = tag.trim();
+      await api.upgradeApp(inst.id, t);
+      onDone(t, inst.id);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal onClose={onClose} form={{ onSubmit: submit }}>
+      <h2>指定镜像升级「{inst.name}」</h2>
+      <input
+        className="input"
+        placeholder="镜像 tag（留空 = 回归全局）"
+        value={tag}
+        onChange={(e) => setTag(e.target.value)}
+        style={{ fontFamily: 'ui-monospace, monospace' }}
+      />
+      <p className="app-card-note">
+        独立 tag 仅作用于该应用：填正式版本号或 snapshot（如 1.1.0-snapshot）灰度实测；留空提交 = 清除独立 tag，回归全局「应用镜像 tag」。聊天记录保留。
+      </p>
+      {err && <div className="error">{err}</div>}
+      <div className="modal-actions">
+        <button type="button" className="btn" onClick={onClose}>
+          取消
+        </button>
+        <button type="submit" className="btn btn-primary" disabled={busy}>
+          {busy ? '处理中…' : '升级'}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 export function RenameInstance({ inst, onClose, onDone }: { inst: AppWithStatus; onClose: () => void; onDone: () => void }) {
   const [name, setName] = useState(inst.name);
   const [err, setErr] = useState('');

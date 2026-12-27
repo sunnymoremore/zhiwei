@@ -16,6 +16,7 @@ export function InstanceAdminCard({
   onStop,
   onRestart,
   onUpgrade,
+  onUpgradeTag,
   onRename,
   onLaunch,
   onAssign,
@@ -37,6 +38,7 @@ export function InstanceAdminCard({
   onStop: () => void;
   onRestart: () => void;
   onUpgrade: () => void;
+  onUpgradeTag: () => void;
   onRename: () => void;
   onLaunch?: () => void;
   onAssign: () => void;
@@ -92,6 +94,12 @@ export function InstanceAdminCard({
       title: '拉取最新镜像并重建（保留聊天记录）',
       onClick: onUpgrade,
       badge: outdated ? <span className="tag tag-warn">可升级</span> : undefined,
+    },
+    {
+      label: '指定镜像升级…',
+      title: '给该应用单独指定镜像 tag 并升级（如 1.1.0-snapshot 灰度实测；留空 = 回归全局 tag）',
+      onClick: onUpgradeTag,
+      badge: inst.imageTag ? <span className="tag tag-muted">{inst.imageTag}</span> : undefined,
     },
     ...(inst.mountDrift || inst.rebuildHint
       ? [
@@ -152,6 +160,11 @@ export function InstanceAdminCard({
                 title={isImgRelease ? '该应用当前运行的镜像版本' : '本地自构建镜像（无发布版本号，显示镜像短 id）'}
               >
                 镜像 {isImgRelease ? `v${inst.imageVersion}` : inst.imageVersion.slice(0, 8)}
+              </span>
+            )}
+            {inst.imageTag && (
+              <span className="tag tag-muted" title="该应用使用独立镜像 tag，不跟随全局「应用镜像 tag」；在菜单「指定镜像升级…」留空即可回归全局">
+                独立 {inst.imageTag}
               </span>
             )}
             {outdated && !acting && (
