@@ -15,6 +15,12 @@ export function fmtDate(ms: number): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+/** 独立镜像 tag 与当前镜像版本一致时，卡片只显示「独立 <tag>」，避免重复显示「镜像 v<version>」。 */
+export function imageTagMatchesVersion(imageVersion?: string | null, imageTag?: string | null): boolean {
+  if (!imageVersion || !imageTag) return false;
+  return imageTag.trim().replace(/^v/, '') === imageVersion.trim().replace(/^v/, '');
+}
+
 export const MenuIcon = (
   <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
     <path d="M4 6h16M4 12h16M4 18h16" />

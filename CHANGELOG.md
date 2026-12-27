@@ -7,7 +7,7 @@
 ### 面板（zhiwei-panel 1.3.0，分支 `v1.3.0-guest1.1.0`，未正式发版）
 
 - **修复 GitHub 等应用启动期 401 白页**：guest nginx `auth_basic` 生成晚于容器启动、KasmVNC 6900 未就绪时，上游会回 nginx 默认 `401 Unauthorized nginx/1.22.1`；面板会话已是鉴权边界，现 `/remote/{id}` 普通 HTTP 代理把上游 401 统一转为「应用启动中，正在自动刷新」友好页（2.5s 自动重试、最多 20 次后给手动重试按钮，子资源回 503 纯文本），不再暴露裸 401 让用户反复点「打开」。补单测。
-- **修复 snapshot 应用版本号显示（Config.Image 优先）**：`1.1.0-snapshot` 镜像 label `org.opencontainers.image.version` 仍是 `1.1.0`，卡片此前显示 `v1.1.0` 误以为正式版；后端 `instance_image_version` 改为从容器 `.Config.Image`（创建时的具名镜像引用）优先解析 semver/prerelease，顶层 `.Image` 只是 image ID（`sha256:...`）无法取 tag，自构建镜像/`latest`/image id 才回退 label 与短 id；前端版本正则同步支持 prerelease。补单测 `version_from_container_prefers_config_image_over_image_id`。
+- **修复 snapshot 应用版本号显示（Config.Image 优先）**：`1.1.0-snapshot` 镜像 label `org.opencontainers.image.version` 仍是 `1.1.0`，卡片此前显示 `v1.1.0` 误以为正式版；后端 `instance_image_version` 改为从容器 `.Config.Image`（创建时的具名镜像引用）优先解析 semver/prerelease，顶层 `.Image` 只是 image ID（`sha256:...`）无法取 tag，自构建镜像/`latest`/image id 才回退 label 与短 id；前端版本正则同步支持 prerelease。补单测 `version_from_container_prefers_config_image_over_image_id`。独立 tag 与镜像版本一致时（如 `1.1.0-snapshot`），卡片只显示「独立 1.1.0-snapshot」，不再重复显示「镜像 v1.1.0-snapshot」；补 2 项单测。
 - **创建应用「下载安装」进度交互优化**：文案明确「下载安装中、请勿重复创建」，有 `totalMB` 时进度条显示确定性百分比，否则用不确定滑动条；创建 toast 同步提示进度见应用卡片，避免误以为没开始而反复重试。
 - **运维页移除「应用镜像 tag」配置**：应用镜像 tag 统一收敛到「系统管理 → 应用页」的「指定版本升级」与单应用「指定镜像升级…」，运维 → 镜像与网络只保留镜像源前缀与出网代理；后端字段兼容保留，隐藏字段不再向用户暴露。
 

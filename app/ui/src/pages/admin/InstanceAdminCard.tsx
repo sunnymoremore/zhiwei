@@ -2,7 +2,7 @@
 import { api, appPreset, createProgressText, type AppWithStatus } from '../../client';
 import { InstanceIcon } from '../../AppGlyph';
 import { GridName, PenMark, RowMenu, type RowMenuItem, StateWord } from '../../widgets';
-import { BUSY_PHASES } from '../adminUtils.js';
+import { BUSY_PHASES, imageTagMatchesVersion } from '../adminUtils.js';
 
 export function InstanceAdminCard({
   inst,
@@ -89,6 +89,9 @@ export function InstanceAdminCard({
   else sub = '还没安装';
 
   const isImgRelease = !!inst.imageVersion && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(inst.imageVersion);
+  // 独立 tag 与当前镜像版本一致时（如 1.1.0-snapshot），「独立 <tag>」已含确切版本，
+  // 不再重复显示「镜像 v<version>」；仅当两者不同（如 latest vs 1.0.1）才同时展示。
+  const tagMatchesImageVersion = imageTagMatchesVersion(inst.imageVersion, inst.imageTag);
   const menuItems: RowMenuItem[] = [
     { group: '运维' },
     ...(!offline && profile.needsInstall
@@ -159,7 +162,7 @@ export function InstanceAdminCard({
           <GridName name={inst.name} className="app-card-name" />
           <div className="app-card-tags">
             <span>{profile.label}</span>
-            {inst.imageVersion && (
+            {inst.imageVersion && !tagMatchesImageVersion && (
               <span
                 className="tag tag-muted"
                 title={isImgRelease ? '该应用当前运行的镜像版本' : '本地自构建镜像（无发布版本号，显示镜像短 id）'}
@@ -168,7 +171,14 @@ export function InstanceAdminCard({
               </span>
             )}
             {inst.imageTag && (
-              <span className="tag tag-muted" title="该应用使用独立镜像 tag，不跟随全局镜像设置；在菜单「指定镜像升级…」留空即可回归全局">
+              <span
+                className="tag tag-muted"
+                title={
+                  tagMatchesImageVersion
+                    ? '该应用使用独立镜像 tag（即当前运行的镜像版本），不跟随全局镜像设置；在菜单「指定镜像升级…」留空即可回归全局'
+                    : '该应用使用独立镜像 tag，不跟随全局镜像设置；在菜单「指定镜像升级…」留空即可回归全局'
+                }
+              >
                 独立 {inst.imageTag}
               </span>
             )}
