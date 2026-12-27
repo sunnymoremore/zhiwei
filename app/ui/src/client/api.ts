@@ -17,6 +17,9 @@ import {
   type CommunityLinks,
   type CreatedIssue,
   type FeedbackCategory,
+  type GithubAccountCommands,
+  type GithubPublicAccount,
+  type GithubProxyConfig,
   type GithubFeedbackConfig,
   type GlobalModelsConfig,
   type LearnStyleResult,
@@ -643,9 +646,27 @@ const aiApi = {
     }),
 };
 
+// ---------- GitHub 应用设置（出口代理 + 账号保险库，adminOnly） ----------
+const githubApi = {
+  githubProxyGet: (id: string) => sendRequest<GithubProxyConfig>(`/api/apps/${id}/github/proxy`),
+  githubProxySave: (id: string, patch: Partial<GithubProxyConfig>) =>
+    sendRequest<GithubProxyConfig>(`/api/apps/${id}/github/proxy`, { method: 'PUT', body: JSON.stringify(patch) }),
+  githubAccountsList: (id: string) => sendRequest<{ accounts: GithubPublicAccount[] }>(`/api/apps/${id}/github/accounts`),
+  githubAccountCreate: (id: string, body: Record<string, unknown>) =>
+    sendRequest<GithubPublicAccount>(`/api/apps/${id}/github/accounts`, { method: 'POST', body: JSON.stringify(body) }),
+  githubAccountUpdate: (id: string, aid: string, body: Record<string, unknown>) =>
+    sendRequest<GithubPublicAccount>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  githubAccountDelete: (id: string, aid: string) =>
+    sendRequest<{ ok: boolean }>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'DELETE' }),
+  githubAccountActivate: (id: string, aid: string) =>
+    sendRequest<GithubPublicAccount>(`/api/apps/${id}/github/accounts/${aid}/activate`, { method: 'POST' }),
+  githubAccountCommands: (id: string, aid: string) => sendRequest<GithubAccountCommands>(`/api/apps/${id}/github/accounts/${aid}/commands`),
+};
+
 export const api = {
   ...sessionApi,
   ...appsApi,
+  ...githubApi,
   ...feedbackApi,
   ...filesApi,
   ...pilotApi,

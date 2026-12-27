@@ -358,7 +358,7 @@ curl http://localhost:28888/api/public/version     # 返回版本号，如 {"cur
 - 聊天数据全量 / 增量备份，可下载、可恢复（见下文「数据与备份」）
 - 聊天文件永不丢失、随时随地在线查看编辑：文件传输面板统一管理（搜索 / 批量下载 / 打包备份）；图片 / 文本 / PDF / 音视频在线预览，文本类与 Office（docx / xlsx / pptx）由内置同源编辑器在线编辑保存（「Office 编辑」开关/安装）；跨应用共享库一键入库、三端即时共享
 - 数据卷整卷备份 / 恢复 / 文件浏览（系统管理员）
-- 面板与应用镜像版本解耦（当前面板 1.2.1 / 应用 1.0.1）：amd64 + arm64 双架构
+- 面板与应用镜像版本解耦（当前面板 1.2.1 / 应用 1.1.0）：amd64 + arm64 双架构；两产物可独立升级与回滚，双向兼容旧版（详见 `RELEASE.md` 兼容矩阵）
 - 面板状态（用户 / 应用 / AI 配置 / 回复记录 / 定时任务 / 会话 / 剪贴板索引）主存 SQLite（`zhiwei.sqlite`，1.1.0 起，见下文「数据与备份」）；回复记录、定时任务、AI 风格等同时镜像为 JSON 文件，便于查看与手工应急恢复
 - GitHub 反馈直报：配置 Token 后填写现象与截图即可创建 Issue，运行日志自动脱敏附带
 - 成员分三级：系统管理员 / 协作成员（可操作应用）/ 只读成员（仅看状态与日志）
@@ -452,7 +452,7 @@ AI 辅助、消息提醒等扩展能力仅对聊天类应用开放；浏览器�
 
 ## 多架构支持
 
-面板镜像 `zhiwei-panel` 与应用镜像 `zhiwei-wechat`（微信 / QQ / Chromium 共用的桌面运行时）都发布为 **linux/amd64 与 linux/arm64 双架构**，并合并进同一个 `:1.2.1` / `:latest` 多架构清单。你**不必手动区分架构**：`docker pull` / `docker compose up -d` 会按宿主机 CPU 自动选取对应层，`docker-compose.yml` 里保持 `:latest`（或面板 `:1.2.1`、应用 `:latest`）即可。
+面板镜像 `zhiwei-panel` 与应用镜像 `zhiwei-wechat`（微信 / QQ / Chromium / GitHub 共用的桌面运行时）都发布为 **linux/amd64 与 linux/arm64 双架构**，各自合并进自己的版本 tag 与 `:latest` 多架构清单（应用镜像当前 `1.1.0`，对应 `guest-1.1.0` tag；面板当前 `1.2.1`）。你**不必手动区分架构**：`docker pull` / `docker compose up -d` 会按宿主机 CPU 自动选取对应层，`docker-compose.yml` 里保持 `:latest`（或面板 `:1.2.1`、应用 `:1.1.0`）即可。两份产物版本互不跟随：想复现部署可分别 pin `ZW_VERSION` 与 `ZW_WECHAT_TAG`。
 
 | 设备类型 | 架构 | 用法 |
 |---|---|---|

@@ -3,6 +3,7 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { api, type AppFeature } from '../../client';
 import { AiSettings } from '../desktop/AiSettings';
+import { GithubSettings } from '../desktop/GithubSettings';
 import { IcCheck, IcSettings, IcClose } from '../../glyphs';
 import type { useAiReply } from './useAiReply';
 import type { useScheduled } from './useScheduled';
@@ -11,7 +12,7 @@ import type { useAiAlerts } from '../../useAiAlerts';
 
 type AiState = ReturnType<typeof useAiReply>;
 type SchedState = ReturnType<typeof useScheduled>;
-type Tab = 'notify' | 'ai' | 'link' | 'sched';
+type Tab = 'notify' | 'ai' | 'link' | 'sched' | 'github';
 type FeatureTab = 'notify' | 'ai' | 'sched' | 'link';
 type AdaptiveState = {
   enabled: boolean;
@@ -146,10 +147,22 @@ export function SettingsPanel(props: {
           </span>
           <span className="settings-head-text">
             <span className="settings-head-title">
-              {settingsTab === 'notify' ? '通知设置' : settingsTab === 'link' ? '链接快开' : '智能自动化'}
+              {settingsTab === 'notify'
+                ? '通知设置'
+                : settingsTab === 'link'
+                  ? '链接快开'
+                  : settingsTab === 'github'
+                    ? 'GitHub 设置'
+                    : '智能自动化'}
             </span>
             <span className="settings-head-sub">
-              {settingsTab === 'notify' ? '未读提醒与自适应' : settingsTab === 'link' ? '识别聊天里的链接并快速打开' : 'AI 辅助 · 定时发送'}
+              {settingsTab === 'notify'
+                ? '未读提醒与自适应'
+                : settingsTab === 'link'
+                  ? '识别聊天里的链接并快速打开'
+                  : settingsTab === 'github'
+                    ? '自有出口与账号保险库'
+                    : 'AI 辅助 · 定时发送'}
             </span>
           </span>
         </div>
@@ -392,6 +405,8 @@ export function SettingsPanel(props: {
           </div>
         </div>
       )}
+
+      {settingsTab === 'github' && isAdmin && <GithubSettings id={id} isAdmin={isAdmin} toast={toast} />}
 
       {settingsTab === 'notify' && has('notify') && (
         <div className="settings-panel">

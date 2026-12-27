@@ -1,4 +1,5 @@
-# 知微应用镜像：微信 / QQ / Chromium 共用的桌面运行时。
+# 知微应用镜像：微信 / QQ / Chromium / GitHub 共用的桌面运行时。
+# 版本锚点在 guest/VERSION，与面板 VERSION 独立演进（自 1.2.1 起两产物版本解耦）。
 # 基底是 linuxserver 的 KasmVNC（Debian bookworm）：自带 openbox、nginx、kclient 与 s6 编排；
 # KasmVNC 用官方发布包替换基底里的旧编译版。客户端应用不在构建期下载，
 # 由面板点击安装后解压到数据卷 /config（见 /zw/wechat-ops.sh、/zw/app-ops.sh）。
@@ -28,13 +29,18 @@ ARG CHROMIUM_VERSION=154.0.8037.57-1~deb12u1
 ARG KASMVNC_VERSION=1.5.2
 ARG KASMVNC_SHA256_AMD64=5f4bfda43e89178782eac37ae463b1d95d16ac5e45da8b7989ec75404e764993
 ARG KASMVNC_SHA256_ARM64=b847429cbcf95736fdd5c3be682eea38cae4d689f012eec9c2d5f221b175d1c2
+# GitHub 应用 per-instance 出口内核（sing-box，仅绑容器回环，final=direct）。
+# 与 PoC 一致的 1.14.11；双架构包按 SHA256 校验，升级须同步改版本与校验值。
+ARG SING_BOX_VERSION=1.14.11
+ARG SING_BOX_SHA256_AMD64=4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec
+ARG SING_BOX_SHA256_ARM64=ec4d676f4f92b6f75065eb9b8e5ea9a3f4181d0624ba1517b5bebd4409bf4182
 ARG TARGETARCH
 # 语义化版本由 CI 注入；供 OCI 元数据与"面板版本 API"使用。
 ARG APP_VERSION=dev
 
 # OCI 元数据：docker inspect / cosign 追溯用。
 LABEL org.opencontainers.image.title="zhiwei-wechat" \
-      org.opencontainers.image.description="Zhiwei desktop runtime (WeChat/QQ/Chromium on KasmVNC)" \
+      org.opencontainers.image.description="Zhiwei desktop runtime (WeChat/QQ/Chromium/GitHub on KasmVNC)" \
       org.opencontainers.image.vendor="sunnymoremore" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${APP_VERSION}" \
@@ -125,8 +131,26 @@ RUN set -eux; \
     # 不再 apt-get clean / rm -rf /var/lib/apt/lists —— 这些路径现在是 BuildKit
     # 的持久 cache 卷；清了下次重构建又要重下重解，反而丢掉 cache mount 的收益。
 
+# 第 4 层：烘入 sing-box（GitHub 应用 per-instance 出口内核）。
+# CGO disabled，二进制仅动态链接 libc，libcronet.so 无需随包安装；下载走构建期代理 ARG。
+RUN set -eux; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      amd64) ssha="${SING_BOX_SHA256_AMD64}" ;; \
+      arm64) ssha="${SING_BOX_SHA256_ARM64}" ;; \
+      *) echo "不支持的架构：$arch" >&2; exit 1 ;; \
+    esac; \
+    sb="/tmp/sing-box-${SING_BOX_VERSION}-linux-${arch}.tar.gz"; \
+    curl -fsSL --retry 3 -o "$sb" \
+      "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-${arch}.tar.gz"; \
+    echo "${ssha}  ${sb}" | sha256sum -c -; \
+    tar -xzf "$sb" -C /tmp "sing-box-${SING_BOX_VERSION}-linux-${arch}/sing-box"; \
+    install -m 755 "/tmp/sing-box-${SING_BOX_VERSION}-linux-${arch}/sing-box" /usr/local/bin/sing-box; \
+    rm -rf "$sb" "/tmp/sing-box-${SING_BOX_VERSION}-linux-${arch}"; \
+    sing-box version | grep -q "$SING_BOX_VERSION"
+
 # 运行时脚本一次拷入；字体目录在会话 HOME=/config（数据卷）下，由 autostart 启动时创建。
-COPY webview-tune.mjs runtime-tune.mjs wechat-ops.sh app-ops.sh app-catalog.sh ops-common.sh bridge-svc.py tree-probe.py kasm-guard.sh /zw/
+COPY webview-tune.mjs runtime-tune.mjs wechat-ops.sh app-ops.sh app-catalog.sh ops-common.sh bridge-svc.py tree-probe.py kasm-guard.sh zw-github-proxy-gen.sh /zw/
 COPY boot-tasks /defaults/autostart
 COPY desktop-session.sh /defaults/startwm.sh
 COPY host-identity.sh /custom-cont-init.d/00-host-identity
@@ -139,6 +163,7 @@ COPY screen-guard.sh /custom-cont-init.d/03-screen-guard
 # 兜住剪贴板 getType() 抛错；客户端实现变了就构建失败，不会悄悄失效。
 RUN chmod 644 /zw/app-catalog.sh /zw/ops-common.sh; \
     chmod 755 /zw/wechat-ops.sh /zw/app-ops.sh /zw/bridge-svc.py /zw/tree-probe.py \
+          /zw/zw-github-proxy-gen.sh \
           /defaults/autostart /defaults/startwm.sh \
           /custom-cont-init.d/00-host-identity /custom-cont-init.d/01-boot-sync \
           /custom-cont-init.d/02-boot-apps /custom-cont-init.d/03-screen-guard; \

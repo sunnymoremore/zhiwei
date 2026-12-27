@@ -22,6 +22,8 @@ pub struct AppState {
     pub ai_settings: AiSettings,
     /// app 级 AI 配置（auto-reply config + scheduled 任务）。
     pub ai_app: Arc<AppAiConfig>,
+    /// GitHub 应用 per-instance 配置（出口代理 + 账号保险库）。
+    pub github: Arc<crate::github_config::GithubConfig>,
     /// 自动回复审计历史（P6b-3a）。
     pub ai_history: crate::ai_history::AiHistory,
     /// 风格样本 / 学习说话风格（P6b-3a）。
@@ -108,7 +110,11 @@ impl AppState {
         users.bootstrap_admin(&config.admin_user, &config.admin_password).map_err(|e| e.to_string())?;
         let apps = AppStore::load(registry.clone()).map_err(|e| e.to_string())?;
         let ai_settings = AiSettings::new(registry.clone());
-        let ai_app = Arc::new(AppAiConfig::new(registry, config.scheduled_file()).map_err(|e| e.to_string())?);
+        let ai_app = Arc::new(AppAiConfig::new(registry.clone(), config.scheduled_file()).map_err(|e| e.to_string())?);
+        let github = Arc::new(crate::github_config::GithubConfig::new(registry.clone()));
+        if !cfg!(test) {
+            crate::registry::set_global(registry);
+        }
         let (ai_history, ai_style) = build_ai_stores(config, ai_app.clone());
         // 持久层后端（ZW_STORE 缺省 json）。sqlite 打开失败要显式报错，
         // 不允许静默退化成 json——那会让「以为在用数据库、其实在用文件」这种状态无人察觉。
@@ -120,6 +126,7 @@ impl AppState {
             apps,
             ai_settings,
             ai_app,
+            github,
             ai_history,
             ai_style,
             store,
@@ -137,13 +144,14 @@ impl AppState {
         let registry = users.shared_registry();
         let ai_settings = AiSettings::new(registry.clone());
         let ai_app = Arc::new(
-            AppAiConfig::new(registry, std::env::temp_dir().join("zhiwei-scheduled.zw.json"))
+            AppAiConfig::new(registry.clone(), std::env::temp_dir().join("zhiwei-scheduled.zw.json"))
                 .unwrap_or_else(|_| AppAiConfig::new(users.shared_registry(), std::env::temp_dir().join("zhiwei-scheduled.zw.json")).unwrap()),
         );
+        let github = Arc::new(crate::github_config::GithubConfig::new(registry));
         let cfg = Config::with_data_dir(std::env::temp_dir().join(format!("zw-state-{}-{}", std::process::id(), unique_state_seq())));
         let (ai_history, ai_style) = build_ai_stores(&cfg, ai_app.clone());
         Self {
-            sessions, users, apps, ai_settings, ai_app, ai_history, ai_style,
+            sessions, users, apps, ai_settings, ai_app, github, ai_history, ai_style,
             store: std::sync::Arc::new(crate::store::json::JsonDocStore::new(cfg.data_dir.clone())),
             login_guard: LoginGuard::default(), session_days,
             log_file: std::env::temp_dir().join("zhiwei-panel.zw.log"),

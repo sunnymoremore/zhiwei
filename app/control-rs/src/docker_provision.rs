@@ -39,6 +39,9 @@ pub fn env_list(inst: &AppRecord) -> Vec<String> {
     env.push(format!("ZW_SPOOF_OS={}", if spoof_os() { "1" } else { "0" }));
     env.push(format!("QT_LINUX_ACCESSIBILITY_ALWAYS_ON={}", if a11y_tree() { "1" } else { "0" }));
     env.push(format!("ZW_APP_TYPE={}", inst.kind()));
+    // GitHub 应用 per-instance 出口（P1）：从全局 registry 读该实例的 githubProxy，
+    // 覆盖创建/重建/自愈/升级全部容器创建路径，无需改 env_list 签名。
+    env.extend(crate::github_config::GithubConfig::proxy_env(inst.kind(), &inst.id));
     if inst.kind() == "custom" && inst.custom_launch.as_deref().map(|s| !s.is_empty()).unwrap_or(false) {
         env.push(format!("ZW_CUSTOM_LAUNCH={}", inst.custom_launch.clone().unwrap_or_default()));
     }

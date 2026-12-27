@@ -137,6 +137,51 @@ link_shared_to_desktop() {
   ln -sfn /shared /config/Desktop/Shared 2>/dev/null || true
 }
 
+# ---------- GitHub 应用 per-instance 出口（sing-box，仅绑容器回环） ----------
+# 核心进程解耦：sing-box 不在 / 起不来 / 配置非法时一律只记日志并让 Chromium 直连，
+# 绝不让非核心依赖拖垮桌面（对照 KasmVNC 黑屏死循环的历史教训）。
+start_github_proxy() {
+  [ "$APP_TYPE" = "github" ] || return 0
+  if [ "${ZW_PROXY_ENABLED:-0}" != "1" ]; then
+    unset ZW_GITHUB_PROXY
+    zw_app_def "$APP_TYPE"
+    return 0
+  fi
+  if ! command -v sing-box >/dev/null 2>&1; then
+    echo '[autostart] 当前应用镜像不含 sing-box，GitHub 应用改为直连（升级应用镜像到 1.1.0+ 启用出口）'
+    unset ZW_GITHUB_PROXY
+    zw_app_def "$APP_TYPE"
+    return 0
+  fi
+  local cfg="${ZW_PROXY_OUT:-/config/.zw-github-proxy.json}" port="${ZW_PROXY_PORT:-7890}" i ok=0
+  if ! /zw/zw-github-proxy-gen.sh; then
+    echo '[autostart] 出口配置生成失败，GitHub 应用改为直连'
+    unset ZW_GITHUB_PROXY
+    zw_app_def "$APP_TYPE"
+    return 0
+  fi
+  if ! sing-box check -c "$cfg" >/dev/null 2>&1; then
+    echo '[autostart] 出口配置校验失败，GitHub 应用改为直连'
+    unset ZW_GITHUB_PROXY
+    zw_app_def "$APP_TYPE"
+    return 0
+  fi
+  mkdir -p /config/logs
+  ( sing-box run -c "$cfg" >> /config/logs/zw-github-proxy.log 2>&1 ) &
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if (echo > "/dev/tcp/127.0.0.1/$port") >/dev/null 2>&1; then ok=1; break; fi
+    sleep 0.3
+  done
+  if [ "$ok" != "1" ]; then
+    echo "[autostart] 出口未监听 127.0.0.1:$port，Chromium 改为直连（详见 /config/logs/zw-github-proxy.log）"
+    unset ZW_GITHUB_PROXY
+    zw_app_def "$APP_TYPE"
+  else
+    echo "[autostart] GitHub 出口已就绪: 127.0.0.1:$port（仅容器回环，final=direct）"
+    zw_app_def "$APP_TYPE"
+  fi
+}
+
 launch_once() {
   # 只读数据桥（S1）：默认关闭。仅当「微信 + 开关文件 + 桥脚本 + AI 辅助已启用」四者齐全，
   # 才把微信包成 python 子进程去读它的内存。缺任一条件一律直接启动微信。
@@ -201,6 +246,7 @@ main() {
   guard_custom_launch
   prune_wechat_crashdumps
   ensure_a11y_bus
+  start_github_proxy
   wait_app_ready
   relaunch_loop
 }

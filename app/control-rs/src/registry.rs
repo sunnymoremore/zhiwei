@@ -4,7 +4,19 @@ use crate::store::DocStore;
 use crate::error::ApiResult;
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
+
+/// 生产进程的全局 registry 句柄（供 docker_provision 等无 AppState 的纯函数读取 per-app 配置）。
+/// 测试不装配，避免并行测试互相污染。
+static GLOBAL_REGISTRY: OnceLock<SharedRegistry> = OnceLock::new();
+
+pub fn set_global(registry: SharedRegistry) {
+    let _ = GLOBAL_REGISTRY.set(registry);
+}
+
+pub fn global() -> Option<&'static SharedRegistry> {
+    GLOBAL_REGISTRY.get()
+}
 
 pub struct RegistryDoc {
     doc: RwLock<Value>,

@@ -14,6 +14,19 @@
 5. **合回 main**：`git checkout main && git merge --no-ff vx.y.z`，推送。版本分支可保留作存档；下一个版本的分支再从 main 切出。
 6. **热修复**：已发布版本的修复从对应版本分支（或 tag）切 `hotfix/*`，修复后合并回**该版本分支**并重打 patch tag，再视情况合回 main。
 
+## 双产物版本解耦（面板 / 应用镜像）
+
+自 **1.2.1** 起面板镜像 `zhiwei-panel` 与桌面应用镜像 `zhiwei-wechat` 版本独立演进，各自发版、各自回滚：
+
+| 产物 | 版本锚点 | Git 分支 | Git tag | 镜像 tag | 部署变量 |
+|---|---|---|---|---|---|
+| 面板 | `VERSION` + `CHANGELOG.md` | `vx.y.z`（如 `v1.3.0`） | 裸 `x.y.z`（如 `1.3.0`） | `zhiwei-panel:x.y.z` + `:latest` | `ZW_VERSION` |
+| 桌面应用（guest） | `guest/VERSION` | 与当前面板版本分支共用源码 | `guest-a.b.c`（如 `guest-1.1.0`） | `zhiwei-wechat:a.b.c` + `:latest` | `ZW_WECHAT_TAG` |
+
+- **同一分支承载两份源码，但两份产物不必同版发布**：面板修 bug 只打面板 tag，不重烘约 3GB 的 guest 镜像；guest 升级 Chromium / 烘入新运行依赖（如 1.1.0 的 sing-box）只打 `guest-*` tag，面板版本不动。
+- **兼容矩阵**：新面板必须兼容上一版 guest（新能力在 guest 缺依赖时优雅降级，例如 GitHub 出口在 guest 1.0.1 上自动直连），新 guest 也必须兼容旧面板。升级顺序无强依赖，先升哪个都安全。
+- **guest 独立热修**：仅在需要脱离面板版本线维护 guest 时，从对应 tag 切 `guest/a.b.x` 分支，修完打 `guest-a.b.(c+1)` 并合回当前开发分支。
+
 ## snapshot（预发布）规则
 
 - **tag 形态**：`x.y.z-snapshot` 或带序号 `x.y.z-snapshot.N`（N 递增），**可反复覆盖推送**——这是 snapshot 的意义：迭代期不必污染任何正式 tag。

@@ -261,7 +261,7 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
   };
   const showSettings = panel === 'settings';
   // Single settings panel: quality/notifications/auto-reply/links merged into one tab set (desktop tabs are visible to admins only)
-  const [settingsTab, setSettingsTab] = useState<'notify' | 'ai' | 'link' | 'sched'>('notify');
+  const [settingsTab, setSettingsTab] = useState<'notify' | 'ai' | 'link' | 'sched' | 'github'>('notify');
   // Auto-reply sub-groups (0.1.8): a 330px popover can't fit dozens of fields, so they're grouped into model/rules/drafts/history with one group visible at a time
   const [aiSubTab, setAiSubTab] = useState<'model' | 'rules' | 'draft'>('model');
   // [1.7.7] Quick link open: send official-account/article links from WeChat to the browser app, avoiding the sluggish built-in browser.
@@ -422,6 +422,7 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
   const inst = instances.find((i) => i.id === id);
   // 只有聊天类应用（微信/QQ）文件列表才显示"送入会话"按钮（chromium/custom 无聊天输入框可投）。
   const isChatApp = inst?.kind === 'wechat' || inst?.kind === 'qq';
+  const isGithubApp = inst?.kind === 'github';
   const profile = appPreset(inst?.kind); // show the right copy per app type (WeChat/Chromium...)
   const appLabel = profile.label;
   // App capabilities: app-level menus unlock by appType (auto-reply/scheduled sending for chat apps only, quick link open for WeChat + browser).
@@ -1286,9 +1287,11 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
   ];
 
   // Open the merged settings panel（画质已提升为顶栏全局菜单，不在此面板内）
-  const openSettingsTab = (tab: 'notify' | 'ai' | 'link' | 'sched') => {
+  const openSettingsTab = (tab: 'notify' | 'ai' | 'link' | 'sched' | 'github') => {
     // Don't open features the app type doesn't support (e.g. browser/custom apps have no auto-reply/scheduled sending)
-    if (tab !== 'notify' && !functionalTabs.includes(tab)) return;
+    if (tab === 'github') {
+      if (!isAdmin || !isGithubApp) return;
+    } else if (tab !== 'notify' && !functionalTabs.includes(tab)) return;
     if (showSettings && settingsTab === tab) {
       setPanel(null);
       return;
@@ -1314,7 +1317,10 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
       : []),
     // v0.7.2: the toolbar has a direct "auto-reply history" button; on mobile the same feature lives under "More"
     ...(isAdmin && has('ai') ? [{ label: '回复记录', icon: <IcEye />, onClick: () => setAiHistoryModalOpen(true) }] : []),
-    ...(isAdmin && has('link') ? [{ label: '链接快开', icon: <IcExternal />, onClick: () => openSettingsTab('link') }] : []),
+    ...(isAdmin && has('link') && !isGithubApp
+      ? [{ label: '链接快开', icon: <IcExternal />, onClick: () => openSettingsTab('link') }]
+      : []),
+    ...(isAdmin && isGithubApp ? [{ label: 'GitHub 设置', icon: <IcSettings />, onClick: () => openSettingsTab('github') }] : []),
     // 画质为浏览器级全局设置（顶栏也有入口）；移动端「更多」菜单直选三档。
     { group: '画质（全局）' },
     ...(Object.keys(QUALITY_PRESETS) as QualityMode[]).map((m) => ({
@@ -1453,7 +1459,7 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
                     <span>回复记录</span>
                   </button>
                 )}
-                {has('link') && (
+                {has('link') && !isGithubApp && (
                   <button
                     type="button"
                     className={'ws-action ws-action-extra' + (showSettings && settingsTab === 'link' ? ' on' : '')}
@@ -1463,6 +1469,18 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
                   >
                     <IcExternal />
                     <span>链接</span>
+                  </button>
+                )}
+                {isGithubApp && (
+                  <button
+                    type="button"
+                    className={'ws-action ws-action-extra' + (showSettings && settingsTab === 'github' ? ' on' : '')}
+                    title="GitHub 设置（自有出口 / 账号保险库）"
+                    aria-pressed={showSettings && settingsTab === 'github'}
+                    onClick={() => openSettingsTab('github')}
+                  >
+                    <IcSettings />
+                    <span>GitHub</span>
                   </button>
                 )}
               </>
