@@ -20,13 +20,13 @@
 
 | 产物 | 版本锚点 | Git 分支 | Git tag | 镜像 tag | 部署变量 |
 |---|---|---|---|---|---|
-| 面板 | `VERSION` + `CHANGELOG.md` | `vx.y.z`（如 `v1.3.0`） | 裸 `x.y.z`（如 `1.3.0`） | `zhiwei-panel:x.y.z` + `:latest` | `ZW_VERSION` |
-| 桌面应用（guest） | `guest/VERSION` | 与当前面板版本分支共用源码 | `guest-a.b.c`（如 `guest-1.1.0`） | `zhiwei-wechat:a.b.c` + `:latest` | `ZW_WECHAT_TAG` |
+| 面板 | `VERSION` + `CHANGELOG.md` | `vx.y.z-guesta.b.c`（如 `v1.3.0-guest1.1.0`） | 裸 `x.y.z`（如 `1.3.0`） | `zhiwei-panel:x.y.z` + `:latest` | `ZW_VERSION` |
+| 桌面应用（guest） | `guest/VERSION` | 与面板共用 `vx.y.z-guesta.b.c` 分支 | `guest-a.b.c`（如 `guest-1.1.0`） | `zhiwei-wechat:a.b.c-snapshot`（验证后 `a.b.c` + `:latest`） | `ZW_WECHAT_TAG` |
 
 - **同一分支承载两份源码，但两份产物不必同版发布**：面板修 bug 只打面板 tag，不重烘约 3GB 的 guest 镜像；guest 升级 Chromium / 烘入新运行依赖（如 1.1.0 的 sing-box）只打 `guest-*` tag，面板版本不动。
 - **兼容矩阵**：新面板必须兼容上一版 guest（新能力在 guest 缺依赖时优雅降级，例如 GitHub 出口在 guest 1.0.1 上自动直连），新 guest 也必须兼容旧面板。升级顺序无强依赖，先升哪个都安全。
 - **guest 独立热修**：仅在需要脱离面板版本线维护 guest 时，从对应 tag 切 `guest/a.b.x` 分支，修完打 `guest-a.b.(c+1)` 并合回当前开发分支。
-- **分支命名只随面板版本（定稿）**：分支名 = 面板版本（如 `v1.3.0`），**不**随 guest 升版改名（否决 `v1.3.0-guest1.1.0` 式命名）——guest 在一个版本线内可能连续滚动多个小版本，每次改名都会牵动 PR/CI/协作者本地分支；且 `guest-a.b.c` tag 已把「guest 版本 ↔ 源码状态」精确锚定，无需把 guest 版本重复编码进分支名。guest 升版流程：改 `guest/VERSION` → 提交 → 打 `guest-a.b.c` tag → 发 `zhiwei-wechat:a.b.c(-snapshot)` 镜像，全程不动分支名。
+- **分支命名 = 面板版本-guest 版本（定稿）**：分支名形如 `v1.3.0-guest1.1.0`——panel 段标识面板版本线，guest 段标识该分支当前对应的 guest 版本；同一面板版本线内 guest 连续升版时**重命名分支**（`v1.3.0-guest1.1.0` → `v1.3.0-guest1.1.1`），panel 段保持不变，一眼可见「这根分支烘的是哪个 guest」。guest 升版流程：改 `guest/VERSION` → 提交 → 打 `guest-a.b.c` tag → 发 `zhiwei-wechat:a.b.c(-snapshot)` 镜像 → `git branch -m v1.3.0-guest1.1.0 v1.3.0-guest1.1.1 && git push -u origin <新分支> && git push origin --delete <旧分支>`。
 - **guest 升版节奏**：guest 按自身节奏走独立 semver——新增运行依赖 / 新应用支持 → minor；修 bug / 替换二进制 → patch；与面板版本号无任何联动。
 
 ## snapshot（预发布）规则
@@ -43,6 +43,7 @@
 ### guest（应用镜像）snapshot 流程
 
 - **先 snapshot 后转正**：guest 新版一律先只推 `zhiwei-wechat:a.b.c-snapshot[.N]`（多架构，可反复覆盖），不动 `a.b.c` / `latest`；在 NAS 实机验证通过后，才推 `a.b.c` + `latest` 正式 tag 并更新 README / RELEASE 口径（转正无需重新构建——同一 digest 直接别名推送）。
+- **`latest` 语义**：`zhiwei-wechat:latest` 永远只指向最近一个**已验证**的正式版（当前 `1.0.1`）——snapshot 验证窗口期内，新部署与 `latest` 用户不会被带到未验证版本。实例教训：guest 1.1.0 开发期曾提前推过 `1.1.0` + `latest`（与 snapshot 同 digest），2026-12-27 已按本规则删除，待 NAS 实测通过后重发。
 - **面板检查更新永不报告 snapshot 版本的 guest**（机制保证，无需开关）：
   - 面板对 guest 的更新检查是「**当前锁定 tag 的 digest 比较**」（`docker_image.rs::check_remote_image_newer`），不做 tag 枚举——锁定哪个 tag 就只比哪个 tag 的 manifest digest，snapshot tag 根本不进入视野；
   - 做 tag 枚举的只有 panel 侧检查（`release.rs::check_for_update`），它只查 `zhiwei-panel` 仓库且 `pick_best_stable` 排除一切 prerelease；

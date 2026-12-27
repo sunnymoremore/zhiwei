@@ -4,14 +4,23 @@
 
 ## [1.3.0] - 开发中
 
+### 面板（zhiwei-panel 1.3.0，分支 `v1.3.0-guest1.1.0`，未正式发版）
+
 - **内置 GitHub 应用 P0（接通 kind）**：Rust `APP_KINDS` / `FEATURES` / 自动命名与路由校验、前端 `AppKind` / 能力矩阵 / 预设 / 创建选项 / 内置图标同步支持 `github`；仅开放 display 与 link 能力，创建即用容器内 Chromium 打开 github.com，独立数据卷隔离账号。
-- **内置 GitHub 应用 P1（自有出口，应用镜像 1.1.0）**：guest 镜像烘入 sing-box 1.14.11（amd64/arm64 双架构 SHA256 校验）与 `zw-github-proxy-gen.sh`；autostart 的 github 分支按 env 生成配置并拉起 mixed 入口，仅绑容器 `127.0.0.1`、仅清单域名走上游、`final=direct`、私网直连，sing-box 异常或代理未启用时 Chromium 直连兜底。面板新增 `settings.githubProxy[appId]` 存储与校验、全局 registry 句柄驱动的容器 env 注入（覆盖创建/重建/自愈全路径），设置页提供开关、上游、端口与域名清单（保存后重启应用生效）。
+- **内置 GitHub 应用 P1（自有出口）**：面板新增 `settings.githubProxy[appId]` 存储与校验、全局 registry 句柄驱动的容器 env 注入（覆盖创建/重建/自愈全路径），设置页提供开关、上游、端口与域名清单（保存后重启应用生效）；应用镜像缺出口依赖（guest 1.0.1）时 Chromium 自动直连不阻塞。
 - **内置 GitHub 应用 P2（账号保险库）**：`settings.githubAccounts[appId]` 0600 存储，多账号增删改/设为当前；对外 GET 一律脱敏（PAT/SSH 只返回掩码与是否已设置），空密钥补丁代表保留原值；按账号生成 `gh` / `git` / `docker login ghcr.io` / SSH 别名 / 出口环境变量配置命令，PAT 采用交互式读取避免明文进命令与剪贴板。
-- **guest 版本演进与 snapshot 机制定稿**：分支命名只随面板版本（`v1.3.0`），guest 在版本分支内滚动独立小版本、以 `guest-a.b.c` tag 锚定源码状态；guest 新版一律**先发 `a.b.c-snapshot` 镜像**（可反复覆盖），面板对 guest 的检查更新为「锁定 tag 的 digest 比较」且不做 tag 枚举——snapshot 永不出现在检查结果，实机验证后在「镜像与网络」手动填 tag 升级、验证通过再推正式 tag 转正。已补发 `zhiwei-wechat:1.1.0-snapshot`（与 1.1.0 同 digest，双架构）供 NAS 实测。
-- **两产物版本解耦与兼容矩阵**：面板 `1.3.0`（`v1.3.0` 分支 / 裸 tag `1.3.0`）与桌面应用镜像 `1.1.0`（`guest/VERSION` / tag `guest-1.1.0`）独立发版；`panel 1.3.0` 配 `guest 1.0.1` 可正常运行（GitHub 应用直连、设置页提示升级应用镜像启用出口），`panel ≤1.2.1` 配 `guest 1.1.0` 亦不受影响，升级顺序无强依赖。
 - **持久层 SQLite S3（migrations + FTS5 全文索引 + 状态诊断）**：schema 升到 v2，由 `migrations` 表驱动；`docs_fts` 采用 unicode61 + CJK 空格归一化，覆盖写同事务同步索引，旧 v1 库打开自动回填；`quarantine_legacy` 兼容 v1/v2 本系统库，仅归档 Node 时代遗留库；新增只读 `GET /api/admin/store/status` 查看后端、schema 版本、文档行数、FTS 条目与 WAL 大小。
 - **公众号未读过滤钩子落地**：对齐 Node `isUnreadSessionOfficial`，在「忽略公众号/服务号」开启且已配置非 ocr 视觉模型时，仅在无→有未读的批次转换截会话列表判一次，明确 YES 才抑制提醒；失败按「不是公众号」照常提醒；修复被抑制后缓存被提前清除导致反复调用模型的问题。补 2 项单测。
 - **时区收尾**：`tree_dump.rs`、`ai_history.rs`、`journal.rs`、`night_restart.rs` 全部改为统一走 `zwtime`（固定偏移，不依赖容器 tzdata），`ai_history` 按配置时区聚合跨日统计；CI 增加禁 `chrono::Local` 直连的回归门禁。
+
+### 桌面应用镜像（zhiwei-wechat，`1.1.0-snapshot` 验证中，正式 tag 待实机验证后发布）
+
+- **烘入 GitHub 应用自有出口**：sing-box 1.14.11（amd64/arm64 双架构 SHA256 校验）与 `zw-github-proxy-gen.sh` 烘入镜像；autostart 的 github 分支按 env 生成配置并拉起 mixed 入口，仅绑容器 `127.0.0.1`、仅清单域名走上游、`final=direct`、私网直连，sing-box 异常或代理未启用时 Chromium 直连兜底。
+- **guest 版本演进与 snapshot 机制定稿**：分支名 = `面板版本-guest版本`（`v1.3.0-guest1.1.0`），同一面板线内 guest 升版即重命名分支（panel 段不变）；guest 新版一律**先发 `a.b.c-snapshot` 镜像**（可反复覆盖），面板对 guest 的检查更新为「锁定 tag 的 digest 比较」且不做 tag 枚举——snapshot 永不出现在检查结果，实机验证后在「镜像与网络」手动填 tag 升级、通过后再发 `a.b.c` + `latest` 正式 tag；`latest` 始终指向最近一个**已验证**正式版（当前 `1.0.1`）。已发布 `zhiwei-wechat:1.1.0-snapshot` 供 NAS 实测。
+
+### 双产物协同
+
+- **版本解耦与兼容矩阵**：面板 `1.3.0`（分支 `v1.3.0-guest1.1.0` / 裸 tag `1.3.0`）与桌面应用镜像 `1.1.0`（`guest/VERSION` / tag `guest-1.1.0`）独立发版；`panel 1.3.0` 配 `guest 1.0.1` 可正常运行（GitHub 应用直连、设置页提示升级应用镜像启用出口），`panel ≤1.2.1` 配 `guest 1.1.0` 亦不受影响，升级顺序无强依赖。
 
 ## [1.2.1] - 2026-12-27
 

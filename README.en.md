@@ -354,7 +354,7 @@ Common environment variables (see `.env.example` for all):
 - Full / incremental chat backups, downloadable and restorable (see "Data & backups")
 - Chat files never get lost / files viewable and editable online anywhere: one file panel for everything saved from chats (search / batch download / zip backup); images / text / PDF / audio-video preview inline, text and Office (docx / xlsx / pptx) files editable online via the built-in same-origin editor ("Office edit" toggle / install); one-click collect into the cross-app shared library, instantly shared across apps
 - Full volume backup / restore / file browser (system admins)
-- Panel and app images are version-decoupled (panel 1.2.1 / app 1.1.0 currently): amd64 + arm64; either can be upgraded or rolled back independently with backward compatibility (see `RELEASE.md`)
+- Panel and app images are version-decoupled (panel 1.2.1 / app 1.0.1 currently): amd64 + arm64; either can be upgraded or rolled back independently with backward compatibility (see `RELEASE.md`)
 - Panel state (users / apps / AI config / reply history / scheduled tasks / sessions / clipboard index): since 1.1.0 the primary store is SQLite (`zhiwei.sqlite`), with every write mirrored to JSON files for inspection and emergency recovery (see "Data & backups")
 - GitHub feedback reports: configure a token, describe the issue and attach a screenshot; guest logs are redacted automatically
 - Three member tiers: system admin / collaborator (operate apps) / viewer (status and logs only)
@@ -449,7 +449,7 @@ Zhiwei is **self-hosted cloud desktop**: the panel (`zhiwei-panel`) and the app 
 
 ## Multi-architecture support
 
-Both the panel image `zhiwei-panel` and the app image `zhiwei-wechat` (the desktop runtime shared by WeChat / QQ / Chromium / GitHub) are published for **linux/amd64 and linux/arm64**, each merged into its own version tag and `:latest` multi-arch manifest (app `1.1.0` currently, tagged in git as `guest-1.1.0`; panel `1.2.1`). You **don't have to pick an architecture**: `docker pull` / `docker compose up -d` resolve the right layer for your CPU automatically, so just keep `:latest` (or panel `:1.2.1` and app `:1.1.0`) in `docker-compose.yml`. The two images version independently: pin `ZW_VERSION` and `ZW_WECHAT_TAG` separately for reproducible deployments.
+Both the panel image `zhiwei-panel` and the app image `zhiwei-wechat` (the desktop runtime shared by WeChat / QQ / Chromium / GitHub) are published for **linux/amd64 and linux/arm64**, each merged into its own version tag and `:latest` multi-arch manifest (app `1.0.1` currently; panel `1.2.1`). You **don't have to pick an architecture**: `docker pull` / `docker compose up -d` resolve the right layer for your CPU automatically, so just keep `:latest` (or panel `:1.2.1` and app `:1.0.1`) in `docker-compose.yml`. The two images version independently: pin `ZW_VERSION` and `ZW_WECHAT_TAG` separately for reproducible deployments.
 
 | Device | Architecture | Usage |
 |---|---|---|
