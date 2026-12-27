@@ -245,6 +245,37 @@ pub struct UpgradeStart {
     pub target: String,
     /// 提示文案。
     pub message: String,
+    /// 是否真的拉到了新镜像并启动重建（false = 同版本刷新时远端无变化，直接提示已是最新，不重启面板）。
+    #[serde(default = "default_true")]
+    pub changed: bool,
+}
+
+#[allow(dead_code)] // serde default 函数指针，Rust 编译器不识别序列化期引用
+fn default_true() -> bool {
+    true
+}
+
+/// 快照刷新状态（关于页「刷新当前快照」入口用）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotStatus {
+    /// 当前运行的是否为预发布 / snapshot 版本。
+    pub is_snapshot: bool,
+    /// 当前镜像 tag（如 1.3.0-snapshot）。
+    pub tag: String,
+    /// 当前容器具名镜像引用（含用户配置的镜像源前缀）。
+    pub image: String,
+    /// 远端同 tag 是否有新构建；None = 网络受限 / 自建镜像，无法判定（按钮仍可用）。
+    pub has_refresh: Option<bool>,
+    /// 远端 manifest 顶层 digest（best-effort，便于排障）。
+    pub remote_digest: Option<String>,
+}
+
+/// 升级模式：常规升级受版本保护；同版本快照刷新按设计允许同名覆盖。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpgradeMode {
+    Normal { allow_downgrade: bool },
+    SnapshotRefresh,
 }
 
 /// helper 容器携带的重建规格（通过 ZW_UPDATER_SPEC 环境变量注入 JSON）。
@@ -496,12 +527,66 @@ async fn pull_image_ref(image_ref: &str) -> Result<(), String> {
     result
 }
 
+/// 从镜像引用推导 tag（只在最后一个 / 之后找 :，兼容带端口 registry）。
+fn tag_of(image_ref: &str) -> String {
+    let no_digest = image_ref.split('@').next().unwrap_or(image_ref);
+    let after = match no_digest.rfind('/') {
+        Some(slash) => &no_digest[slash + 1..],
+        None => no_digest,
+    };
+    match after.rfind(':') {
+        Some(colon) => after[colon + 1..].to_string(),
+        None => String::new(),
+    }
+}
+
+/// 查询当前快照是否有同版本覆盖新构建（best-effort，不阻塞页面）。
+pub async fn snapshot_status() -> SnapshotStatus {
+    let empty = SnapshotStatus {
+        is_snapshot: false,
+        tag: String::new(),
+        image: String::new(),
+        has_refresh: None,
+        remote_digest: None,
+    };
+    let Some(d) = docker_opt() else { return empty };
+    let Ok(inspect) = d.inspect_container(&panel_container(), None).await else { return empty };
+    let image = inspect.config.as_ref().and_then(|c| c.image.clone()).unwrap_or_default();
+    let tag = tag_of(&image);
+    let is_snapshot = crate::release::parse_version(&tag)
+        .map(|(_, pre)| pre.is_some())
+        .unwrap_or(false);
+    let mut status = SnapshotStatus {
+        is_snapshot,
+        tag,
+        image: image.clone(),
+        has_refresh: None,
+        remote_digest: None,
+    };
+    if !status.is_snapshot || image.is_empty() {
+        return status;
+    }
+    let local_id = inspect.image.clone().unwrap_or_default();
+    let local_digests = match d.inspect_image(&image, None::<bollard::query_parameters::InspectImageOptions>).await {
+        Ok(info) => info.repo_digests.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    status.has_refresh = crate::docker_image::remote_tag_has_new_build(&image, &local_id, &local_digests).await;
+    status
+}
+
 /// 面板侧入口：拉新镜像 + 派生 updater 容器，立即返回。
 /// 仅系统管理员可调用（由路由层保证）。
 /// `target`：可选的显式目标 tag（如 `1.2.0-snapshot`）——用于发布预览 / 快照迭代：
 /// 绕过「更新检查的 latest」（正式版运行时看不到 prerelease tag），版本保护仍生效。
 pub async fn trigger(target: Option<String>) -> Result<UpgradeStart, String> {
-    trigger_inner(target, false).await
+    trigger_inner(target, UpgradeMode::Normal { allow_downgrade: false }).await
+}
+
+/// 「刷新当前快照」：按当前镜像 tag 重新拉取，远端同名覆盖后直接重建面板；
+/// 无变化则秒回 changed=false，不重启面板。snapshot 按设计允许等版本覆盖，故跳过版本保护。
+pub async fn trigger_refresh() -> Result<UpgradeStart, String> {
+    trigger_inner(None, UpgradeMode::SnapshotRefresh).await
 }
 
 /// 手动回滚到升级前最近一次稳定版（snapshot 出问题时用）：允许降级，跳过版本保护。
@@ -525,10 +610,10 @@ pub async fn trigger_rollback_stable() -> Result<UpgradeStart, String> {
         write_history(&h);
     }
     let ver = h.stable_version.trim_start_matches('v').to_string();
-    trigger_inner(Some(ver), true).await
+    trigger_inner(Some(ver), UpgradeMode::Normal { allow_downgrade: true }).await
 }
 
-async fn trigger_inner(target: Option<String>, allow_downgrade: bool) -> Result<UpgradeStart, String> {
+async fn trigger_inner(target: Option<String>, mode: UpgradeMode) -> Result<UpgradeStart, String> {
     if UPDATE_IN_FLIGHT.load(Ordering::SeqCst) {
         return Err("面板升级已在进行中，请稍候".into());
     }
@@ -540,8 +625,14 @@ async fn trigger_inner(target: Option<String>, allow_downgrade: bool) -> Result<
         UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
     });
 
-    match launch_updater(target, allow_downgrade).await {
-        Ok(start) => Ok(start),
+    match launch_updater(target, mode).await {
+        Ok(start) => {
+            // 同版本刷新未拉到新构建时不会重启面板，立即释放升级锁
+            if !start.changed {
+                UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
+            }
+            Ok(start)
+        }
         Err(e) => {
             UPDATE_IN_FLIGHT.store(false, Ordering::SeqCst);
             Err(e)
@@ -549,7 +640,9 @@ async fn trigger_inner(target: Option<String>, allow_downgrade: bool) -> Result<
     }
 }
 
-async fn launch_updater(explicit_target: Option<String>, allow_downgrade: bool) -> Result<UpgradeStart, String> {
+async fn launch_updater(explicit_target: Option<String>, mode: UpgradeMode) -> Result<UpgradeStart, String> {
+    let allow_downgrade = matches!(mode, UpgradeMode::Normal { allow_downgrade: true });
+    let refresh = mode == UpgradeMode::SnapshotRefresh;
     let Some(d) = docker_opt() else {
         return Err("docker.sock 不可用，无法升级面板".into());
     };
@@ -590,7 +683,15 @@ async fn launch_updater(explicit_target: Option<String>, allow_downgrade: bool) 
     // （:latest 可能指向未正式发布的镜像，且拉取瞬间会漂移）；快照迭代请用指定版本升级。
     let announced = crate::release::version_info().latest;
     let mut candidates: Vec<String> = Vec::new();
-    if let Some(t) = &explicit {
+    if refresh {
+        // 「刷新当前快照」只重拉当前具名镜像（含镜像源前缀），不换 tag、不回退 latest。
+        // 仅预发布版本允许同名覆盖；正式版请走检查更新或指定版本升级。
+        let cur_tag = tag_of(&current_ref);
+        if crate::release::parse_version(&cur_tag).map(|(_, pre)| pre.is_none()).unwrap_or(true) {
+            return Err("当前不是 snapshot / 预发布版本，无需刷新；正式版请使用「检查更新」升级".into());
+        }
+        candidates.push(current_ref.clone());
+    } else if let Some(t) = &explicit {
         candidates.push(format!("{repository}:{t}"));
     } else if let Some(ver) = announced.filter(|v| !v.is_empty()) {
         let ver = ver.trim_start_matches('v');
@@ -624,15 +725,32 @@ async fn launch_updater(explicit_target: Option<String>, allow_downgrade: bool) 
     if target.is_empty() {
         return Err(format!("拉取面板镜像失败：{last_err}"));
     }
+    // 同版本快照刷新：拉取完成后比对本地 image ID；远端未覆盖则直接返回，不重启面板、不写升级历史。
+    if refresh {
+        let pulled_id = d
+            .inspect_image(&target, None::<bollard::query_parameters::InspectImageOptions>)
+            .await
+            .ok()
+            .and_then(|i| i.id)
+            .unwrap_or_default();
+        if !pulled_id.is_empty() && !old_image_id.is_empty() && pulled_id == old_image_id {
+            let msg = format!("{target} 已是最新构建，无需重建面板");
+            crate::journal::append_panel("INFO", &format!("[刷新] {msg}"));
+            return Ok(UpgradeStart {
+                ok: true,
+                target: target.clone(),
+                message: msg,
+                changed: false,
+            });
+        }
+        crate::journal::append_panel("INFO", &format!("[刷新] {target} 已覆盖为新构建，开始重建面板"));
+    }
     // 版本保护：从 target 引用取 tag，拒绝降级 / 重复升级（:latest 无法比较则放行）。
-    let target_tag = target
-        .rfind(':')
-        .and_then(|i| {
-            let tag = &target[i + 1..];
-            if tag.contains('/') { None } else { Some(tag.to_string()) }
-        })
-        .unwrap_or_default();
-    if !allow_downgrade {
+    let target_tag = tag_of(&target);
+    if refresh {
+        // snapshot 按设计同名覆盖等版本放行；此处仅作日志标记
+        crate::journal::append_panel("INFO", &format!("面板快照刷新：{target}（同版本覆盖，跳过版本保护）"));
+    } else if !allow_downgrade {
         guard_not_downgrade(&crate::release::panel_version(), &target_tag)?;
     } else {
         crate::journal::append_panel("INFO", &format!("面板手动回滚：{target}（允许降级，跳过版本保护）"));
@@ -763,6 +881,7 @@ async fn launch_updater(explicit_target: Option<String>, allow_downgrade: bool) 
         ok: true,
         target: target.clone(),
         message: format!("已拉取 {target}，面板将在数秒后自动重启完成升级（数据 / 登录保留）"),
+        changed: true,
     })
 }
 
@@ -1440,6 +1559,16 @@ pub fn start_auto_scheduler(state: std::sync::Arc<crate::state::AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tag_of_handles_registry_port_and_digest() {
+        assert_eq!(tag_of("ghcr.1ms.run/sunnymoremore/zhiwei-panel:1.3.0-snapshot"), "1.3.0-snapshot");
+        assert_eq!(
+            tag_of("localhost:5000/sunnymoremore/zhiwei-panel:1.3.0-snapshot@sha256:abcdef"),
+            "1.3.0-snapshot"
+        );
+        assert_eq!(tag_of("ghcr.io/sunnymoremore/zhiwei-panel"), "");
+    }
 
     #[test]
     fn strip_shadow_binds_only_removes_web_dist() {

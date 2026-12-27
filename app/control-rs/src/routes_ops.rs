@@ -83,6 +83,26 @@ pub async fn panel_upgrade(
         .map_err(ApiError::BadRequest)
 }
 
+/// GET /api/admin/panel/snapshot-status —— 当前是否运行 snapshot + 远端同 tag 是否有覆盖新构建。
+pub async fn panel_snapshot_status(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+) -> Json<crate::panel_upgrade::SnapshotStatus> {
+    Json(crate::panel_upgrade::snapshot_status().await)
+}
+
+/// POST /api/admin/panel/refresh —— 刷新当前 snapshot 同版本：重拉当前 tag，有覆盖新构建则重建面板；
+/// 无变化直接返回 changed=false（不重启），彻底免去看版本号与手敲 docker compose 命令。
+pub async fn panel_refresh(
+    State(_s): State<Arc<AppState>>,
+    _admin: AdminUser,
+) -> ApiResult<Json<crate::panel_upgrade::UpgradeStart>> {
+    crate::panel_upgrade::trigger_refresh()
+        .await
+        .map(Json)
+        .map_err(ApiError::BadRequest)
+}
+
 /// POST /api/admin/panel/rollback-stable —— 回滚到升级前最近一次稳定版（snapshot 出问题时用，允许降级）。
 pub async fn panel_rollback_stable(
     State(_s): State<Arc<AppState>>,

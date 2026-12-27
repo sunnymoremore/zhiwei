@@ -845,6 +845,25 @@ async fn fetch_config_digests(ref_: &ImageRef, top: &str, children: &[String]) -
     out
 }
 
+/// 通用：给定任意镜像引用与本地 image id / repo_digests，判断远端同 tag 是否被覆盖为新构建。
+/// 命中顶层 index digest、任一平台子 manifest digest、或任一平台 config digest（image ID）即视为一致；
+/// 三项都不命中才判有新构建。离线 / 自建镜像无法判定返回 None（调用方不要把 None 当成「无更新」）。
+pub async fn remote_tag_has_new_build(image_ref: &str, local_id: &str, local_digests: &[String]) -> Option<bool> {
+    let ref_ = parse_image_ref(image_ref)?;
+    match fetch_manifest_digests(&ref_).await {
+        Ok((top, children)) => {
+            if tag_digests_match_local(&top, &children, local_digests) {
+                return Some(false);
+            }
+            if config_digest_matches(local_id, &fetch_config_digests(&ref_, &top, &children).await) {
+                return Some(false);
+            }
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
 async fn check_remote_image_newer() -> Option<bool> {
     let image = wechat_image();
     let ref_ = parse_image_ref(&image)?;
@@ -861,23 +880,7 @@ async fn check_remote_image_newer() -> Option<bool> {
             if digests.is_empty() {
                 return None; // 本地自建镜像，无从比较
             }
-            // 命中顶层 index digest 或任一平台子 manifest digest 即视为最新，避免假阳性
-            match fetch_manifest_digests(&ref_).await {
-                Ok((top, children)) => {
-                    if tag_digests_match_local(&top, &children, &digests) {
-                        return Some(false);
-                    }
-                    // digest 未命中 ≠ 有新版本：镜像站缓存刷新 / 官方 index 重建会改变外层 index digest
-                    // 而层内容不变（实测 1.0.1 经 1ms.run 拉取记录 cc3768c2…，缓存刷新后同一 tag 变为 879ba0cb…）。
-                    // 追加按 image ID（config digest，由层内容决定）比较：任一平台命中即视为已是最新。
-                    let local_id = local.id.clone().unwrap_or_default();
-                    if config_digest_matches(&local_id, &fetch_config_digests(&ref_, &top, &children).await) {
-                        return Some(false);
-                    }
-                    Some(true)
-                }
-                _ => None,
-            }
+            remote_tag_has_new_build(&image, local.id.as_deref().unwrap_or(""), &digests).await
         }
     }
 }

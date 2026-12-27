@@ -32,6 +32,7 @@ import {
   type ShareProgress,
   type StyleSampleInfo,
   type ScheduledSendTask,
+  type SnapshotStatus,
   type UpgradePullProgress,
   type UpgradeResultState,
   type UpgradeStart,
@@ -61,6 +62,18 @@ const sessionApi = {
     sendRequest<UpgradeStart>('/api/admin/panel/upgrade', {
       method: 'POST',
       ...(target ? { body: JSON.stringify({ target }) } : {}),
+    }),
+  panelSnapshotStatus: () => sendRequest<SnapshotStatus>('/api/admin/panel/snapshot-status'),
+  // 同版本快照刷新；旧面板尚无该接口时自动用一次性引导 tag 拉同一份新镜像（旧 guard 放行），无需用户敲命令。
+  panelRefresh: () =>
+    sendRequest<UpgradeStart>('/api/admin/panel/refresh', { method: 'POST' }).catch((e: any) => {
+      if (e?.message && /404/.test(e.message)) {
+        return sendRequest<UpgradeStart>('/api/admin/panel/upgrade', {
+          method: 'POST',
+          body: JSON.stringify({ target: 'refresh-bootstrap' }),
+        });
+      }
+      throw e;
     }),
   panelRollbackStable: () => sendRequest<UpgradeStart>('/api/admin/panel/rollback-stable', { method: 'POST' }),
   panelUpgradeResult: () => sendRequest<UpgradeResultState | null>('/api/admin/panel/upgrade-result'),

@@ -36,13 +36,13 @@
 - **面板升级发现**：
   - 运行**正式版**的面板：更新检查只看得到正式版，snapshot 完全不可见，自动升级不受快照干扰；
   - 运行 **snapshot** 的面板：更新检查放宽到含 prerelease——推送更高的 `snapshot.N` 后，一键升级 / 自动升级即可跟进；同 base 正式版发布后自动升到正式版；
-  - **指定版本升级**：关于页「指定版本升级」入口（或 `POST /api/admin/panel/upgrade` body `{"target": "1.2.0-snapshot"}`）可显式指定任意同 base 预发布 tag——用于从正式版首次引导到 snapshot。版本保护对预发布流放行：同 base 预发布流的同名/低序号升级允许（`1.3.0-snapshot` 同名覆盖重发后可直接重升，`1.3.0-snapshot.2 → 1.3.0-snapshot` 亦放行）；跨 base 降级与正式版重复升级仍拒绝。
+  - **指定版本升级 / 版本刷新**：关于页「指定版本升级」入口（或 `POST /api/admin/panel/upgrade` body `{"target": "1.2.0-snapshot"}`）可显式指定任意同 base 预发布 tag——用于从正式版首次引导到 snapshot；运行 snapshot 时直接点「刷新当前快照」（`POST /api/admin/panel/refresh`）按当前 tag 同名覆盖重拉重建，不需输入版本号。版本保护对预发布流放行：同 base 预发布流的同名/低序号升级允许（`1.3.0-snapshot` 同名覆盖重发后可直接重升，`1.3.0-snapshot.2 → 1.3.0-snapshot` 亦放行）；跨 base 降级与正式版重复升级仍拒绝。
 - **GitHub Release**：正式版发正式 Release；snapshot 可发 `prerelease` 标记的 Release（或只推镜像不发 Release，按需）。
 - **镜像构建**：snapshot 镜像 `APP_VERSION=1.2.0-snapshot.2` 由构建参数注入，多架构清单只合并到 `x.y.z-snapshot[.N]`，**绝不合并进 `latest` / `x.y.z`**。
 
 ### guest（应用镜像）snapshot 流程
 
-- **面板 snapshot 镜像**：开发分支期间由 `release.yml` 手动触发产出（`version` 输入填 `x.y.z-snapshot`），仅推 `:V`/`:V-amd64`/`:V-arm64`，不触碰 `latest` 与正式 tag；snapshot tag **按设计同名覆盖重发**，用户在「关于」页填同名版本即可重复升级（面板版本保护对同 base 的预发布流放行——`1.3.0-snapshot` ↔ `1.3.0-snapshot.2` 互为覆盖迭代；跨 base 降级与正式版重复升级仍拒绝）。**一次性引导**：若当前运行的是 `bcfda1c` 之前构建的旧快照镜像（旧 guard 尚不允许同名重升），需在 NAS 上执行一次 `docker compose pull panel && docker compose up -d --no-deps panel` 重建容器以载入新 guard，此后即可一直在面板内同名覆盖重升（顺带剥离历史 web-dist 遮罩挂载）。guest 新版一律先只推 `zhiwei-wechat:a.b.c-snapshot[.N]`（多架构，可反复覆盖），不动 `a.b.c` / `latest`；在 NAS 实机验证通过后，才推 `a.b.c` + `latest` 正式 tag 并更新 README / RELEASE 口径（转正无需重新构建——同一 digest 直接别名推送）。
+- **面板 snapshot 镜像**：开发分支期间由 `release.yml` 手动触发产出（`version` 输入填 `x.y.z-snapshot`），仅推 `:V`/`:V-amd64`/`:V-arm64`，不触碰 `latest` 与正式 tag；snapshot tag **按设计同名覆盖重发**，用户在「关于」页点「刷新当前快照」即可同名覆盖重升（面板版本保护对同 base 的预发布流放行——`1.3.0-snapshot` ↔ `1.3.0-snapshot.2` 互为覆盖迭代；跨 base 降级与正式版重复升级仍拒绝）。刷新接口会重拉当前具名镜像并比对 image ID：远端已覆盖才重建，无变化直接提示已是最新、不重启面板。**旧版面板一次性引导**：`bcfda1c` 之前的旧 guard 拒绝同名重升，关于页「刷新当前快照」在收到 404 时自动改用一次性引导别名 `refresh-bootstrap`（与当前快照同 digest、不是新版本号，旧 guard 对不可解析为 semver 的 tag 放行）拉新面板；全程在面板内完成，无需用户敲命令。guest 新版一律先只推 `zhiwei-wechat:a.b.c-snapshot[.N]`（多架构，可反复覆盖），不动 `a.b.c` / `latest`；在 NAS 实机验证通过后，才推 `a.b.c` + `latest` 正式 tag 并更新 README / RELEASE 口径（转正无需重新构建——同一 digest 直接别名推送）。
 - **`latest` 语义**：`zhiwei-wechat:latest` 永远只指向最近一个**已验证**的正式版（当前 `1.0.1`）——snapshot 验证窗口期内，新部署与 `latest` 用户不会被带到未验证版本。实例教训：guest 1.1.0 开发期曾提前推过 `1.1.0` + `latest`（与 snapshot 同 digest），2026-12-27 已按本规则删除，待 NAS 实测通过后重发。
 - **面板检查更新永不报告 snapshot 版本的 guest**（机制保证，无需开关）：
   - 面板对 guest 的更新检查是「**当前锁定 tag 的 digest 比较**」（`docker_image.rs::check_remote_image_newer`），不做 tag 枚举——锁定哪个 tag 就只比哪个 tag 的 manifest digest，snapshot tag 根本不进入视野；

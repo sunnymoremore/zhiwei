@@ -252,6 +252,15 @@ jobs:
           set -eux
           docker buildx imagetools create -t "$REGISTRY/$OWNER/zhiwei-wechat:$V" \
             "$REGISTRY/$OWNER/zhiwei-wechat:$V-amd64" "$REGISTRY/$OWNER/zhiwei-wechat:$V-arm64"
+      # 旧版面板一次性引导别名：指向与 :V 完全相同的多架构 digest，不是新版本号。
+      # 旧 guard 对无法解析为 semver 的 tag 放行，所以「刷新当前快照」在旧面板返回 404 时可借此
+      # 自动引导到带刷新能力的新面板，用户无需在 NAS 敲任何命令。正式版构建不打此别名。
+      - name: Tag snapshot refresh bootstrap alias
+        if: ${{ contains(needs.resolve.outputs.version, '-') }}
+        run: |
+          set -eux
+          docker buildx imagetools create -t "$REGISTRY/$OWNER/zhiwei-panel:refresh-bootstrap" \
+            "$REGISTRY/$OWNER/zhiwei-panel:$V"
       - name: Tag latest (tag builds only)
         if: ${{ needs.resolve.outputs.istag == '1' }}
         run: |

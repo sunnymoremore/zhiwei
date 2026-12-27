@@ -423,6 +423,16 @@ export interface UpgradeStart {
   ok: boolean;
   target: string; // actual image ref pulled
   message: string;
+  changed?: boolean; // false = 同版本刷新时远端无变化，面板无需重启
+}
+
+// 当前 snapshot 刷新状态（关于页「刷新当前快照」入口）
+export interface SnapshotStatus {
+  isSnapshot: boolean;
+  tag: string;
+  image: string;
+  hasRefresh: boolean | null; // null = 网络受限/自建镜像，无法判定
+  remoteDigest: string | null;
 }
 
 // 面板升级镜像拉取进度（升级请求进行中轮询 /api/admin/panel/upgrade-progress）

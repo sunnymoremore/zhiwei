@@ -1,6 +1,13 @@
 // Split out of Admin.tsx (P1-7).
 import { useEffect, useRef, useState } from 'react';
-import { api, type CommunityLinks, type ReleaseInfo, type UpgradePullProgress, type UpgradeResultState } from '../../client';
+import {
+  api,
+  type CommunityLinks,
+  type ReleaseInfo,
+  type SnapshotStatus,
+  type UpgradePullProgress,
+  type UpgradeResultState,
+} from '../../client';
 import { useUI } from '../../overlays';
 import { fmtDate } from '../adminUtils.js';
 
@@ -27,6 +34,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
   const [showManual, setShowManual] = useState(false); // 手动命令兜底（展开）
   const [showTarget, setShowTarget] = useState(false); // 指定版本升级（快照 / 预发布）
   const [targetInput, setTargetInput] = useState('');
+  const [snap, setSnap] = useState<SnapshotStatus | null>(null); // 当前 snapshot 的同版本覆盖刷新状态
   const [pull, setPull] = useState<UpgradePullProgress | null>(null); // 升级镜像拉取进度（进度条）
   const pollRef = useRef<number | null>(null);
   const pullPollRef = useRef<number | null>(null);
@@ -95,6 +103,10 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
         .autoUpgradeGet()
         .then((r) => setAutoUpgrade(r.enabled))
         .catch(() => {});
+      api
+        .panelSnapshotStatus()
+        .then(setSnap)
+        .catch(() => {});
     }
     // 卸载时清轮询，避免切页后继续
     return () => {
@@ -146,6 +158,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
             .getVersion()
             .then(setInfo)
             .catch(() => {});
+          refreshSnapStatus();
           toast(`已完成：面板当前为 ${v.current}`, 'ok');
           return;
         }
@@ -207,6 +220,46 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
       setPhase('failed');
       setPhaseNote(e.message || '升级启动失败');
       toast(e.message || '升级启动失败', 'error');
+    }
+  };
+
+  /** 刷新当前 snapshot 同版本：同名覆盖后从面板一键重新拉取并重建，无需改版本号或敲命令。 */
+  const refreshSnapStatus = () => {
+    api
+      .panelSnapshotStatus()
+      .then(setSnap)
+      .catch(() => {});
+  };
+
+  const startRefresh = async () => {
+    const expected = bare(snap?.tag || info?.current || '');
+    const ok = await confirm({
+      title: `刷新当前快照 ${expected || ''}？`,
+      body: '按当前镜像 tag 重新拉取：若远端已同名覆盖新构建，则自动重建面板（数据 / 登录保留，失败自动回滚）；若镜像未变化则直接提示已是最新，不会重启面板。',
+      confirmText: '刷新当前快照',
+    });
+    if (!ok) return;
+    setPhase('starting');
+    setTargetVersion(expected);
+    setPhaseNote('正在按当前 tag 重新拉取镜像…');
+    try {
+      const r = await api.panelRefresh();
+      if (!r.ok) throw new Error(r.message || '刷新启动失败');
+      if (r.changed === false) {
+        setPhase('done');
+        setPhaseNote(r.message);
+        toast(r.message, 'ok');
+        refreshSnapStatus();
+        return;
+      }
+      setPhase('restarting');
+      setPhaseNote('已拉取同版本新构建，面板即将重建重启…');
+      toast('已发现同版本新构建，正在等待面板重启…', 'info');
+      waitForRestart(expected || bare(snap?.image.split(':').pop() || ''));
+    } catch (e: any) {
+      setPhase('failed');
+      setPhaseNote(e.message || '刷新启动失败');
+      toast(e.message || '刷新启动失败', 'error');
     }
   };
 
@@ -286,6 +339,21 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
         ? '当前为开发版（本地 / 自构建）。可一键拉取最新正式镜像升级，数据与登录保留。'
         : '面板有新版本，可一键升级（数据 / 登录保留，失败自动回滚）。';
   const repo = community?.repo || 'sunnymoremore/zhiwei';
+  // 当前运行 snapshot 时展示「刷新当前快照」；旧后端没有 snapshot-status 接口时用版本号兜底判断
+  const isSnapshot = snap?.isSnapshot ?? /snapshot/i.test(info?.current || '');
+  const progressUi = (
+    <>
+      {upgrading && (
+        <div className="upgrade-progress" role="status" aria-live="polite">
+          <span className="upgrade-spinner" />
+          <span>{phase === 'starting' ? '准备中' : phase === 'restarting' ? '等待面板重启' : '验证新版本'}</span>
+        </div>
+      )}
+      {phase === 'starting' && pullBar}
+      {phase === 'failed' && <div className="upgrade-result upgrade-result-fail">{phaseNote}</div>}
+      {phase === 'done' && <div className="upgrade-result upgrade-result-ok">{phaseNote}</div>}
+    </>
+  );
 
   return (
     <>
@@ -322,15 +390,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               <b>升级面板</b>
               <span>{upgrading ? phaseNote : '一键拉取新镜像并自动重建面板；数据 / 登录保留，失败自动回滚。'}</span>
             </div>
-            {upgrading && (
-              <div className="upgrade-progress" role="status" aria-live="polite">
-                <span className="upgrade-spinner" />
-                <span>{phase === 'starting' ? '准备中' : phase === 'restarting' ? '等待面板重启' : '验证新版本'}</span>
-              </div>
-            )}
-            {phase === 'starting' && pullBar}
-            {phase === 'failed' && <div className="upgrade-result upgrade-result-fail">{phaseNote}</div>}
-            {phase === 'done' && <div className="upgrade-result upgrade-result-ok">{phaseNote}</div>}
+            {progressUi}
             <div className="upgrade-actions">
               <button type="button" className="btn btn-primary btn-small" disabled={upgrading} onClick={() => void startUpgrade()}>
                 {upgrading ? '升级中…' : '一键升级'}
@@ -342,11 +402,6 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
                 <input type="checkbox" checked={autoUpgrade} disabled={upgrading} onChange={(e) => void toggleAuto(e.target.checked)} />
                 <span>自动升级</span>
               </label>
-              {isAdmin && !upgrading && info?.current?.includes('snapshot') && (
-                <button type="button" className="btn btn-small" onClick={() => void startRollbackStable()}>
-                  回滚到稳定版
-                </button>
-              )}
               <button type="button" className="g-link upgrade-manual-toggle" onClick={() => setShowManual((v) => !v)}>
                 {showManual ? '收起手动命令' : '手动命令'}
               </button>
@@ -384,11 +439,50 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
                   </button>
                 </div>
                 <p className="group-foot" style={{ marginTop: 6 }}>
-                  检查更新 / 自动升级只认正式版；snapshot 等预发布需把确切 tag 填进 compose 镜像 pin
-                  后执行上面的拉取命令，或用「指定版本升级」。
+                  检查更新 / 自动升级只认正式版；snapshot 等预发布请使用下方「刷新当前快照」或「指定版本升级」，无需手敲命令。
                 </p>
               </>
             )}
+          </div>
+        )}
+
+        {/* 快照同版本覆盖刷新：snapshot 按设计允许同名覆盖，面板内一键重拉并重建 */}
+        {isAdmin && isSnapshot && (
+          <div className="upgrade-cmd" style={{ marginTop: 10 }}>
+            <div className="upgrade-cmd-head">
+              <b>版本刷新</b>
+              <span>
+                {upgrading
+                  ? phaseNote
+                  : snap?.hasRefresh === true
+                    ? `检测到 ${bare(snap.tag)} 远端有同名覆盖的新构建，点击即可拉取并重建（无需改版本号或敲命令）。`
+                    : snap?.hasRefresh === false
+                      ? `${bare(snap.tag)} 当前已是最新构建；远端同名覆盖后点此即可一键刷新。`
+                      : '按当前 tag 重新拉取镜像；镜像无变化则直接提示已是最新，不会重启面板。'}
+              </span>
+            </div>
+            {progressUi}
+            <div className="upgrade-actions">
+              <button type="button" className="btn btn-primary btn-small" disabled={upgrading} onClick={() => void startRefresh()}>
+                {upgrading ? '刷新中…' : '刷新当前快照'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-small"
+                disabled={upgrading}
+                onClick={() => {
+                  refreshSnapStatus();
+                  toast('已重新检测当前快照远端状态', 'info');
+                }}
+              >
+                检测新构建
+              </button>
+              {!upgrading && (
+                <button type="button" className="btn btn-small" onClick={() => void startRollbackStable()}>
+                  回滚到稳定版
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -404,7 +498,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               <input
                 type="text"
                 value={targetInput}
-                placeholder="确切镜像 tag，如 1.2.0-snapshot.2"
+                placeholder="确切镜像 tag，如 1.3.0-snapshot"
                 disabled={upgrading}
                 onChange={(e) => setTargetInput(e.target.value)}
                 onKeyDown={(e) => {
