@@ -764,6 +764,17 @@ async fn launch_updater(explicit_target: Option<String>, allow_downgrade: bool) 
 
 /// 用旧容器配置 + 目标镜像构造重建参数。
 /// old_baked：旧镜像 baked env（用于区分「运行时新增」与「镜像自带」变量）；None 表示无旧镜像信息。
+/// 剥离遮罩镜像内前端的遗留 bind（宿主 web-dist 热更目录）。Destination = bind 第二段。
+fn strip_shadow_binds(hc: &mut Option<HostConfig>) {
+    let Some(hc) = hc else { return };
+    if let Some(binds) = hc.binds.as_mut() {
+        binds.retain(|b| {
+            let dst = b.split(':').nth(1).unwrap_or("");
+            !dst.starts_with("/app/web-dist")
+        });
+    }
+}
+
 async fn recreate_body(
     d: &bollard::Docker,
     inspect: &ContainerInspectResponse,
@@ -796,6 +807,12 @@ async fn recreate_body(
         .map(|(k, v)| format!("{k}={v}"))
         .collect();
 
+    // 遗留挂载治理：web-dist 曾用宿主目录热更 UI（Node 时代「免重建镜像」做法），镜像化升级后
+    // 该 bind 会遮住镜像内新前端（实测 1.3.0-snapshot 面板后端已是新版、前端永远旧版）——
+    // 自升级重建一律剥离指向 /app/web-dist 的 bind，让前端始终跟随镜像。
+    let mut host_config = inspect.host_config.clone();
+    strip_shadow_binds(&mut host_config);
+
     let mut body = ContainerCreateBody {
         // 不复制旧 hostname（= 旧短 ID，重建后指向已删容器，网络探测失败）。
         // 容器名由 create_container options 指定，不写进 body。
@@ -810,7 +827,7 @@ async fn recreate_body(
         stop_signal: cfg.and_then(|c| c.stop_signal.clone()),
         stop_timeout: cfg.and_then(|c| c.stop_timeout),
         image: Some(image_ref.to_string()),
-        host_config: inspect.host_config.clone(),
+        host_config,
         ..Default::default()
     };
 
@@ -1419,6 +1436,31 @@ pub fn start_auto_scheduler(state: std::sync::Arc<crate::state::AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_shadow_binds_only_removes_web_dist() {
+        let mut hc = Some(HostConfig {
+            binds: Some(vec![
+                "./web-dist:/app/web-dist".to_string(),
+                "./data-panel:/data".to_string(),
+                "/var/run/docker.sock:/var/run/docker.sock:rw".to_string(),
+                "/dev:/host-dev:ro".to_string(),
+            ]),
+            ..Default::default()
+        });
+        strip_shadow_binds(&mut hc);
+        let binds = hc.as_ref().unwrap().binds.as_ref().unwrap();
+        assert_eq!(binds.len(), 3);
+        assert!(binds.iter().all(|b| !b.contains("/app/web-dist")));
+        assert!(binds.contains(&"./data-panel:/data".to_string()));
+        // None / 空 binds 不炸
+        let mut hc: Option<HostConfig> = None;
+        strip_shadow_binds(&mut hc);
+        assert!(hc.is_none());
+        let mut hc = Some(HostConfig::default());
+        strip_shadow_binds(&mut hc);
+        assert!(hc.unwrap().binds.is_none());
+    }
 
     /// 探活 IP 必须优先取主网络（NetworkMode）那张——helper 只随主网络启动，
     /// 跨网 IP（应用专用网络）不可达。生产实锤：随机抽中 zhiwei-instances 的 IP 导致二次回滚。
