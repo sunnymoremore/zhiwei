@@ -168,8 +168,10 @@ start_github_proxy() {
   fi
   mkdir -p /config/logs
   ( sing-box run -c "$cfg" >> /config/logs/zw-github-proxy.log 2>&1 ) &
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    if (echo > "/dev/tcp/127.0.0.1/$port") >/dev/null 2>&1; then ok=1; break; fi
+  # 注意：本脚本由 openbox 以 `sh /config/.config/openbox/autostart` 启动（dash），
+  # 不能用 bash 专有的 /dev/tcp 探测；用 nc -z 并给足 9 秒等待 sing-box 初始化。
+  for i in $(seq 1 30); do
+    if nc -z -w 1 127.0.0.1 "$port" >/dev/null 2>&1; then ok=1; break; fi
     sleep 0.3
   done
   if [ "$ok" != "1" ]; then

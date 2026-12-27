@@ -212,11 +212,13 @@ impl GithubConfig {
     }
 
     // ---------- P1：出口代理 ----------
+    /// 未配置过的 GitHub 应用默认开启出口（上游默认 192.168.31.150:7893），
+    /// 避免新建应用因直连 github.com 不通而出现「点登录没反应」；用户可在应用设置里显式关闭。
     pub fn proxy_get(&self, id: &str) -> Value {
         let raw = self.section("githubProxy");
-        let v = raw.get(id).cloned().unwrap_or_else(|| json!({}));
+        let v = raw.get(id).cloned().unwrap_or_else(|| json!({"enabled": true}));
         sanitize_proxy(&v).unwrap_or_else(|_| json!({
-            "enabled": false, "upstream": "192.168.31.150:7893", "upstreamKind": "socks5",
+            "enabled": true, "upstream": "192.168.31.150:7893", "upstreamKind": "socks5",
             "port": 7890, "domains": DEFAULT_DOMAINS, "updatedAt": ""
         }))
     }
@@ -421,7 +423,7 @@ mod tests {
     #[test]
     fn proxy_save_merges_partial_and_validates() {
         let c = cfg();
-        assert!(!c.proxy_get("a1")["enabled"].as_bool().unwrap());
+        assert!(c.proxy_get("a1")["enabled"].as_bool().unwrap(), "未配置过的 GitHub 应用默认开启出口");
         let v = c.proxy_save("a1", &json!({"enabled": true, "upstream": "192.168.31.150:7893", "domains": ["github.com", "ghcr.io", "bad<script>"]})).unwrap();
         assert_eq!(v["enabled"], true);
         assert_eq!(v["upstream"], "192.168.31.150:7893");
