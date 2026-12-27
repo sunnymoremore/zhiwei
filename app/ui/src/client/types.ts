@@ -426,7 +426,7 @@ export interface UpgradeStart {
   changed?: boolean; // false = 同版本刷新时远端无变化，面板无需重启
 }
 
-// 当前 snapshot 刷新状态（关于页「刷新当前快照」入口）
+// 当前 snapshot 刷新状态（关于页当前版本旁「版本刷新」入口）
 export interface SnapshotStatus {
   isSnapshot: boolean;
   tag: string;

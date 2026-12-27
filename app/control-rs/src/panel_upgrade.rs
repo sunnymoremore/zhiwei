@@ -255,7 +255,7 @@ fn default_true() -> bool {
     true
 }
 
-/// 快照刷新状态（关于页「刷新当前快照」入口用）。
+/// 快照刷新状态（关于页当前版本旁「版本刷新」入口用）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotStatus {
@@ -583,7 +583,7 @@ pub async fn trigger(target: Option<String>) -> Result<UpgradeStart, String> {
     trigger_inner(target, UpgradeMode::Normal { allow_downgrade: false }).await
 }
 
-/// 「刷新当前快照」：按当前镜像 tag 重新拉取，远端同名覆盖后直接重建面板；
+/// 「版本刷新」：按当前镜像 tag 重新拉取，远端同名覆盖后直接重建面板；
 /// 无变化则秒回 changed=false，不重启面板。snapshot 按设计允许等版本覆盖，故跳过版本保护。
 pub async fn trigger_refresh() -> Result<UpgradeStart, String> {
     trigger_inner(None, UpgradeMode::SnapshotRefresh).await
@@ -684,7 +684,7 @@ async fn launch_updater(explicit_target: Option<String>, mode: UpgradeMode) -> R
     let announced = crate::release::version_info().latest;
     let mut candidates: Vec<String> = Vec::new();
     if refresh {
-        // 「刷新当前快照」只重拉当前具名镜像（含镜像源前缀），不换 tag、不回退 latest。
+        // 「版本刷新」只重拉当前具名镜像（含镜像源前缀），不换 tag、不回退 latest。
         // 仅预发布版本允许同名覆盖；正式版请走检查更新或指定版本升级。
         let cur_tag = tag_of(&current_ref);
         if crate::release::parse_version(&cur_tag).map(|(_, pre)| pre.is_none()).unwrap_or(true) {

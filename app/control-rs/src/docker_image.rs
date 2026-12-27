@@ -2,6 +2,7 @@
 
 use super::docker_shared::*;
 use crate::journal;
+use bollard::models::{ContainerConfig, ContainerInspectResponse};
 use bollard::query_parameters::{CreateImageOptions, InspectImageOptions, ListImagesOptions, PruneImagesOptions, RemoveImageOptions};
 use futures_util::StreamExt;
 use std::collections::HashMap;
@@ -735,12 +736,20 @@ fn version_from_image_ref(image_ref: &str) -> Option<String> {
     Some(ver.to_string())
 }
 
+/// 从容器 inspect 结果解析镜像版本：优先用创建时的具名引用 `.Config.Image`。
+/// Docker inspect 顶层 `.Image` 是 image ID（`sha256:...`），取不到 tag；
+/// 只有 `.Config.Image` 才保留部署时指定的版本锚点（如 `...:1.1.0-snapshot`）。
+fn version_from_container(info: &ContainerInspectResponse) -> Option<String> {
+    let configured = info.config.as_ref().and_then(|c| c.image.as_deref());
+    configured.and_then(version_from_image_ref).or_else(|| info.image.as_deref().and_then(version_from_image_ref))
+}
+
 pub async fn instance_image_version(container_name: &str) -> Option<String> {
     let info = inspect_container(container_name).await?;
-    let img_id = info.image.clone()?;
-    if let Some(v) = version_from_image_ref(&img_id) {
+    if let Some(v) = version_from_container(&info) {
         return Some(v);
     }
+    let img_id = info.image.clone()?;
     const TTL: Duration = Duration::from_secs(5 * 60);
     let cache = IMAGE_VERSIONS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(e) = cache.lock().unwrap().get(&img_id) {
@@ -1128,6 +1137,29 @@ mod tests {
         assert_eq!(version_from_image_ref("ghcr.io/sunnymoremore/zhiwei-wechat:latest"), None);
         assert_eq!(version_from_image_ref("sha256:abcdef0123456789"), None);
         assert_eq!(version_from_image_ref("002bbfb440bc"), None);
+    }
+
+    #[test]
+    fn version_from_container_prefers_config_image_over_image_id() {
+        let info = ContainerInspectResponse {
+            image: Some("sha256:6e218bab3bbeb449b809725a4360847ddc552ebb7b34d517a8d8c981f15230c5".into()),
+            config: Some(ContainerConfig {
+                image: Some("ghcr.1ms.run/sunnymoremore/zhiwei-wechat:1.1.0-snapshot".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(version_from_container(&info), Some("1.1.0-snapshot".into()));
+
+        let latest = ContainerInspectResponse {
+            image: Some("sha256:002bbfb440bc45b4f4f5e9a8eef71d0ff7e7434c6c0dd6554b35832947e8eb2f".into()),
+            config: Some(ContainerConfig {
+                image: Some("ghcr.io/sunnymoremore/zhiwei-wechat:1.0.1".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(version_from_container(&latest), Some("1.0.1".into()));
     }
 
     // ---------- provision_pull_error 文案 ----------

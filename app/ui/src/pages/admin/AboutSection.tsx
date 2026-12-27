@@ -304,7 +304,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
 
   const upgrading = phase === 'starting' || phase === 'restarting' || phase === 'verifying';
   const manualCmd = 'cd <部署目录> && docker compose pull panel && docker compose up -d --no-deps panel';
-  const manualSnapshotCmd = 'docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.2.0-snapshot && docker compose up -d --no-deps panel';
+  const manualSnapshotCmd = 'docker pull ghcr.io/sunnymoremore/zhiwei-panel:1.3.0-snapshot && docker compose up -d --no-deps panel';
   const fmtMB = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
   // 升级拉取进度条（phase=starting 时后端在同步拉镜像，进度由轮询接口驱动）
   const pullBar = pull && (
@@ -374,8 +374,55 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
         </div>
         <div className="g-row">
           <span className="g-label">当前版本</span>
-          <span className="g-value">{info?.current ?? '…'}</span>
+          <span className="g-value g-value-inline">
+            {info?.current ?? '…'}
+            {isAdmin && isSnapshot && (
+              <button
+                type="button"
+                className="btn btn-small"
+                disabled={upgrading}
+                title="按当前 snapshot tag 重新拉取镜像；同名覆盖后自动重建面板，无变化则秒回不重启"
+                onClick={() => void startRefresh()}
+              >
+                {upgrading ? '刷新中…' : snap?.hasRefresh === true ? '版本刷新 · 有新构建' : '版本刷新'}
+              </button>
+            )}
+          </span>
         </div>
+        {isAdmin && isSnapshot && (
+          <div className="upgrade-cmd" style={{ marginTop: 4 }}>
+            <div className="upgrade-cmd-head">
+              <span>
+                {upgrading
+                  ? phaseNote
+                  : snap?.hasRefresh === true
+                    ? `检测到 ${bare(snap.tag)} 远端有同名覆盖的新构建，点击「版本刷新」即可拉取并重建（无需改版本号或敲命令）。`
+                    : snap?.hasRefresh === false
+                      ? `${bare(snap.tag)} 当前已是最新构建；远端同名覆盖后点「版本刷新」即可一键刷新。`
+                      : '按当前 tag 重新拉取镜像；镜像无变化则直接提示已是最新，不会重启面板。'}
+              </span>
+            </div>
+            {progressUi}
+            <div className="upgrade-actions">
+              <button
+                type="button"
+                className="g-link upgrade-manual-toggle"
+                disabled={upgrading}
+                onClick={() => {
+                  refreshSnapStatus();
+                  toast('已重新检测当前快照远端状态', 'info');
+                }}
+              >
+                检测新构建
+              </button>
+              {!upgrading && (
+                <button type="button" className="g-link upgrade-manual-toggle" onClick={() => void startRollbackStable()}>
+                  回滚到稳定版
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {info?.latest && !info.error && (
           <div className="g-row">
             <span className="g-label">最新{info.isDev ? '发布' : '版本'}</span>
@@ -390,7 +437,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
               <b>升级面板</b>
               <span>{upgrading ? phaseNote : '一键拉取新镜像并自动重建面板；数据 / 登录保留，失败自动回滚。'}</span>
             </div>
-            {progressUi}
+            {!isSnapshot && progressUi}
             <div className="upgrade-actions">
               <button type="button" className="btn btn-primary btn-small" disabled={upgrading} onClick={() => void startUpgrade()}>
                 {upgrading ? '升级中…' : '一键升级'}
@@ -439,50 +486,10 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
                   </button>
                 </div>
                 <p className="group-foot" style={{ marginTop: 6 }}>
-                  检查更新 / 自动升级只认正式版；snapshot 等预发布请使用下方「刷新当前快照」或「指定版本升级」，无需手敲命令。
+                  检查更新 / 自动升级只认正式版；snapshot 等预发布请使用「当前版本」旁的「版本刷新」或「指定版本升级」，无需手敲命令。
                 </p>
               </>
             )}
-          </div>
-        )}
-
-        {/* 快照同版本覆盖刷新：snapshot 按设计允许同名覆盖，面板内一键重拉并重建 */}
-        {isAdmin && isSnapshot && (
-          <div className="upgrade-cmd" style={{ marginTop: 10 }}>
-            <div className="upgrade-cmd-head">
-              <b>版本刷新</b>
-              <span>
-                {upgrading
-                  ? phaseNote
-                  : snap?.hasRefresh === true
-                    ? `检测到 ${bare(snap.tag)} 远端有同名覆盖的新构建，点击即可拉取并重建（无需改版本号或敲命令）。`
-                    : snap?.hasRefresh === false
-                      ? `${bare(snap.tag)} 当前已是最新构建；远端同名覆盖后点此即可一键刷新。`
-                      : '按当前 tag 重新拉取镜像；镜像无变化则直接提示已是最新，不会重启面板。'}
-              </span>
-            </div>
-            {progressUi}
-            <div className="upgrade-actions">
-              <button type="button" className="btn btn-primary btn-small" disabled={upgrading} onClick={() => void startRefresh()}>
-                {upgrading ? '刷新中…' : '刷新当前快照'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-small"
-                disabled={upgrading}
-                onClick={() => {
-                  refreshSnapStatus();
-                  toast('已重新检测当前快照远端状态', 'info');
-                }}
-              >
-                检测新构建
-              </button>
-              {!upgrading && (
-                <button type="button" className="btn btn-small" onClick={() => void startRollbackStable()}>
-                  回滚到稳定版
-                </button>
-              )}
-            </div>
           </div>
         )}
 
