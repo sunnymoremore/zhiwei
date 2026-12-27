@@ -6,6 +6,8 @@
 
 ### 面板（zhiwei-panel 1.3.0，分支 `v1.3.0-guest1.1.0`，未正式发版）
 
+- **修复应用镜像「可升级」横幅误报**：镜像站缓存刷新 / index 格式差异（官方 OCI index 与镜像站重打包的 docker manifest list）导致 digest 比较假阳性——实测 1.0.1 经 `ghcr.1ms.run` 拉取记录的 digest 与官方 index 不一致，横幅从部署起常亮；digest 未命中时追加按 **image ID（config digest，由层内容决定）** 二次判定，任一平台命中即视为已是最新。「镜像与网络」保存 tag/源后立即失效远程判定与最新镜像 id 缓存（原先旧结论还要挂 30 分钟 TTL）。
+- **应用页新增「指定版本升级」**：应用列表页「指定版本升级」填正式版本号或 snapshot（如 `1.1.0-snapshot`），确认后自动保存应用镜像 tag 并一键升级全部应用（先拉取 → 全部应用判为镜像过期 → 逐个重建，聊天记录保留）；回退时填回正式版本号再升级即可。检查更新按锁定 tag 的 digest 比较、不会主动报告 snapshot，预发布版本只能在此显式指定。
 - **内置 GitHub 应用 P0（接通 kind）**：Rust `APP_KINDS` / `FEATURES` / 自动命名与路由校验、前端 `AppKind` / 能力矩阵 / 预设 / 创建选项 / 内置图标同步支持 `github`；仅开放 display 与 link 能力，创建即用容器内 Chromium 打开 github.com，独立数据卷隔离账号。
 - **内置 GitHub 应用 P1（自有出口）**：面板新增 `settings.githubProxy[appId]` 存储与校验、全局 registry 句柄驱动的容器 env 注入（覆盖创建/重建/自愈全路径），设置页提供开关、上游、端口与域名清单（保存后重启应用生效）；应用镜像缺出口依赖（guest 1.0.1）时 Chromium 自动直连不阻塞。
 - **内置 GitHub 应用 P2（账号保险库）**：`settings.githubAccounts[appId]` 0600 存储，多账号增删改/设为当前；对外 GET 一律脱敏（PAT/SSH 只返回掩码与是否已设置），空密钥补丁代表保留原值；按账号生成 `gh` / `git` / `docker login ghcr.io` / SSH 别名 / 出口环境变量配置命令，PAT 采用交互式读取避免明文进命令与剪贴板。

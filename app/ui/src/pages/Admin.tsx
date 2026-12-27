@@ -96,6 +96,9 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
   const [panelVer, setPanelVer] = useState<ReleaseInfo | null>(null); // panel release info (red dot on the About tab when a new release exists, v0.5.18)
   const [upgradingAll, setUpgradingAll] = useState(false);
   const [upgProgress, setUpgProgress] = useState(''); // one-click upgrade progress text ("2/5 · upgrading xxx...")
+  const [verOpen, setVerOpen] = useState(false); // 指定版本升级（应用镜像 tag）展开态
+  const [verTag, setVerTag] = useState('');
+  const [verBusy, setVerBusy] = useState(false);
   const pollingRef = useRef(false); // prevent load()-restored polling from coexisting with manually started polling
   // Unused old data volumes (left over because "delete thoroughly" wasn't checked when the app was removed): allow reuse to inherit chat history, or delete them explicitly.
   const [orphanVols, setOrphanVols] = useState<{ name: string; createdAt?: string; sizeBytes?: number }[]>([]);
@@ -340,6 +343,33 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
     }
   };
 
+  // 指定版本升级：改「应用镜像 tag」后走一键升级（先拉取新 tag 镜像 → 全部应用判为镜像过期 → 逐个重建）。
+  // snapshot tag（如 1.1.0-snapshot）也只能走这里——检查更新按锁定 tag 的 digest 比较，不会主动报告预发布版本。
+  const submitVersionUpgrade = async () => {
+    const tag = verTag.trim();
+    if (!tag) return;
+    const ok = await confirm({
+      title: `应用镜像切换到 ${tag} 并升级全部应用？`,
+      body: '保存「应用镜像 tag」后拉取该版本镜像并重建全部应用（聊天记录保留）。snapshot 为预发布版本，回退时在输入框改回正式版本号（如 1.0.1）再升级即可。',
+      confirmText: '升级',
+    });
+    if (!ok) return;
+    setVerBusy(true);
+    try {
+      const cfg = await api.imageConfigGet();
+      await api.imageConfigSet({ imagePrefix: cfg.imagePrefix, wechatTag: tag, httpProxy: cfg.httpProxy });
+      await api.upgradeAllApps();
+      setVerOpen(false);
+      setVerTag('');
+      toast(`应用镜像 tag 已切换为 ${tag}，升级已开始（后台进行，可离开本页）…`, 'info');
+      await pollUpgradeAll();
+    } catch (e: any) {
+      toast(e.message || '指定版本升级失败', 'error');
+    } finally {
+      setVerBusy(false);
+    }
+  };
+
   // One-click upgrade every "image outdated" app. The backend runs it asynchronously (pull all images first, then rebuild one by one; can take minutes),
   // and we poll upgrade-status for progress instead of letting a single call hang (the old synchronous wait was reported as "stuck forever").
   const upgradeAll = async () => {
@@ -450,11 +480,43 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
               <>
                 <div className="section-row">
                   <span className="section-count">共 {instances.length} 个应用</span>
+                  <span style={{ flex: 1 }} />
+                  <button type="button" className="btn-text" onClick={() => setVerOpen(!verOpen)}>
+                    指定版本升级
+                  </button>
                   <button type="button" className="btn-text btn-text-icon" onClick={() => setCreatingInst(true)}>
                     <IcPlus size={16} />
                     新建应用
                   </button>
                 </div>
+                {verOpen && (
+                  <div className="upgrade-banner" style={{ marginBottom: 12 }}>
+                    <span className="upgrade-banner-text">
+                      <b>指定应用镜像版本</b>
+                      <span>填正式版本号（如 1.0.1）或 snapshot（如 1.1.0-snapshot）；保存 tag 即拉取并重建全部应用，回退改回旧版本号即可。</span>
+                    </span>
+                    <input
+                      type="text"
+                      className="input"
+                      style={{ width: 170, fontFamily: 'ui-monospace, monospace', fontSize: 12 }}
+                      placeholder="如 1.1.0-snapshot"
+                      value={verTag}
+                      disabled={verBusy || upgradingAll}
+                      onChange={(e) => setVerTag(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void submitVersionUpgrade();
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary s-btn"
+                      disabled={verBusy || upgradingAll || !verTag.trim()}
+                      onClick={() => void submitVersionUpgrade()}
+                    >
+                      {verBusy ? '处理中…' : '升级'}
+                    </button>
+                  </div>
+                )}
                 {!!(upg?.outdatedCount || upg?.remoteNewer) && instances.length > 0 && (
                   <div className="upgrade-banner">
                     <span className="upgrade-banner-ic">

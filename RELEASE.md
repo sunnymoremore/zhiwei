@@ -48,7 +48,7 @@
   - 面板对 guest 的更新检查是「**当前锁定 tag 的 digest 比较**」（`docker_image.rs::check_remote_image_newer`），不做 tag 枚举——锁定哪个 tag 就只比哪个 tag 的 manifest digest，snapshot tag 根本不进入视野；
   - 做 tag 枚举的只有 panel 侧检查（`release.rs::check_for_update`），它只查 `zhiwei-panel` 仓库且 `pick_best_stable` 排除一切 prerelease；
   - 因此：正式版用户锁 `1.0.1` → 只会看到 1.0.1 的 digest 变化；手动锁 `1.1.0-snapshot` → 只跟随该 snapshot，都不会被其它 snapshot 打扰。
-- **手动升级到 snapshot**：系统管理 → 运维 → 镜像与网络 → 「应用镜像 tag」填 `a.b.c-snapshot` 保存（即刻生效、持久化）→ 应用卡片「升级应用」（或新建应用）按新 tag 拉取重建；回退同理把 tag 改回正式版。tag 校验允许字母数字与 `. _ -`，snapshot 形态直接可用。
+- **手动升级到 snapshot**：系统管理 → 应用页 → 「指定版本升级」填 `a.b.c-snapshot` 确认（自动保存 tag → 拉取 → 全部应用重建，聊天记录保留）；也可在 运维 → 镜像与网络 → 「应用镜像 tag」手填保存后对应用「升级应用」。回退同理改回正式版本号再升级。tag 校验允许字母数字与 `. _ -`，snapshot 形态直接可用。
 - **迭代序号**：同一 guest 版本反复修补时递增 `a.b.c-snapshot.N`（可覆盖推送）；`docker_image.rs` 的本地回退、面板升级历史等机制对 snapshot tag 无特殊处理，行为与正式 tag 一致。
 
 ## 命令速查（以 1.2.0 为例）

@@ -723,6 +723,47 @@ pub fn remote_instance_image_newer() -> Option<bool> {
     REMOTE_CACHE.read().unwrap().0
 }
 
+/// 纯函数（可单测）：本地 image ID 是否命中远程任一平台的 config digest（比较忽略 sha256: 前缀）。
+fn config_digest_matches(local_id: &str, remote_configs: &[String]) -> bool {
+    if local_id.is_empty() || remote_configs.is_empty() {
+        return false;
+    }
+    let lid = local_id.trim_start_matches("sha256:");
+    remote_configs.iter().any(|c| c.trim_start_matches("sha256:") == lid)
+}
+
+/// GET 各平台子 manifest（单架构则 GET 顶层），提取 `config.digest`（= docker image ID，由层内容决定）。
+/// 用于 digest 漂移时的二次判定：镜像站缓存刷新 / 官方 index 重建只改外层 index digest，
+/// 层内容不变时 image ID 不变。请求失败返回空列表（保持原 digest 判定结论，不引入新噪声）。
+async fn fetch_config_digests(ref_: &ImageRef, top: &str, children: &[String]) -> Vec<String> {
+    let client = crate::image_registry::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(8)));
+    let Ok((host, token)) = registry_auth(&client, ref_).await else {
+        return Vec::new();
+    };
+    let mut targets: Vec<&str> = children.iter().map(|s| s.as_str()).collect();
+    if targets.is_empty() {
+        targets.push(top);
+    }
+    let mut out = Vec::new();
+    for t in targets.into_iter().take(8) {
+        let url = format!("https://{}/v2/{}/manifests/{}", host, ref_.repo, t);
+        let mut req = client.get(&url).timeout(Duration::from_secs(8)).header("accept", MANIFEST_ACCEPT);
+        if !token.is_empty() {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        if let Ok(r) = req.send().await {
+            if let Ok(body) = r.json::<serde_json::Value>().await {
+                if let Some(c) = body.get("config").and_then(|c| c.get("digest")).and_then(|d| d.as_str()) {
+                    if !c.is_empty() {
+                        out.push(c.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 async fn check_remote_image_newer() -> Option<bool> {
     let image = wechat_image();
     let ref_ = parse_image_ref(&image)?;
@@ -741,7 +782,19 @@ async fn check_remote_image_newer() -> Option<bool> {
             }
             // 命中顶层 index digest 或任一平台子 manifest digest 即视为最新，避免假阳性
             match fetch_manifest_digests(&ref_).await {
-                Ok((top, children)) => Some(!tag_digests_match_local(&top, &children, &digests)),
+                Ok((top, children)) => {
+                    if tag_digests_match_local(&top, &children, &digests) {
+                        return Some(false);
+                    }
+                    // digest 未命中 ≠ 有新版本：镜像站缓存刷新 / 官方 index 重建会改变外层 index digest
+                    // 而层内容不变（实测 1.0.1 经 1ms.run 拉取记录 cc3768c2…，缓存刷新后同一 tag 变为 879ba0cb…）。
+                    // 追加按 image ID（config digest，由层内容决定）比较：任一平台命中即视为已是最新。
+                    let local_id = local.id.clone().unwrap_or_default();
+                    if config_digest_matches(&local_id, &fetch_config_digests(&ref_, &top, &children).await) {
+                        return Some(false);
+                    }
+                    Some(true)
+                }
                 _ => None,
             }
         }
@@ -949,6 +1002,24 @@ mod tests {
         assert_eq!(is_semver3("1.2"), None);
         assert_eq!(is_semver3("latest"), None);
         assert_eq!(is_semver3("1.2.3.4"), None);
+    }
+
+    // ---------- config digest 假阳性治理 ----------
+
+    #[test]
+    fn config_digest_matches_hits_same_content() {
+        // 镜像站缓存刷新只漂移 index digest；层内容不变时 image ID（config digest）应命中
+        let cfgs = vec!["sha256:002bbfb440bc".to_string(), "sha256:008ca9ede1ea".to_string()];
+        assert!(config_digest_matches("sha256:002bbfb440bc", &cfgs));
+        assert!(config_digest_matches("002bbfb440bc", &cfgs)); // 本地 id 可不带前缀
+        assert!(config_digest_matches("sha256:008ca9ede1ea", &cfgs));
+    }
+
+    #[test]
+    fn config_digest_matches_rejects_drift_and_empty() {
+        assert!(!config_digest_matches("sha256:localaaa", &["sha256:otherbbb".to_string()]));
+        assert!(!config_digest_matches("sha256:localaaa", &[]));
+        assert!(!config_digest_matches("", &["sha256:otherbbb".to_string()]));
     }
 
     // ---------- provision_pull_error 文案 ----------

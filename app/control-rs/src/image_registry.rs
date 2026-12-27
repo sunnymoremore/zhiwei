@@ -158,6 +158,10 @@ pub fn effective_wechat_image() -> String {
 /// 保存后立即把生效镜像写入运行时缓存（对齐 shared.setWechatImage）。
 pub fn apply_to_runtime() {
     crate::docker_shared::set_wechat_image(effective_wechat_image());
+    // tag / 镜像源切换后，旧引用的「远程有新版本」与「最新镜像 id」结论必须立即失效，
+    // 否则更新横幅会按旧 tag 的判定继续挂 30 分钟（远程缓存 TTL）。
+    crate::docker_image::invalidate_remote_image_cache();
+    crate::docker_image::invalidate_latest_image_id_cache();
 }
 
 /// 面板出网代理（版本检查 / registry 探测用）：配置优先，空则不显式设置
