@@ -130,7 +130,7 @@ export function CreateInstance({ subs, onClose, onDone }: { subs: PanelAccount[]
     try {
       // The server registers and returns immediately, creating the container in the background (may pull an image first): close the dialog and watch progress in the app list (#129)
       await api.createApp(name.trim(), [...sel], reuse || undefined, appType, launch.trim() || undefined);
-      toast('应用已登记，正在后台创建，进度见应用列表', 'info');
+      toast('应用已创建，正在后台下载安装应用镜像（进度见应用卡片，请勿重复创建）', 'info');
       onDone();
     } catch (e: any) {
       setErr(e.message || '创建失败');

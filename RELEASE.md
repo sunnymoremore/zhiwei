@@ -36,7 +36,7 @@
 - **面板升级发现**：
   - 运行**正式版**的面板：更新检查只看得到正式版，snapshot 完全不可见，自动升级不受快照干扰；
   - 运行 **snapshot** 的面板：更新检查放宽到含 prerelease——推送更高的 `snapshot.N` 后，一键升级 / 自动升级即可跟进；同 base 正式版发布后自动升到正式版；
-  - **指定版本升级**：关于页「指定版本升级」入口（或 `POST /api/admin/panel/upgrade` body `{"target": "1.2.0-snapshot.2"}`）可显式指定任意更高 tag——用于从正式版首次引导到 snapshot。版本保护（拒绝降级 / 重复升级）对快照同样生效：`1.2.0 → 1.2.0-snapshot` 会被拒绝（降级），`1.2.0-snapshot.1 → 1.2.0-snapshot.2` 放行。
+  - **指定版本升级**：关于页「指定版本升级」入口（或 `POST /api/admin/panel/upgrade` body `{"target": "1.2.0-snapshot"}`）可显式指定任意同 base 预发布 tag——用于从正式版首次引导到 snapshot。版本保护对预发布流放行：同 base 预发布流的同名/低序号升级允许（`1.3.0-snapshot` 同名覆盖重发后可直接重升，`1.3.0-snapshot.2 → 1.3.0-snapshot` 亦放行）；跨 base 降级与正式版重复升级仍拒绝。
 - **GitHub Release**：正式版发正式 Release；snapshot 可发 `prerelease` 标记的 Release（或只推镜像不发 Release，按需）。
 - **镜像构建**：snapshot 镜像 `APP_VERSION=1.2.0-snapshot.2` 由构建参数注入，多架构清单只合并到 `x.y.z-snapshot[.N]`，**绝不合并进 `latest` / `x.y.z`**。
 
@@ -48,7 +48,7 @@
   - 面板对 guest 的更新检查是「**当前锁定 tag 的 digest 比较**」（`docker_image.rs::check_remote_image_newer`），不做 tag 枚举——锁定哪个 tag 就只比哪个 tag 的 manifest digest，snapshot tag 根本不进入视野；
   - 做 tag 枚举的只有 panel 侧检查（`release.rs::check_for_update`），它只查 `zhiwei-panel` 仓库且 `pick_best_stable` 排除一切 prerelease；
   - 因此：正式版用户锁 `1.0.1` → 只会看到 1.0.1 的 digest 变化；手动锁 `1.1.0-snapshot` → 只跟随该 snapshot，都不会被其它 snapshot 打扰。
-- **手动升级到 snapshot**：全量切换走 系统管理 → 应用页 → 「指定版本升级」填 `a.b.c-snapshot` 确认（自动保存全局 tag → 拉取 → 全部应用重建，聊天记录保留）；**灰度实测**可对单个应用「指定镜像升级…」填 `a.b.c-snapshot`（仅该应用按独立 tag 重建，其他应用不动），实测通过后再全量切换。也可在 运维 → 镜像与网络 → 「应用镜像 tag」手填保存后对应用「升级应用」。tag 校验允许字母数字与 `. _ -`，snapshot 形态直接可用。
+- **手动升级到 snapshot**：全量切换走 系统管理 → 应用页 → 「指定版本升级」填 `a.b.c-snapshot` 确认（自动保存全局 tag → 拉取 → 全部应用重建，聊天记录保留）；**灰度实测**可对单个应用「指定镜像升级…」填 `a.b.c-snapshot`（仅该应用按独立 tag 重建，其他应用不动），实测通过后再全量切换。运维 → 镜像与网络不再暴露「应用镜像 tag」（已收敛到应用页两处入口），此处只管镜像源与出网代理。tag 校验允许字母数字与 `. _ -`，snapshot 形态直接可用。
 - **迭代序号**：同一 guest 版本反复修补时递增 `a.b.c-snapshot.N`（可覆盖推送）；`docker_image.rs` 的本地回退、面板升级历史等机制对 snapshot tag 无特殊处理，行为与正式 tag 一致。
 
 ## 命令速查（以 1.2.0 为例）

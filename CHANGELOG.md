@@ -6,6 +6,11 @@
 
 ### 面板（zhiwei-panel 1.3.0，分支 `v1.3.0-guest1.1.0`，未正式发版）
 
+- **修复 GitHub 等应用启动期 401 白页**：guest nginx `auth_basic` 生成晚于容器启动、KasmVNC 6900 未就绪时，上游会回 nginx 默认 `401 Unauthorized nginx/1.22.1`；面板会话已是鉴权边界，现 `/remote/{id}` 普通 HTTP 代理把上游 401 统一转为「应用启动中，正在自动刷新」友好页（2.5s 自动重试、最多 20 次后给手动重试按钮，子资源回 503 纯文本），不再暴露裸 401 让用户反复点「打开」。补单测。
+- **修复 snapshot 应用版本号显示**：`1.1.0-snapshot` 镜像 label `org.opencontainers.image.version` 仍是 `1.1.0`，卡片此前显示 `v1.1.0` 误以为正式版；后端 `instance_image_version` 优先从容器具名镜像 tag 解析 semver/prerelease（如 `1.1.0-snapshot`），自构建镜像/`latest`/image id 才回退 label 与短 id；前端版本正则同步支持 prerelease。补单测。
+- **创建应用「下载安装」进度交互优化**：文案明确「下载安装中、请勿重复创建」，有 `totalMB` 时进度条显示确定性百分比，否则用不确定滑动条；创建 toast 同步提示进度见应用卡片，避免误以为没开始而反复重试。
+- **运维页移除「应用镜像 tag」配置**：应用镜像 tag 统一收敛到「系统管理 → 应用页」的「指定版本升级」与单应用「指定镜像升级…」，运维 → 镜像与网络只保留镜像源前缀与出网代理；后端字段兼容保留，隐藏字段不再向用户暴露。
+
 - **snapshot 同名覆盖重升**：面板版本保护放行「同 base 预发布流」的等版本/低序号升级（`1.3.0-snapshot` ↔ `1.3.0-snapshot.2` 互为覆盖迭代），snapshot tag 同名覆盖重发后填同名版本即可反复重升；跨 base 降级与正式版重复升级仍拒绝。此前同 tag 覆盖重发后被「目标版本不高于当前版本」挡住，无法重升。
 - **修复面板自升级遗留 web-dist 遮罩挂载（前端永不更新的真凶）**：生产 compose 曾用宿主目录热更前端（Node 时代「免重建镜像」做法），镜像化升级后该 bind 会遮住镜像内新前端——实测 1.3.0-snapshot 面板后端已是新版、前端永远旧版（换浏览器/电脑均无效，`/api/public/version` 与界面版本不一致）；自升级重建一律剥离指向 `/app/web-dist` 的 bind（`strip_shadow_binds`，补单测），前端从此跟随镜像；应急已将 NAS 宿主 web-dist 同步至镜像内容。
 - **修复应用镜像「可升级」横幅误报**：镜像站缓存刷新 / index 格式差异（官方 OCI index 与镜像站重打包的 docker manifest list）导致 digest 比较假阳性——实测 1.0.1 经 `ghcr.1ms.run` 拉取记录的 digest 与官方 index 不一致，横幅从部署起常亮；digest 未命中时追加按 **image ID（config digest，由层内容决定）** 二次判定，任一平台命中即视为已是最新。「镜像与网络」保存 tag/源后立即失效远程判定与最新镜像 id 缓存（原先旧结论还要挂 30 分钟 TTL）。

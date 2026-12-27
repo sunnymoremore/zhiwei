@@ -498,7 +498,9 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
                   <div className="upgrade-banner" style={{ marginBottom: 12 }}>
                     <span className="upgrade-banner-text">
                       <b>指定应用镜像版本</b>
-                      <span>填正式版本号（如 1.0.1）或 snapshot（如 1.1.0-snapshot）；保存 tag 即拉取并重建全部应用，回退改回旧版本号即可。</span>
+                      <span>
+                        填正式版本号（如 1.0.1）或 snapshot（如 1.1.0-snapshot）；保存 tag 即拉取并重建全部应用，回退改回旧版本号即可。
+                      </span>
                     </span>
                     <input
                       type="text"
@@ -948,4 +950,12 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
   );
 }
 
-import { RenameInstance, RenameUser, ResetPassword, InstanceSecurity, DeleteInstance, EditLaunch, UpgradeTagDialog } from './adminDialogs.js';
+import {
+  RenameInstance,
+  RenameUser,
+  ResetPassword,
+  InstanceSecurity,
+  DeleteInstance,
+  EditLaunch,
+  UpgradeTagDialog,
+} from './adminDialogs.js';

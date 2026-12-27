@@ -74,6 +74,30 @@ const DOWN_HTML: &str = concat!(
     "}}catch(e){setTimeout(rl,7000)}})();</script></body></html>",
 );
 
+/// 上游尚未就绪（guest nginx auth_basic 未收敛 / KasmVNC 6900 启动期 401）时返回给浏览器的
+/// "应用启动中，自动重试"页。面板会话即鉴权边界，正常链路不会向上游发 Basic 认证，
+/// 因此来自上游的 401 都属于启动瞬态，绝不应把 nginx 默认 401 错误页暴露给用户
+/// （用户截图曾看到 `401 Unauthorized nginx/1.22.1`，误以为 GitHub 打不开而反复重试）。
+/// 与 DOWN_HTML 区别：重试更快（2.5s）、文案明确"正在启动/自动刷新，无需重复点击打开"。
+const STARTING_HTML: &str = concat!(
+    "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
+    "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>\u{5e94}\u{7528}\u{542f}\u{52a8}\u{4e2d}\u{2026}</title><style>",
+    "html,body{height:100%;margin:0}body{display:flex;align-items:center;justify-content:center;background:#14161c;",
+    "color:#e7eaef;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}.box{text-align:center;",
+    "max-width:340px;padding:24px}.sp{width:34px;height:34px;border:3px solid rgba(255,255,255,.16);border-top-color:#07C160;",
+    "border-radius:50%;margin:0 auto 16px;animation:r 1s linear infinite}@keyframes r{to{transform:rotate(360deg)}}",
+    ".t{font-size:15px;font-weight:600}.s{font-size:13px;color:#969ca6;margin-top:8px;line-height:1.6}.b{margin-top:18px;",
+    "display:none}button{background:#07C160;color:#fff;border:0;border-radius:999px;padding:9px 22px;font-size:14px;cursor:pointer}",
+    "</style></head><body><div class=\"box\"><div class=\"sp\" id=\"sp\"></div><div class=\"t\" id=\"t\">\u{5e94}\u{7528}\u{542f}\u{52a8}\u{4e2d}\u{ff0c}\u{6b63}\u{5728}\u{81ea}\u{52a8}\u{5237}\u{65b0}\u{2026}</div>",
+    "<div class=\"s\" id=\"s\">\u{684c}\u{9762}\u{670d}\u{52a1}\u{521d}\u{59cb}\u{5316}\u{9700}\u{8981}\u{4e00}\u{4e9b}\u{65f6}\u{95f4}\u{ff0c}\u{8bf7}\u{7a0d}\u{5019}\u{ff0c}\u{65e0}\u{9700}\u{91cd}\u{590d}\u{70b9}\u{51fb}\u{201c}\u{6253}\u{5f00}\u{201d}\u{3002}</div>",
+    "<div class=\"b\" id=\"b\"><button onclick=\"location.reload()\">\u{91cd}\u{8bd5}</button></div></div><script>(function(){",
+    "function rl(){location.reload()}try{var K='zhiwei_up_retry',now=Date.now(),o={};try{o=JSON.parse(sessionStorage.getItem(K)||'{}')}catch(e){}",
+    "var n=(now-(o.t||0)>20000)?1:((o.n||0)+1);sessionStorage.setItem(K,JSON.stringify({n:n,t:now}));",
+    "if(n<=20){setTimeout(rl,2500)}else{document.getElementById('sp').style.display='none';document.getElementById('b').style.display='block';",
+    "document.getElementById('t').textContent='\u{5e94}\u{7528}\u{542f}\u{52a8}\u{8f83}\u{6162}';document.getElementById('s').textContent='\u{53ef}\u{7ee7}\u{7eed}\u{91cd}\u{8bd5}\u{ff0c}\u{6216}\u{5728}\u{5e94}\u{7528}\u{5361}\u{7247}\u{91cd}\u{542f}\u{5e94}\u{7528}\u{3002}'",
+    "}}catch(e){setTimeout(rl,2500)}})();</script></body></html>",
+);
+
 /// 从 `/remote/{id}/{rest}` 路径解析 id 与去掉前缀后的上游路径（不含 query）。
 fn split_remote_path(path: &str) -> Option<(String, String)> {
     let tail = path.strip_prefix("/remote/")?;
@@ -107,6 +131,25 @@ fn down_response(accept: &str) -> Response {
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
             .header(header::CACHE_CONTROL, "no-store")
             .body(Body::from("\u{684c}\u{9762}\u{670d}\u{52a1}\u{6682}\u{65f6}\u{4e0d}\u{53ef}\u{7528}"))
+            .unwrap()
+    }
+}
+
+/// 上游启动期 401 → 友好自动重试页（浏览器导航）或纯文本 503（子资源）。
+fn starting_response(accept: &str) -> Response {
+    if accept.contains("text/html") {
+        Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(STARTING_HTML))
+            .unwrap()
+    } else {
+        Response::builder()
+            .status(StatusCode::SERVICE_UNAVAILABLE)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from("\u{5e94}\u{7528}\u{542f}\u{52a8}\u{4e2d}\u{ff0c}\u{8bf7}\u{7a0d}\u{5019}\u{91cd}\u{8bd5}"))
             .unwrap()
     }
 }
@@ -716,7 +759,15 @@ pub async fn remote_proxy(
     let is_page = upstream_path.starts_with("/vnc/index.html");
     let dur = Duration::from_secs(if is_page { 25 } else { 60 });
     match forward_http(rb, dur, &accept).await {
-        HttpUpstream::Ok(resp) => Ok(resp),
+        HttpUpstream::Ok(resp) => {
+            // 上游 401 只可能是 guest nginx auth_basic 尚未收敛或 KasmVNC 6900 未就绪的启动瞬态：
+            // 面板会话已是鉴权边界，不向上游发 Basic 认证，故不该把 nginx 默认 401 页透给用户。
+            if resp.status() == StatusCode::UNAUTHORIZED {
+                Ok(starting_response(&accept))
+            } else {
+                Ok(resp)
+            }
+        }
         HttpUpstream::ConnectRefused => {
             if is_page {
                 remote_heal::record_down(&inst, "拒绝连接").await;
@@ -764,6 +815,17 @@ mod tests {
         assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "text/html; charset=utf-8");
         let r2 = down_response("*/*");
+        assert_eq!(r2.headers().get(header::CONTENT_TYPE).unwrap(), "text/plain; charset=utf-8");
+    }
+
+    #[test]
+    fn starting_response_replaces_upstream_401() {
+        let r = starting_response("text/html,application/xhtml+xml");
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(r.headers().get(header::CONTENT_TYPE).unwrap(), "text/html; charset=utf-8");
+        assert_eq!(r.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+        let r2 = starting_response("*/*");
+        assert_eq!(r2.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(r2.headers().get(header::CONTENT_TYPE).unwrap(), "text/plain; charset=utf-8");
     }
 

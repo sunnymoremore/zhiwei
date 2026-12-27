@@ -3,7 +3,7 @@
 //   应用镜像拉取由 Docker 守护进程执行（面板经 docker.sock 发起），面板无法对单次拉取挂代理，
 //   正解是「换镜像源前缀」——用实测可用的国内公共加速域名替换 ghcr.io（免费免登录，
 //   预设毫秒镜像 ghcr.1ms.run / SparkCR ghcr.sparkcr.cn，均为第三方公益服务，可用性可能变化）；
-// - 应用镜像 tag 与面板版本独立（各自发版互不牵连），默认 latest，可显式指定；
+// - 应用镜像 tag 由「系统管理 → 应用页」的「指定版本升级」/ 单应用「指定镜像升级…」维护，此处只管镜像源与出网代理；
 // - 出网代理仅作用于面板自身的版本检查 / 源探测请求；拉取加速请用镜像源或 Docker 层代理。
 import { useEffect, useState } from 'react';
 import { api } from '../../client';
@@ -139,7 +139,6 @@ export function ImageNetworkSection() {
             DEFAULT_PREFIX + '（留空 = 官方源）',
             'registry[/命名空间]，不要带 http(s)://；官方源留空即可',
           )}
-          {field('应用镜像 tag', 'wechatTag', 'latest（默认）', '与面板版本独立：面板升级不牵动应用镜像，反之亦然；一般保持 latest。可填 snapshot tag（如 1.1.0-snapshot）手动升级预发布版本——检查更新按 digest 对比，不会主动报告 snapshot', true)}
           {field(
             '面板出网代理',
             'httpProxy',

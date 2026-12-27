@@ -57,6 +57,11 @@ export function InstanceAdminCard({
   const prov = inst.provision;
   const creating = prov?.state === 'creating';
   const createFailed = prov?.state === 'failed';
+  // 应用镜像拉取进度：拿到总大小时显示确定性百分比，否则才用不确定滑动条
+  const provPct =
+    creating && prov?.step === 'pulling' && prov.totalMB && prov.totalMB > 0
+      ? Math.min(100, Math.round(((prov.downloadedMB || 0) / prov.totalMB) * 100))
+      : null;
   const working = !!acting || busy || creating; // lifecycle action / WeChat update download / background creation in progress → lock the row
   const profile = appPreset(inst.kind);
 
@@ -83,7 +88,7 @@ export function InstanceAdminCard({
   else if (installed) sub = wx.version ? `版本 ${wx.version}` : '已就绪';
   else sub = '还没安装';
 
-  const isImgRelease = !!inst.imageVersion && /^\d+\.\d+\.\d+$/.test(inst.imageVersion);
+  const isImgRelease = !!inst.imageVersion && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(inst.imageVersion);
   const menuItems: RowMenuItem[] = [
     { group: '运维' },
     ...(!offline && profile.needsInstall
@@ -163,12 +168,12 @@ export function InstanceAdminCard({
               </span>
             )}
             {inst.imageTag && (
-              <span className="tag tag-muted" title="该应用使用独立镜像 tag，不跟随全局「应用镜像 tag」；在菜单「指定镜像升级…」留空即可回归全局">
+              <span className="tag tag-muted" title="该应用使用独立镜像 tag，不跟随全局镜像设置；在菜单「指定镜像升级…」留空即可回归全局">
                 独立 {inst.imageTag}
               </span>
             )}
             {outdated && !acting && (
-              <span className="tag tag-warn" title="该应用的镜像落后于最新版，在「系统管理 → 升级应用」更新">
+              <span className="tag tag-warn" title="该应用的镜像落后于最新版，可在应用页「指定版本升级」更新">
                 可升级
               </span>
             )}
@@ -177,10 +182,16 @@ export function InstanceAdminCard({
           <p className={'app-card-note' + (createFailed && !acting ? ' is-fail' : '')}>{sub}</p>
           {createFailed && !acting && prov?.hint && <p className="app-card-hint">{prov.hint}</p>}
           {working && (
-            <div className="wx-progress app-card-progress">
+            <div className="wx-progress app-card-progress" role="progressbar" aria-label="下载安装进度">
               <div
-                className={'wx-progress-bar' + (acting || creating || wx.percent < 0 ? ' indeterminate' : '')}
-                style={!acting && !creating && wx.percent >= 0 ? { width: `${wx.percent}%` } : undefined}
+                className={'wx-progress-bar' + (acting || (creating && provPct === null) || wx.percent < 0 ? ' indeterminate' : '')}
+                style={
+                  provPct !== null
+                    ? { width: `${provPct}%` }
+                    : !acting && !creating && wx.percent >= 0
+                      ? { width: `${wx.percent}%` }
+                      : undefined
+                }
               />
             </div>
           )}

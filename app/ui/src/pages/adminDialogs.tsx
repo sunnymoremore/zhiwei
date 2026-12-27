@@ -50,7 +50,15 @@ export function EditLaunch({ inst, onClose, onDone }: { inst: AppWithStatus; onC
 
 // 单应用「指定镜像升级」：给该应用设置独立镜像 tag（空 = 清除回归全局）后仅升级这一个应用；
 // snapshot（如 1.1.0-snapshot）可先灰度到单个应用实测，其他应用不受影响。
-export function UpgradeTagDialog({ inst, onClose, onDone }: { inst: AppWithStatus; onClose: () => void; onDone: (tag: string, id: string) => void }) {
+export function UpgradeTagDialog({
+  inst,
+  onClose,
+  onDone,
+}: {
+  inst: AppWithStatus;
+  onClose: () => void;
+  onDone: (tag: string, id: string) => void;
+}) {
   const [tag, setTag] = useState(inst.imageTag || '');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
@@ -79,7 +87,8 @@ export function UpgradeTagDialog({ inst, onClose, onDone }: { inst: AppWithStatu
         style={{ fontFamily: 'ui-monospace, monospace' }}
       />
       <p className="app-card-note">
-        独立 tag 仅作用于该应用：填正式版本号或 snapshot（如 1.1.0-snapshot）灰度实测；留空提交 = 清除独立 tag，回归全局「应用镜像 tag」。聊天记录保留。
+        独立 tag 仅作用于该应用：填正式版本号或 snapshot（如 1.1.0-snapshot）灰度实测；留空提交 = 清除独立
+        tag，回归全局镜像设置（应用页「指定版本升级」）。聊天记录保留。
       </p>
       {err && <div className="error">{err}</div>}
       <div className="modal-actions">

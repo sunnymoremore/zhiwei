@@ -344,11 +344,12 @@ export interface ProvisionMeta {
 const fmtMB = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
 // One-line progress copy for the provisioning phase, shared by app cards, the home page and the desktop page
 export function createProgressText(p: ProvisionMeta): string {
-  if (p.step !== 'pulling') return '正在创建容器…';
+  if (p.step !== 'pulling') return '下载安装中 · 镜像已就绪，正在创建容器…';
   const got = p.downloadedMB || 0;
   const total = p.totalMB || 0;
-  if (!got) return '正在拉取应用镜像（首次约 1~2GB，连接镜像源中…）';
-  return `正在拉取应用镜像 · 已下载 ${fmtMB(got)}${total > got ? ` / ${fmtMB(total)}` : ''}`;
+  if (!got) return '下载安装中 · 正在连接镜像源拉取应用镜像（首次约 1~2GB）…';
+  const pct = total > 0 ? Math.min(100, Math.round((got / total) * 100)) : null;
+  return `下载安装中 · ${pct !== null ? `${pct}% · ` : ''}已下载 ${fmtMB(got)}${total > got ? ` / ${fmtMB(total)}` : ''}`;
 }
 
 export interface VolumeItem {

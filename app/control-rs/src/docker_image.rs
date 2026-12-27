@@ -710,9 +710,37 @@ pub async fn ensure_image_ref(image: &str, inst_id: Option<&str>) -> Result<(), 
 // ---------- 应用镜像版本（CI label / 短 id；5 分钟缓存） ----------
 static IMAGE_VERSIONS: OnceLock<Mutex<HashMap<String, CacheEntry<String>>>> = OnceLock::new();
 
+/// 从容器具名镜像引用解析 semver 版本 tag（正式版 / prerelease 如 1.1.0-snapshot）。
+/// 相比镜像 label org.opencontainers.image.version，tag 是部署时实际指定的版本锚点：
+/// snapshot 镜像构建参数若沿用 base 版本（如 label=1.1.0 但 tag=1.1.0-snapshot），
+/// 以 tag 为准才能如实反映「跑的是快照，不是正式版」。自构建镜像 / :latest / image id 返回 None。
+fn version_from_image_ref(image_ref: &str) -> Option<String> {
+    let tag = image_ref.rsplit('/').next()?.rsplit_once(':')?.1;
+    let ver = tag.strip_prefix('v').unwrap_or(tag);
+    let (base, pre) = match ver.split_once('-') {
+        Some((b, p)) => (b, Some(p)),
+        None => (ver, None),
+    };
+    let mut it = base.split('.');
+    let a: u32 = it.next()?.parse().ok()?;
+    let b: u32 = it.next()?.parse().ok()?;
+    let c: u32 = it.next()?.parse().ok()?;
+    if it.next().is_some() { return None; }
+    if let Some(p) = pre {
+        if p.is_empty() || !p.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-')) {
+            return None;
+        }
+    }
+    let _ = (a, b, c);
+    Some(ver.to_string())
+}
+
 pub async fn instance_image_version(container_name: &str) -> Option<String> {
     let info = inspect_container(container_name).await?;
     let img_id = info.image.clone()?;
+    if let Some(v) = version_from_image_ref(&img_id) {
+        return Some(v);
+    }
     const TTL: Duration = Duration::from_secs(5 * 60);
     let cache = IMAGE_VERSIONS.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(e) = cache.lock().unwrap().get(&img_id) {
@@ -1086,6 +1114,17 @@ mod tests {
         // 无 tag 的引用：追加
         assert_eq!(image_with_tag("ghcr.io/acme/zhiwei-wechat", "1.0.1"), "ghcr.io/acme/zhiwei-wechat:1.0.1");
         assert_eq!(image_with_tag("192.168.1.5:5000/zhiwei-wechat", "1.0.1"), "192.168.1.5:5000/zhiwei-wechat:1.0.1");
+    }
+
+    // ---------- version_from_image_ref ----------
+    #[test]
+    fn version_from_image_ref_parses_release_and_snapshot() {
+        assert_eq!(version_from_image_ref("ghcr.1ms.run/sunnymoremore/zhiwei-wechat:1.1.0-snapshot"), Some("1.1.0-snapshot".into()));
+        assert_eq!(version_from_image_ref("ghcr.io/sunnymoremore/zhiwei-wechat:1.0.1"), Some("1.0.1".into()));
+        assert_eq!(version_from_image_ref("ghcr.io/sunnymoremore/zhiwei-wechat:v1.3.0-snapshot.2"), Some("1.3.0-snapshot.2".into()));
+        assert_eq!(version_from_image_ref("ghcr.io/sunnymoremore/zhiwei-wechat:latest"), None);
+        assert_eq!(version_from_image_ref("sha256:abcdef0123456789"), None);
+        assert_eq!(version_from_image_ref("002bbfb440bc"), None);
     }
 
     // ---------- provision_pull_error 文案 ----------
