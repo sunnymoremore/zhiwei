@@ -1,11 +1,11 @@
-//! GitHub 应用 per-instance 配置（ghforward P1 出口 + P2 账号密码）。
+//! GitHub 应用 per-instance 配置（ghforward P1 出口 + P2 账号密码 + 2FA TOTP）。
 //!
 //! 存储沿用 registry.json 的 `settings.githubProxy[id]` / `settings.githubAccounts[id]`：
 //! 与 feedback.rs 的反馈 token 分域，继承同一套原子写（tmp → fsync → rename，0600）与
 //! SQLite 主存镜像；对外 GET 一律脱敏，写操作时空字符串代表「不改该密钥」，防误清空与明文回填。
 //!
-//! 安全红线：出口默认只绑容器回环、final=direct、域名清单分流；账号密码只以 0600 权限落盘，
-//! 不进环境变量、不进日志、不进接口响应（连掩码都不回传），不生成含明文密码的命令或剪贴板内容。
+//! 安全红线：出口默认只绑容器回环、final=direct、域名清单分流；账号密码与可选 TOTP 密钥只以 0600
+//! 权限落盘，不进环境变量、不进日志、不进接口响应（连掩码都不回传），不生成含明文密码的命令或剪贴板内容。
 use crate::error::{ApiError, ApiResult};
 use crate::registry::SharedRegistry;
 use serde_json::{json, Value};
@@ -114,8 +114,63 @@ fn account_username(a: &Value) -> String {
         .collect()
 }
 
-/// 最小账号字段：账号（username）+ 密码（password）+ 备注（note）。
-/// 密码不 trim（首尾空格可能是密码本身）；空字符串 = 保留原密码，clearPassword = 显式清空。
+/// 规范化 Base32（Google Authenticator 设置密钥）：去空格与连字符、转大写，校验字符集与长度。
+fn sanitize_totp_secret(raw: &str) -> ApiResult<String> {
+    let s: String = raw
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '=')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if s.len() < 16 || s.len() > 64 || !s.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7')) {
+        return Err(ApiError::BadRequest("2FA 密钥格式不正确（应为 16~64 位 Base32 字符）".into()));
+    }
+    Ok(s)
+}
+
+/// RFC 6238 TOTP（SHA1 / 6 位 / 30 秒，与 GitHub 官方 Authenticator 参数一致）。
+/// 仅后端在自动登录时计算一次性验证码，绝不回传密钥或验证码给前端持久化。
+pub fn totp_code(secret: &str, now_secs: i64) -> Option<String> {
+    let clean: String = secret
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '=')
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if clean.len() < 16 || clean.len() > 64 || !clean.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7')) {
+        return None;
+    }
+    let mut key = Vec::with_capacity(clean.len() * 5 / 8);
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for b in clean.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'2'..=b'7' => b - b'2' + 26,
+            _ => return None,
+        };
+        acc = (acc << 5) | v as u32;
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            key.push(((acc >> bits) & 0xFF) as u8);
+        }
+    }
+    if key.is_empty() {
+        return None;
+    }
+    let counter = (now_secs.div_euclid(30)).to_be_bytes();
+    let hmac_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &key);
+    let tag = ring::hmac::sign(&hmac_key, &counter);
+    let b = tag.as_ref();
+    let offset = (b[b.len() - 1] & 0x0F) as usize;
+    let bin = ((b[offset] & 0x7F) as u32) << 24
+        | (b[offset + 1] as u32) << 16
+        | (b[offset + 2] as u32) << 8
+        | b[offset + 3] as u32;
+    Some(format!("{:06}", bin % 1_000_000))
+}
+
+/// 最小账号字段：账号（username）+ 密码（password）+ 备注（note）+ 可选 2FA 密钥（totpSecret）。
+/// 密码与 TOTP 密钥均不 trim（首尾空格可能是密码本身）；空字符串 = 保留原值，clearPassword / clearTotp = 显式清空。
 fn sanitize_account(raw: &Value, existing: Option<&Value>) -> ApiResult<Value> {
     let base = existing.cloned().unwrap_or_else(|| json!({}));
     let text = |k: &str, max: usize| -> String {
@@ -156,6 +211,14 @@ fn sanitize_account(raw: &Value, existing: Option<&Value>) -> ApiResult<Value> {
             }
         }
     };
+    let totp_secret = if raw.get("clearTotp").and_then(|v| v.as_bool()).unwrap_or(false) {
+        String::new()
+    } else {
+        match raw.get("totpSecret").and_then(|v| v.as_str()) {
+            Some(s) if !s.is_empty() => sanitize_totp_secret(s)?,
+            _ => as_str(base.get("totpSecret")).unwrap_or("").to_string(),
+        }
+    };
     // 更新时 id 不可变，沿用既有记录；仅新建时生成。
     let id = match existing.and_then(|e| as_str(e.get("id"))) {
         Some(old) => old.to_string(),
@@ -174,18 +237,20 @@ fn sanitize_account(raw: &Value, existing: Option<&Value>) -> ApiResult<Value> {
         "id": id,
         "username": username,
         "password": password,
+        "totpSecret": totp_secret,
         "note": note,
         "updatedAt": now_iso(),
     }))
 }
 
-/// 对外脱敏：只构造白名单字段，绝不回传密码或密码掩码，也顺带清掉旧版 PAT/SSH 字段。
+/// 对外脱敏：只构造白名单字段，绝不回传密码、TOTP 密钥或任何掩码，也顺带清掉旧版 PAT/SSH 字段。
 fn public_account(a: &Value) -> Value {
     json!({
         "id": as_str(a.get("id")).unwrap_or(""),
         "username": account_username(a),
         "note": as_str(a.get("note")).unwrap_or(""),
         "passwordSet": !as_str(a.get("password")).unwrap_or("").is_empty(),
+        "totpSet": !as_str(a.get("totpSecret")).unwrap_or("").is_empty(),
         "updatedAt": as_str(a.get("updatedAt")).unwrap_or(""),
     })
 }
@@ -387,6 +452,33 @@ mod tests {
         assert!(c.account_create("a1", &json!({"password": "x"})).is_err(), "账号必填");
         assert!(c.account_create("a1", &json!({"username": "u", "password": "p".repeat(1025)})).is_err());
         assert!(c.account_create("a1", &json!({"username": "u", "password": "a\0b"})).is_err());
+    }
+
+    #[test]
+    fn totp_code_matches_rfc6238_and_public_never_leaks_secret() {
+        // RFC 6238 附录 B 测试向量（SHA1 8 位为 94287082 / 07081804 / 89005924，取低 6 位）
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        assert_eq!(totp_code(secret, 59).as_deref(), Some("287082"));
+        assert_eq!(totp_code(secret, 1111111109).as_deref(), Some("081804"));
+        assert_eq!(totp_code(secret, 1234567890).as_deref(), Some("005924"));
+        assert_eq!(totp_code(&format!("{secret}===="), 59).as_deref(), Some("287082"), "兼容 Base32 填充");
+        assert_eq!(totp_code("INVALID!!!", 59), None);
+
+        let c = cfg();
+        let a = c.account_create("a1", &json!({"username": "octocat", "password": "pw", "totpSecret": "gezd gnbv gy3t qojq gezd gnbv gy3t qojq"})).unwrap();
+        assert_eq!(a["totpSet"], true);
+        assert!(a.get("totpSecret").is_none(), "TOTP 密钥绝不出接口");
+        assert!(c.accounts_public("a1").to_string().contains("GEZDGNBV") == false);
+        let aid = a["id"].as_str().unwrap();
+        assert_eq!(c.account_secret("a1", aid).unwrap()["totpSecret"], json!(secret));
+        // 空补丁保留密钥
+        let b = c.account_update("a1", aid, &json!({"note": "新备注"})).unwrap().unwrap();
+        assert_eq!(b["totpSet"], true);
+        assert_eq!(c.account_secret("a1", aid).unwrap()["totpSecret"], json!(secret));
+        // 显式清除
+        let d = c.account_update("a1", aid, &json!({"clearTotp": true})).unwrap().unwrap();
+        assert_eq!(d["totpSet"], false);
+        assert!(c.account_create("a1", &json!({"username": "u", "totpSecret": "short"})).is_err());
     }
 
     #[test]

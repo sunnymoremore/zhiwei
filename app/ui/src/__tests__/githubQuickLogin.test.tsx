@@ -16,7 +16,9 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
     if (url.endsWith('/github/accounts') && !init?.method) {
-      return Promise.resolve(json({ accounts: [{ id: 'acc1', username: 'octocat', note: '公司号', passwordSet: true, updatedAt: '' }] }));
+      return Promise.resolve(
+        json({ accounts: [{ id: 'acc1', username: 'octocat', note: '公司号', passwordSet: true, totpSet: false, updatedAt: '' }] }),
+      );
     }
     if (url.includes('/github/accounts/acc1/login')) {
       return Promise.resolve(json({ ok: true, detail: '已填入账号密码并提交登录' }));
@@ -53,5 +55,29 @@ describe('GithubQuickLogin', () => {
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/login'))).toBe(true));
     const post = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/login'));
     expect(JSON.parse(String(post![1].body))).toEqual({ submit: false });
+  });
+
+  it('服务端返回 needsOtp 时弹框要求输入 6 位码，再以 otp 提交', async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith('/github/accounts') && !init?.method) {
+        return Promise.resolve(
+          json({ accounts: [{ id: 'acc1', username: 'octocat', note: '', passwordSet: true, totpSet: false, updatedAt: '' }] }),
+        );
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (body.otp) return Promise.resolve(json({ ok: true, detail: '已填入账号密码与双因子验证码并提交登录' }));
+      return Promise.resolve(json({ ok: false, needsOtp: true, detail: '需要双因子验证码，请输入 Google Authenticator 的 6 位码' }));
+    });
+    render(<GithubQuickLogin id="app1" toast={toast} onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByText('一键登录'));
+    await waitFor(() => expect(screen.getByLabelText('选择登录账号')).toBeTruthy());
+    fireEvent.click(screen.getByText('一键登录', { selector: '.gh-login-acts button.btn-primary' }));
+    await waitFor(() => expect(screen.getByLabelText('双因子验证码')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('双因子验证码'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByText('提交验证码'));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('已填入账号密码与双因子验证码并提交登录', 'ok'));
+    const post = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/login')).pop();
+    expect(JSON.parse(String(post![1].body))).toEqual({ submit: true, otp: '123456' });
+    expect(String(post![1].body)).not.toContain('password');
   });
 });

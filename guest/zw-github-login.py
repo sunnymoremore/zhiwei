@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""GitHub 登录页一键填入 / 一键登录（仅容器回环 CDP，stdin 传入凭据）。
+"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码（仅容器回环 CDP，stdin 传入凭据）。
 
-契约：stdin 为 JSON {"username": "...", "password": "...", "submit": false|true, "port": 9222}；
-stdout 为 JSON {"ok": bool, "detail": "..."}。
+契约：stdin 为 JSON
+  {"username": "...", "password": "...", "submit": false|true,
+   "otp": "123456"|"", "port": 9222}
+stdout 为 JSON {"ok": bool, "needsOtp": bool?, "detail": "..."}。
+submit=true 时若页面跳到 GitHub 双因子验证（Google Authenticator / TOTP），
+带 otp 则自动填入并提交；不带 otp 则返回 needsOtp=true 让前端弹框要求手动输入。
 安全红线：凭据从 stdin 读取，绝不进命令行参数、环境变量、日志或错误文本。
 """
 
@@ -12,8 +16,11 @@ import os
 import socket
 import struct
 import sys
+import time
 import urllib.parse
 import urllib.request
+
+OTP_SELECTOR = 'input[name="app_otp"], #app_otp, input[name="otp"], input[autocomplete="one-time-code"]'
 
 
 def emit(obj, code=0):
@@ -127,25 +134,34 @@ def find_login_page(targets):
         except ValueError:
             continue
         if host == "github.com" or host.endswith(".github.com"):
-            if "/login" in url or "/session" in url or url.rstrip("/") == "https://github.com":
+            if any(k in url for k in ("/login", "/session", "two-factor")) or url.rstrip("/") == "https://github.com":
                 return t
     return None
 
 
-def build_js(username, password, submit):
-    u = json.dumps(username, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-    p = json.dumps(password, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+def js_literal(s):
+    return json.dumps(s, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def build_js(username, password, submit, otp_selector):
+    u = js_literal(username)
+    p = js_literal(password)
     s = "true" if submit else "false"
+    o = js_literal(otp_selector)
     return f"""(() => {{
-  const u = document.querySelector('#login_field, input[name="login"], input[autocomplete="username"]');
-  const p = document.querySelector('#password, input[name="password"], input[autocomplete="current-password"]');
-  if (!u || !p) return {{ ok: false, detail: '当前页面不是 GitHub 登录页，请先点 Sign in 进入登录页' }};
+  const otpSel = {o};
   const setVal = (el, v) => {{
     const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
     el.dispatchEvent(new Event('input', {{ bubbles: true }}));
     el.dispatchEvent(new Event('change', {{ bubbles: true }}));
   }};
+  const u = document.querySelector('#login_field, input[name="login"], input[autocomplete="username"]');
+  const p = document.querySelector('#password, input[name="password"], input[autocomplete="current-password"]');
+  if (!u || !p) {{
+    if (document.querySelector(otpSel)) return {{ ok: false, needsOtp: true, detail: '需要双因子验证码，请输入 Google Authenticator 的 6 位码' }};
+    return {{ ok: false, detail: '当前页面不是 GitHub 登录页，请先点 Sign in 进入登录页' }};
+  }}
   setVal(u, {u});
   setVal(p, {p});
   if ({s}) {{
@@ -153,9 +169,28 @@ def build_js(username, password, submit):
     if (!form) return {{ ok: false, detail: '未找到登录表单，已填入账号密码，请手动点 Sign in' }};
     if (typeof form.requestSubmit === 'function') form.requestSubmit();
     else form.submit();
-    return {{ ok: true, detail: '已填入账号密码并提交登录' }};
+    return {{ ok: true, phase: 'submitted', detail: '已填入账号密码并提交登录' }};
   }}
   return {{ ok: true, detail: '已填入账号密码，请点 Sign in 登录' }};
+}})()"""
+
+
+def build_otp_js(otp, otp_selector):
+    o = js_literal(otp_selector)
+    code = js_literal(otp)
+    return f"""(() => {{
+  const el = document.querySelector({o});
+  if (!el) return {{ ok: true, url: location.href, detail: '已填入账号密码并提交登录' }};
+  if (!{code}) return {{ ok: false, needsOtp: true, detail: '需要双因子验证码，请输入 Google Authenticator 的 6 位码' }};
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, {code});
+  el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+  el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  const form = el.form || document.querySelector('form[action*="two-factor"], form[action*="verified-device"]');
+  if (!form) return {{ ok: false, detail: '未找到双因子验证表单，已填入验证码，请手动点 Verify' }};
+  if (typeof form.requestSubmit === 'function') form.requestSubmit();
+  else form.submit();
+  return {{ ok: true, detail: '已填入账号密码与双因子验证码并提交登录' }};
 }})()"""
 
 
@@ -164,14 +199,16 @@ def main():
         data = json.loads(sys.stdin.read())
     except Exception:
         emit({"ok": False, "detail": "一键登录请求格式错误"}, 1)
-    username = str(data.get("username") or "")
-    password = str(data.get("password") or "")
-    submit = bool(data.get("submit"))
+    username = "".join(ch for ch in str(data.get("username") or "") if ch.isprintable())
+    password = "".join(ch for ch in str(data.get("password") or "") if ch.isprintable())
+    otp = "".join(ch for ch in str(data.get("otp") or "") if ch.isascii() and ch.isalnum())[:16]
+    submit = bool(data.get("submit")) or bool(otp)
     try:
         port = int(data.get("port") or 9222)
     except (TypeError, ValueError):
         port = 9222
-    if not username or not password:
+    otp_only = bool(otp) and not username and not password
+    if not otp_only and (not username or not password):
         emit({"ok": False, "detail": "该账号未保存密码，请先在 GitHub 设置里填写账号密码"}, 1)
     try:
         targets = http_json(port, "/json/list")
@@ -179,8 +216,24 @@ def main():
         if not page or not page.get("webSocketDebuggerUrl"):
             emit({"ok": False, "detail": "当前未打开 GitHub 登录页，请先点 Sign in 进入登录页"}, 1)
         cdp = CdpClient(page["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
-        result = cdp.evaluate(build_js(username, password, submit))
-        emit(result if result.get("ok") is False else {"ok": True, "detail": str(result.get("detail") or "已完成")}, 0 if result.get("ok") else 1)
+        if otp_only:
+            result = cdp.evaluate(build_otp_js(otp, OTP_SELECTOR))
+        else:
+            result = cdp.evaluate(build_js(username, password, submit, OTP_SELECTOR))
+            if result.get("ok") and result.get("phase") == "submitted":
+                # 等待登录表单提交后的页面跳转，再检测是否出现 2FA 输入框
+                for _ in range(5):
+                    time.sleep(0.6)
+                    result = cdp.evaluate(build_otp_js(otp, OTP_SELECTOR))
+                    if result.get("needsOtp") or result.get("ok") is False:
+                        break
+                    url = str(result.get("url") or "")
+                    if "/session" not in url and "/login" not in url:
+                        break
+        if result.get("needsOtp"):
+            emit({"ok": False, "needsOtp": True, "detail": str(result.get("detail") or "请输入双因子验证码")}, 0)
+        emit(result if result.get("ok") is False else {"ok": True, "detail": str(result.get("detail") or "已完成")},
+             0 if result.get("ok") else 1)
     except Exception as e:
         # 只回传错误类别，绝不拼接 stdin 凭据
         emit({"ok": False, "detail": f"一键填入失败：{type(e).__name__}"}, 1)

@@ -89,8 +89,9 @@ pub async fn account_delete(
     Ok(Json(json!({ "ok": true })))
 }
 
-/// 在 GitHub 登录页一键填入账号密码 / 一键提交登录。
-/// 密码只经 docker exec stdin 送进 guest 的 CDP 辅助脚本，不进命令行、环境变量、日志或前端响应。
+/// 在 GitHub 登录页一键填入账号密码 / 一键提交登录 / 双因子验证码。
+/// 密码与 TOTP 密钥只经 docker exec stdin 送进 guest 的 CDP 辅助脚本，不进命令行、环境变量、日志或前端响应。
+/// 若页面进入 2FA 且未配置自动 TOTP 密钥，返回 `needsOtp: true` 让前端弹框要求手动输入 6 位码。
 pub async fn account_login(
     State(s): State<Arc<AppState>>,
     _admin: AdminUser,
@@ -106,7 +107,21 @@ pub async fn account_login(
         return Err(ApiError::BadRequest("该账号未保存密码，请先在 GitHub 设置里填写账号密码".into()));
     }
     let submit = body.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
-    let payload = json!({ "username": username, "password": password, "submit": submit }).to_string();
+    let mut otp = body
+        .get("otp")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .collect::<String>();
+    if otp.is_empty() && submit {
+        // 若账号保存了 TOTP 密钥（Google Authenticator 设置密钥），后端本地算当前 6 位码，密钥不进 guest。
+        if let Some(secret) = acc.get("totpSecret").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            otp = crate::github_config::totp_code(secret, chrono::Utc::now().timestamp()).unwrap_or_default();
+        }
+    }
+    let payload = json!({ "username": username, "password": password, "submit": submit, "otp": otp }).to_string();
     let out = crate::docker_shared::exec_capture_stdin(
         &inst.container_name,
         &["python3", "/zw/zw-github-login.py"],
@@ -117,6 +132,10 @@ pub async fn account_login(
     .map_err(|e| ApiError::BadRequest(format!("一键登录执行失败：{e}")))?;
     let result: Value = serde_json::from_str(out.trim())
         .unwrap_or_else(|_| json!({ "ok": false, "detail": "一键登录返回格式异常" }));
+    // 2FA 需要用户输入 6 位验证码：不是错误，按 200 返回让前端弹框。
+    if result.get("needsOtp").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok((no_store(), Json(result)));
+    }
     if result.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         let detail = result.get("detail").and_then(|v| v.as_str()).unwrap_or("一键登录失败");
         return Err(ApiError::BadRequest(detail.to_string()));

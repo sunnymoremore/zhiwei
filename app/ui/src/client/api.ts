@@ -669,16 +669,19 @@ const githubApi = {
   githubProxySave: (id: string, patch: Partial<GithubProxyConfig>) =>
     sendRequest<GithubProxyConfig>(`/api/apps/${id}/github/proxy`, { method: 'PUT', body: JSON.stringify(patch) }),
   githubAccountsList: (id: string) => sendRequest<{ accounts: GithubPublicAccount[] }>(`/api/apps/${id}/github/accounts`),
-  githubAccountCreate: (id: string, body: { username: string; password?: string; note?: string }) =>
+  githubAccountCreate: (id: string, body: { username: string; password?: string; note?: string; totpSecret?: string }) =>
     sendRequest<GithubPublicAccount>(`/api/apps/${id}/github/accounts`, { method: 'POST', body: JSON.stringify(body) }),
-  githubAccountUpdate: (id: string, aid: string, body: { username: string; password?: string; note?: string; clearPassword?: boolean }) =>
-    sendRequest<GithubPublicAccount>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  githubAccountUpdate: (
+    id: string,
+    aid: string,
+    body: { username: string; password?: string; note?: string; totpSecret?: string; clearPassword?: boolean; clearTotp?: boolean },
+  ) => sendRequest<GithubPublicAccount>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'PATCH', body: JSON.stringify(body) }),
   githubAccountDelete: (id: string, aid: string) =>
     sendRequest<{ ok: boolean }>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'DELETE' }),
-  githubAccountLogin: (id: string, aid: string, submit: boolean) =>
-    sendRequest<{ ok: boolean; detail: string }>(`/api/apps/${id}/github/accounts/${aid}/login`, {
+  githubAccountLogin: (id: string, aid: string, submit: boolean, otp?: string) =>
+    sendRequest<{ ok: boolean; needsOtp?: boolean; detail: string }>(`/api/apps/${id}/github/accounts/${aid}/login`, {
       method: 'POST',
-      body: JSON.stringify({ submit }),
+      body: JSON.stringify(otp ? { submit, otp } : { submit }),
     }),
 };
 

@@ -85,12 +85,13 @@ export interface GithubProxyConfig {
   domains: string[];
   updatedAt: string;
 }
-/** 服务端只返回白名单字段；密码永不回传，也不回传掩码。 */
+/** 服务端只返回白名单字段；密码与 2FA 密钥永不回传，也不回传掩码。 */
 export interface GithubPublicAccount {
   id: string;
   username: string;
   note: string;
   passwordSet: boolean;
+  totpSet: boolean;
   updatedAt: string;
 }
 export interface PanelApp {

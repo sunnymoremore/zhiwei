@@ -688,6 +688,13 @@
 .gh-login-fab {
   border-radius: 999px;
   box-shadow: 0 2px 10px rgba(var(--shadow) / 0.18);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.gh-login-fab:active {
+  cursor: grabbing;
 }
 .gh-login-card {
   width: 268px;

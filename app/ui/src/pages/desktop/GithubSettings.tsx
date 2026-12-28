@@ -8,6 +8,7 @@ type Toast = (msg: string, kind?: 'ok' | 'error' | 'info') => void;
 const emptyForm = {
   username: '',
   password: '',
+  totpSecret: '',
   note: '',
 };
 
@@ -32,6 +33,7 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
   const [form, setForm] = useState(emptyForm);
   const [editing, setEditing] = useState<string | null>(null);
   const [clearPassword, setClearPassword] = useState(false);
+  const [clearTotp, setClearTotp] = useState(false);
 
   const load = async () => {
     try {
@@ -63,6 +65,7 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
     setEditing(null);
     setForm(emptyForm);
     setClearPassword(false);
+    setClearTotp(false);
   };
 
   const saveProxy = async (patch: Partial<GithubProxyConfig>) => {
@@ -84,13 +87,22 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
       toast('请填写账号', 'error');
       return;
     }
-    const body: { username: string; password?: string; note?: string; clearPassword?: boolean } = {
+    const body: {
+      username: string;
+      password?: string;
+      note?: string;
+      totpSecret?: string;
+      clearPassword?: boolean;
+      clearTotp?: boolean;
+    } = {
       username,
       note: form.note.trim(),
     };
-    // 空密码 = 不改动已保存密码；仅新增或确有输入时提交密码，避免明文回填与误清空。
+    // 空密码 / 空 2FA 密钥 = 不改动已保存值；仅新增或确有输入时提交，避免明文回填与误清空。
     if (form.password) body.password = form.password;
+    if (form.totpSecret.trim()) body.totpSecret = form.totpSecret.trim();
     if (editing && clearPassword) body.clearPassword = true;
+    if (editing && clearTotp) body.clearTotp = true;
     setBusy(true);
     try {
       if (editing) await api.githubAccountUpdate(id, editing, body);
@@ -197,9 +209,10 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
       <div className="ai-block">
         <div className="ai-section-title">账号密码</div>
         <div className="files-hint" style={{ marginBottom: 10 }}>
-          只需填写账号、密码，备注可选。账号密码仅保存在面板本地（0600
-          权限，仅管理员可见），不会回传到页面、接口响应或日志；编辑时密码留空表示保持不变。保存后可在 GitHub
-          应用桌面右上角点「一键登录」，选择账号一键填入或提交登录（需先打开 GitHub 登录页）。
+          只需填写账号、密码，备注与 2FA 密钥可选。账号密码与 2FA 密钥仅保存在面板本地（0600
+          权限，仅管理员可见），不会回传到页面、接口响应或日志；编辑时留空表示保持不变。保存后可在 GitHub
+          应用桌面右上角点「一键登录」，选择账号一键填入或提交登录（需先打开 GitHub 登录页）；开启双因子时支持手动输入 6 位码或保存 TOTP
+          密钥全自动。
         </div>
         {accounts === null ? (
           <div className="files-hint">正在读取账号…</div>
@@ -212,6 +225,7 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
                 <div className="sched-item-main">
                   <b className="sched-target">{a.username}</b>
                   <span className="tag tag-muted">{a.passwordSet ? '密码已保存' : '未设密码'}</span>
+                  {a.totpSet && <span className="tag tag-muted">2FA 已配置</span>}
                 </div>
                 {a.note && <div className="sched-content">{a.note}</div>}
                 <div className="sched-acts">
@@ -223,6 +237,7 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
                       setEditing(a.id);
                       setForm({ ...emptyForm, username: a.username, note: a.note });
                       setClearPassword(false);
+                      setClearTotp(false);
                     }}
                   >
                     编辑
@@ -286,6 +301,30 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
             placeholder="可选，如：公司号"
           />
         </div>
+        <div className="ai-row">
+          <span>2FA 密钥</span>
+          <input
+            className="input"
+            aria-label="2FA 密钥"
+            type="password"
+            autoComplete="off"
+            value={form.totpSecret}
+            onChange={(e) => setForm({ ...form, totpSecret: e.target.value })}
+            placeholder="可选，Google Authenticator 设置密钥（Base32）"
+          />
+        </div>
+        <div className="files-hint" style={{ marginBottom: 8 }}>
+          2FA 密钥可选：留空则一键登录遇到双因子时弹框让你手动输入 6 位码；填入后全自动计算并提交（密钥等同第二因子，请谨慎保存）。
+        </div>
+        {editing && accounts?.find((a) => a.id === editing)?.totpSet && (
+          <div className="ai-row">
+            <span />
+            <label className="muted small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <input type="checkbox" checked={clearTotp} onChange={(e) => setClearTotp(e.target.checked)} />
+              清除已保存 2FA 密钥
+            </label>
+          </div>
+        )}
         <div className="ai-actions">
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void submitAccount()}>
             {busy ? '保存中…' : editing ? '保存修改' : '添加账号'}
