@@ -6,6 +6,9 @@
 
 ### 面板（zhiwei-panel 1.3.0，分支 `v1.3.0-guest1.1.0`，未正式发版）
 
+- **应用网络两阶段改造：host.docker.internal 统一别名 + 应用粒度局域网桥接（macvlan）**：
+  - **第一阶段（基础能力）**：创建/重建应用容器统一注入 `extra_hosts host.docker.internal:host-gateway`（dockerd 解析为容器网络网关 IP）——应用内访问 NAS 本机服务（大模型网关等）一律写 `host.docker.internal:<端口>`，规避宿主 LAN IP 的 hairpin 丢包（飞牛实锤：容器→宿主 LAN IP 超时，经网关 IP 200）；`zhiwei-instances` 网络创建时锁定子网 `192.168.160.0/20`（原为 Docker 自动分配，漂移会导致别名失效）。
+  - **第二阶段（按应用开关）**：「镜像与网络」页新增「局域网桥接（高级）」——全局一次性配置 macvlan 桥接网络（NAS 物理网卡 / 局域网子网 / 网关 / 地址池，保存即幂等创建 `zhiwei-lan` 网络，参数变更给出删除重建指引）；应用列表逐个切换「隔离网（默认）/ 局域网桥接」与 IP（池内自动分配或手动静态 IP，池内校验 + 占用冲突检测），重建应用后生效。桥接应用获得独立 LAN IP 与 NAS 平级：出站直连局域网、局域网设备可主动访问该容器；macvlan 特性决定 NAS 宿主无法直连桥接容器（仍可经隔离网 IP）。桥接网络预备失败自动降级隔离网不阻塞创建。完整 IPv4/CIDR 校验（网关不入池、池落子网内、网卡名字符白名单）。补 4 项后端单测 + 3 项前端单测。
 - **一键登录自动探测登录态 + 一键打开登录页**：GitHub 桌面「一键登录」面板打开时自动探测容器内 GitHub 页面的登录态（guest 脚本经 CDP 读 `meta[name="user-login"]`），已登录显示「✓ 已登录 <用户名>」，未登录显示「GitHub 未登录」并提供「打开登录页」按钮（已有 github.com 标签原地导航到 /login，没有则新开标签，点击后 1.5s 自动刷新状态）；后端一键登录 `account_login` 前置同一探测（2FA 验证码提交除外），页面已登录时直接返回 `alreadyLoggedIn` 提示「无需重复登录」，不再重复填账号密码。新增 `GET /api/apps/{id}/github/login-status` 与 `POST /api/apps/{id}/github/open-login`（均 adminOnly）。补 2 项前端单测。
 - **新增 Thunderbird 邮箱与 WorkBuddy 办公台两类应用**：应用类型白名单收敛为 `apps.rs::APP_KINDS` 单一来源（修复 `routes_apps.rs` 旧 5 类清单漏新类型导致创建回退微信的问题）；创建对话框、能力矩阵、类型预设、图标（Thunderbird `邮` / WorkBuddy `W`）与提示同步。安装链路在 guest `app-ops.sh`：Thunderbird（amd64）从 Mozilla 官方 `download.mozilla.org` 拉 zh-CN tar.xz 并用同版本 `SHA256SUMS` 校验，arm64 因 Mozilla 无官方包改用 Debian 仓库 `thunderbird` deb（`apt-get download` 官方签名包 + 解压数据卷 + 补顶层软链统一二进制路径）；WorkBuddy 用官网下载页同款清单接口 `copilot.tencent.com/v2/update?platform=workbuddy-linux-{x64,arm64}-deb`（返回 version/url/sha256hash 三件套全校验），Electron 启动参数与 QQ 同一套踩坑收敛。两应用均解压到数据卷 `/config/{thunderbird,workbuddy}`（升级重装保留配置与数据）。
 - **一键登录悬浮球可拖动**：GitHub 桌面「一键登录」按钮支持指针拖拽与位置记忆（localStorage，视口内夹紧），拖到左半边时卡片向右展开；拖拽移动超过阈值不触发开合。
