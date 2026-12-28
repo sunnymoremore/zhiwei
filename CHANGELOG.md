@@ -31,7 +31,7 @@
 ### 桌面应用镜像（zhiwei-wechat，`1.1.0-snapshot` 验证中，正式 tag 待实机验证后发布）
 
 - **修复 GitHub 应用 Chromium 仍直连（dash 下 `/dev/tcp` 探测失败）**：guest `/defaults/autostart` 实际由 openbox 以 `sh /config/.config/openbox/autostart` 执行，容器内 `/bin/sh -> dash`，不支持 bash 专有 `/dev/tcp`；即使 sing-box 已监听 `127.0.0.1:7890` 且容器出口 `curl -x` 返回 200，探测仍恒失败并把 `ZW_GITHUB_PROXY` 清空，Chromium 退直连导致「点登录没反应」。改用 `nc -z -w 1 127.0.0.1 "$port"` 并延长等待至 30×0.3s（9 秒）给足 sing-box 初始化时间；同名覆盖重发 `zhiwei-wechat:1.1.0-snapshot`（`sha256:608c5eec…`，镜像 label 同步为 `1.1.0-snapshot`），`latest` 仍指 `1.0.1`。
-- **GitHub 登录自动化与警告抑制（1.1.0-snapshot 覆盖）**：新增 `/zw/zw-github-login.py`（stdin 读凭据、回环 CDP 填 GitHub 登录表单，支持一键填入/一键提交），`app-catalog.sh` 为 GitHub 应用加 `--remote-debugging-port=9222 --remote-allow-origins=http://127.0.0.1:9222` 并为 chromium/github/qq 加 `--test-type` 消除 `--no-sandbox` 顶部警告。
+- **GitHub 登录自动化与警告抑制（1.1.0-snapshot 覆盖）**：新增 `/zw/zw-github-login.py`（stdin 读凭据、回环 CDP 填 GitHub 登录表单，支持一键填入/一键提交），`app-catalog.sh` 为 GitHub 应用加 `--remote-debugging-port=9222 --remote-allow-origins=http://127.0.0.1:9222` 并为 chromium/github/qq 加 `--test-type` 消除 `--no-sandbox` 顶部警告；`1.1.0-snapshot` 双架构索引已同名覆盖为 `sha256:5200542f…`，`latest` 仍指 `1.0.1`。
 - **烘入 GitHub 应用自有出口**：sing-box 1.14.11（amd64/arm64 双架构 SHA256 校验）与 `zw-github-proxy-gen.sh` 烘入镜像；autostart 的 github 分支按 env 生成配置并拉起 mixed 入口，仅绑容器 `127.0.0.1`、仅清单域名走上游、`final=direct`、私网直连，sing-box 异常或代理未启用时 Chromium 直连兜底。
 - **guest 版本演进与 snapshot 机制定稿**：分支名 = `面板版本-guest版本`（`v1.3.0-guest1.1.0`），同一面板线内 guest 升版即重命名分支（panel 段不变）；guest 新版一律**先发 `a.b.c-snapshot` 镜像**（可反复覆盖），面板对 guest 的检查更新为「锁定 tag 的 digest 比较」且不做 tag 枚举——snapshot 永不出现在检查结果，实机验证后在「镜像与网络」手动填 tag 升级、通过后再发 `a.b.c` + `latest` 正式 tag；`latest` 始终指向最近一个**已验证**正式版（当前 `1.0.1`）。已发布 `zhiwei-wechat:1.1.0-snapshot` 供 NAS 实测。
 
