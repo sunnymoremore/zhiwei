@@ -17,9 +17,11 @@ zw_normalize_app() {
 
 # Thunderbird 二进制路径：Mozilla tar.xz 解出 /config/thunderbird/thunderbird；
 # arm64 走 Debian deb 解出 usr/lib/thunderbird/thunderbird，安装时补顶层软链统一到前者。
+# 未安装时兜底返回 tar.xz 布局路径（ zw_is_installed 以它判定安装态）。
 zw_tb_bin() {
   if [ -x /config/thunderbird/thunderbird ]; then printf '%s' /config/thunderbird/thunderbird;
-  else printf '%s' /config/thunderbird/usr/lib/thunderbird/thunderbird; fi
+  elif [ -x /config/thunderbird/usr/lib/thunderbird/thunderbird ]; then printf '%s' /config/thunderbird/usr/lib/thunderbird/thunderbird;
+  else printf '%s' /config/thunderbird/thunderbird; fi
 }
 
 zw_app_binary() {
