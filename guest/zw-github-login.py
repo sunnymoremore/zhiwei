@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码 / 登录态探测（仅容器回环 CDP，stdin 传入凭据）。
+"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码 / 登录态探测 / 切号登出（仅容器回环 CDP，stdin 传入凭据）。
 
 契约：stdin 为 JSON
   {"action": "fill"|"probe"|"open-login", "username": "...", "password": "...", "submit": false|true,
-   "otp": "123456"|"", "port": 9222}
+   "otp": "123456"|"", "logoutFirst": false|true, "port": 9222}
   action 缺省 = "fill"（填账号密码）；"probe" 探测 GitHub 页面登录态；"open-login" 打开 github.com/login。
+  logoutFirst=true：多账号切换——先把当前 GitHub 会话登出（github.com/logout 点确认）再进登录页，
+  随后按 username/password 正常填入；otp 提交（otp_only）时忽略 logoutFirst，不打断验证流程。
 stdout 为 JSON {"ok": bool, "needsOtp": bool?, "detail": "..."}。
 submit=true 时若页面跳到 GitHub 双因子验证（Google Authenticator / TOTP），
 带 otp 则自动填入并提交；不带 otp 则返回 needsOtp=true 让前端弹框要求手动输入。
@@ -173,6 +175,16 @@ LOGIN_STATE_JS = """(() => {
            loginPage: /\\/(login|session)(\\/|$)|two-factor/.test(location.href) };
 })()"""
 
+# 登出确认页（GET github.com/logout）：点表单里的 Sign out 提交 POST /logout。
+LOGOUT_CLICK_JS = """(() => {
+  const form = document.querySelector('form[action="/logout"]');
+  if (!form) return { ok: false, detail: '未找到登出确认表单', url: location.href };
+  const btn = form.querySelector('button[type="submit"], button, input[type="submit"]');
+  if (!btn) return { ok: false, detail: '未找到登出按钮', url: location.href };
+  btn.click();
+  return { ok: true, url: location.href };
+})()"""
+
 
 def js_literal(s):
     return json.dumps(s, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
@@ -276,6 +288,25 @@ def main():
     otp_only = bool(otp) and not username and not password
     if not otp_only and (not username or not password):
         emit({"ok": False, "detail": "该账号未保存密码，请先在 GitHub 设置里填写账号密码"}, 1)
+    # —— 多账号切换：先把当前 GitHub 会话登出再进登录页（otp 提交不走这里） ——
+    logout_first = bool(data.get("logoutFirst")) and not otp_only
+    if logout_first:
+        try:
+            t0 = http_json(port, "/json/list")
+            tab0 = find_github_tab(t0)
+            if tab0 and tab0.get("webSocketDebuggerUrl"):
+                c0 = CdpClient(tab0["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
+                st = c0.evaluate(LOGIN_STATE_JS)
+                if st.get("loggedIn"):
+                    c0.navigate("https://github.com/logout")
+                    time.sleep(1.2)
+                    c0.evaluate(LOGOUT_CLICK_JS)
+                    time.sleep(1.2)
+                    c0.navigate("https://github.com/login")
+                    time.sleep(0.8)
+        except Exception:
+            # 登出链路失败不阻断：继续走登录流程，页面若仍在会话中会自然显示已登录
+            pass
     try:
         targets = http_json(port, "/json/list")
         page = find_login_page(targets)

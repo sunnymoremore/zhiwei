@@ -719,6 +719,23 @@
   justify-content: space-between;
   gap: 8px;
 }
+/* 下拉卡片内的「添加账号」内联表单与底部入口行 */
+.gh-login-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.gh-login-add .input {
+  width: 100%;
+}
+.gh-login-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+  border-top: 1px solid var(--border, rgba(var(--shadow) / 0.12));
+}
 .iv-imebar {
   flex: 0 0 auto;
   display: flex;

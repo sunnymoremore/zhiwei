@@ -694,12 +694,13 @@ const githubApi = {
   ) => sendRequest<GithubPublicAccount>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'PATCH', body: JSON.stringify(body) }),
   githubAccountDelete: (id: string, aid: string) =>
     sendRequest<{ ok: boolean }>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'DELETE' }),
-  githubAccountLogin: (id: string, aid: string, submit: boolean, otp?: string) =>
+  githubAccountLogin: (id: string, aid: string, submit: boolean, otp?: string, force = false) =>
     sendRequest<{ ok: boolean; needsOtp?: boolean; alreadyLoggedIn?: boolean; user?: string; detail: string }>(
       `/api/apps/${id}/github/accounts/${aid}/login`,
       {
         method: 'POST',
-        body: JSON.stringify(otp ? { submit, otp } : { submit }),
+        // force=true：多账号切换——服务端先登出当前会话再用该账号登录（body 里其余字段保持与既有契约一致）
+        body: JSON.stringify({ submit, ...(otp ? { otp } : {}), ...(force ? { force: true } : {}) }),
       },
     ),
   // 探测 guest 浏览器里 GitHub 页面的登录态（meta[user-login]），面板据此显示已登录用户名

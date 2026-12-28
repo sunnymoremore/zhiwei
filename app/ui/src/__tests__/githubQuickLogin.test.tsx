@@ -20,6 +20,9 @@ beforeEach(() => {
         json({ accounts: [{ id: 'acc1', username: 'octocat', note: '公司号', passwordSet: true, totpSet: false, updatedAt: '' }] }),
       );
     }
+    if (url.endsWith('/github/accounts') && init?.method === 'POST') {
+      return Promise.resolve(json({ id: 'acc2', username: 'hubot', note: '个人号', passwordSet: true, totpSet: false, updatedAt: '' }));
+    }
     if (url.includes('/github/accounts/acc1/login')) {
       return Promise.resolve(json({ ok: true, detail: '已填入账号密码并提交登录' }));
     }
@@ -117,5 +120,60 @@ describe('GithubQuickLogin', () => {
     const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/github/open-login'));
     expect(String(call![1].method || 'GET')).toBe('POST');
     await waitFor(() => expect(toast).toHaveBeenCalledWith('已在浏览器打开 GitHub 登录页', 'ok'));
+  });
+
+  it('下拉卡片可直接添加账号，保存后调 create 接口并刷新列表', async () => {
+    render(<GithubQuickLogin id="app1" toast={toast} onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByText('一键登录'));
+    await waitFor(() => expect(screen.getByLabelText('选择登录账号')).toBeTruthy());
+    fireEvent.click(screen.getByText('＋ 添加账号'));
+    fireEvent.change(screen.getByLabelText('GitHub 用户名'), { target: { value: 'hubot' } });
+    fireEvent.change(screen.getByLabelText('账号密码'), { target: { value: 'secret-pass' } });
+    fireEvent.change(screen.getByLabelText('备注'), { target: { value: '个人号' } });
+    fireEvent.click(screen.getByText('保存账号'));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/github/accounts') && c[1]?.method === 'POST')).toBe(true),
+    );
+    const post = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/github/accounts') && c[1]?.method === 'POST');
+    const body = JSON.parse(String(post![1].body));
+    expect(body.username).toBe('hubot');
+    expect(body.password).toBe('secret-pass');
+    expect(body.note).toBe('个人号');
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('已添加账号 hubot，可一键登录', 'ok'));
+    // 保存后收起表单、恢复底部入口
+    expect(screen.getByText('＋ 添加账号')).toBeTruthy();
+  });
+
+  it('已登录其他账号时提供一键切换，登录请求带 force=true', async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith('/github/accounts') && !init?.method) {
+        return Promise.resolve(
+          json({
+            accounts: [
+              { id: 'acc1', username: 'octocat', note: '', passwordSet: true, totpSet: false, updatedAt: '' },
+              { id: 'acc2', username: 'hubot', note: '', passwordSet: true, totpSet: false, updatedAt: '' },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith('/github/login-status')) {
+        return Promise.resolve(json({ ok: true, loggedIn: true, user: 'octocat' }));
+      }
+      if (url.includes('/login')) {
+        return Promise.resolve(json({ ok: true, detail: '已切换到 hubot' }));
+      }
+      return Promise.resolve(json({ ok: true }));
+    });
+    render(<GithubQuickLogin id="app1" toast={toast} onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByText('一键登录'));
+    await waitFor(() => expect(screen.getByText('octocat', { selector: '.gh-login-state strong' })).toBeTruthy());
+    // 默认选中的就是当前登录账号：不显示切换按钮
+    expect(screen.queryByText('切换到此账号（自动登出）')).toBeNull();
+    // 换选另一个账号后出现切换按钮
+    fireEvent.change(screen.getByLabelText('选择登录账号'), { target: { value: 'acc2' } });
+    fireEvent.click(screen.getByText('切换到此账号（自动登出）'));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('已切换到 hubot', 'ok'));
+    const post = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/login')).pop();
+    expect(JSON.parse(String(post![1].body))).toEqual({ submit: true, force: true });
   });
 });
