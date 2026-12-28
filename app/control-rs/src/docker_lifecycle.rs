@@ -174,7 +174,12 @@ async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), Strin
         if bridge_ready {
             let mut ep = EndpointSettings::default();
             if let Some(ip) = &bridge_ip {
-                ep.ip_address = Some(ip.clone());
+                // 静态 IP 必须走 ipam_config.ipv4_address：直接设 ep.ip_address 字段 docker 会忽略
+                // （实机踩坑：容器仍按池自动分配 201，IPAMConfig 为 null）
+                ep.ipam_config = Some(bollard::models::EndpointIpamConfig {
+                    ipv4_address: Some(ip.clone()),
+                    ..Default::default()
+                });
             }
             endpoints.insert(crate::lan_bridge::LAN_NETWORK.to_string(), ep);
         }
