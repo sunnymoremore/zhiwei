@@ -134,22 +134,17 @@ ensure_a11y_bus() {
 #   · 显示即标记已读（0 延迟）：替代手动批量「全选→标记已读」；
 #   · 关启动页 / 默认客户端检查 / 首启账户推荐弹窗 / 年度捐赠横幅 / 遥测上报，
 #     压掉「老产品碎嘴感」。
-# 走 user.js（TB 每次启动读它覆盖 prefs.js）：幂等、可随时调整种子内容；
-# 首启前尚无 profile 时先预建 profiles.ini + 空 profile，保证第一次启动就吃到配置。
+# 走 user.js（TB 每次启动读它覆盖 prefs.js）：幂等、可随时调整种子内容。
+# 覆盖面：给 .thunderbird 下**所有** profile 目录（Profiles/* 与根级 *.default*）都写
+# user.js——老实例的历史 profile（如 xxx.default-release）会被 TB 启动时自行恢复并
+# 以 [Install] 段锁定为默认（实测），只写预建 profile 会落空。
 seed_thunderbird_prefs() {
   [ "$APP_TYPE" = thunderbird ] || return 0
-  local tb_dir=/config/.thunderbird ini="$tb_dir/profiles.ini" prof p
+  local tb_dir=/config/.thunderbird ini prof
+  ini="$tb_dir/profiles.ini"
   mkdir -p "$tb_dir"
-  prof=
-  if [ -f "$ini" ]; then
-    p="$(grep '^Path=' "$ini" 2>/dev/null | head -1 | cut -d= -f2-)"
-    case "$p" in
-      /*) prof="$p" ;;
-      '') prof="$tb_dir/Profiles/zw.default" ;;
-      *) prof="$tb_dir/$p" ;;
-    esac
-  else
-    prof="$tb_dir/Profiles/zw.default"
+  if [ ! -f "$ini" ]; then
+    # 仅在完全没有 profiles.ini 时预建（有历史 profile 时 TB 会自行恢复注册）
     cat > "$ini" <<'EOF'
 [Profile0]
 Name=default
@@ -162,8 +157,9 @@ StartWithLastProfile=1
 Version=2
 EOF
   fi
-  mkdir -p "$prof"
-  cat > "$prof/user.js" <<'EOF'
+  for prof in "$tb_dir"/Profiles/*/ "$tb_dir"/*.default*; do
+    [ -d "$prof" ] || continue
+    cat > "$prof/user.js" <<'EOF'
 // zhiwei 面板预置：现代化观感 + 免打扰（每次启动覆盖同名 pref）
 user_pref("mail.threadpane.listview", "cards");
 user_pref("mail.uidensity", 0);
@@ -177,7 +173,8 @@ user_pref("app.donation.eoy.version.viewed", 999);
 user_pref("toolkit.telemetry.enabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
 EOF
-  echo "[autostart] Thunderbird 预置配置已就位: $prof/user.js"
+  done
+  echo "[autostart] Thunderbird 预置配置已就位（全部 profile user.js）"
 }
 
 # ---------- 常驻拉起 ----------
