@@ -2,6 +2,7 @@
 //! 迁移：创建/rename/avatar/launch/resources/night-restart/users/guest-log + canAccess 门禁。
 //! 依赖 Docker 的端点（start/stop/restart/delete/upgrade/apps 列表/孤儿资源）在 P5b。
 use crate::{
+    apps::APP_KINDS,
     auth::{AdminUser, CurrentUser},
     error::{ApiError, ApiResult},
     routes_accounts::append_panel_log,
@@ -14,8 +15,6 @@ use axum::{
 use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
-
-const APP_KINDS: [&str; 5] = ["wechat", "chromium", "qq", "custom", "github"];
 
 #[derive(Debug, Deserialize)]
 pub struct CreateAppBody {

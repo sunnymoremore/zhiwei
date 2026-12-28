@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::RwLock;
 
-const APP_KINDS: [&str; 7] = ["wechat", "chromium", "qq", "custom", "github", "thunderbird", "workbuddy"];
+/// 应用类型白名单（单一来源；routes_apps 等处直接引用，避免多份清单漂移）。
+pub const APP_KINDS: [&str; 7] = ["wechat", "chromium", "qq", "custom", "github", "thunderbird", "workbuddy"];
 
 fn iso_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
