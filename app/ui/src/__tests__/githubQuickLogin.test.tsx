@@ -23,6 +23,9 @@ beforeEach(() => {
     if (url.includes('/github/accounts/acc1/login')) {
       return Promise.resolve(json({ ok: true, detail: '已填入账号密码并提交登录' }));
     }
+    if (url.endsWith('/github/login-status')) {
+      return Promise.resolve(json({ ok: true, loggedIn: false }));
+    }
     return Promise.resolve(json({ ok: true }));
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -79,5 +82,40 @@ describe('GithubQuickLogin', () => {
     const post = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/login')).pop();
     expect(JSON.parse(String(post![1].body))).toEqual({ submit: true, otp: '123456' });
     expect(String(post![1].body)).not.toContain('password');
+  });
+
+  it('探测到已登录时显示用户名，且一键登录命中 alreadyLoggedIn 时提示无需重复登录', async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith('/github/accounts') && !init?.method) {
+        return Promise.resolve(
+          json({ accounts: [{ id: 'acc1', username: 'octocat', note: '', passwordSet: true, totpSet: false, updatedAt: '' }] }),
+        );
+      }
+      if (url.endsWith('/github/login-status')) {
+        return Promise.resolve(json({ ok: true, loggedIn: true, user: 'octocat' }));
+      }
+      if (url.includes('/github/accounts/acc1/login')) {
+        return Promise.resolve(json({ ok: true, alreadyLoggedIn: true, user: 'octocat', detail: '该页面已登录 octocat，无需重复登录' }));
+      }
+      return Promise.resolve(json({ ok: true }));
+    });
+    render(<GithubQuickLogin id="app1" toast={toast} onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByText('一键登录'));
+    await waitFor(() => expect(screen.getByText(/✓ 已登录/)).toBeTruthy());
+    expect(screen.getByText('octocat', { selector: '.gh-login-state strong' })).toBeTruthy();
+    fireEvent.click(screen.getByText('一键登录', { selector: '.gh-login-acts button.btn-primary' }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('该页面已登录 octocat，无需重复登录', 'info'));
+    expect(screen.queryByLabelText('双因子验证码')).toBeNull();
+  });
+
+  it('未登录时提供「打开登录页」，点击后调用 open-login 接口', async () => {
+    render(<GithubQuickLogin id="app1" toast={toast} onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByText('一键登录'));
+    await waitFor(() => expect(screen.getByText('GitHub 未登录')).toBeTruthy());
+    fireEvent.click(screen.getByText('打开登录页'));
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/github/open-login'))).toBe(true));
+    const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/github/open-login'));
+    expect(String(call![1].method || 'GET')).toBe('POST');
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('已在浏览器打开 GitHub 登录页', 'ok'));
   });
 });

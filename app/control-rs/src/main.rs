@@ -206,6 +206,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/apps/{id}/github/accounts", get(routes_github::accounts_list).post(routes_github::account_create))
         .route("/api/apps/{id}/github/accounts/{aid}", patch(routes_github::account_update).delete(routes_github::account_delete))
         .route("/api/apps/{id}/github/accounts/{aid}/login", post(routes_github::account_login))
+        .route("/api/apps/{id}/github/login-status", get(routes_github::login_status))
+        .route("/api/apps/{id}/github/open-login", post(routes_github::open_login))
         .route("/api/apps/{id}/auto-reply/config", get(routes_ai_app::auto_reply_config_get).post(routes_ai_app::auto_reply_config_post))
         .route("/api/apps/{id}/auto-reply/personas", get(routes_ai_app::auto_reply_personas))
         .route("/api/apps/{id}/scheduled", get(routes_ai_app::scheduled_list).post(routes_ai_app::scheduled_create))

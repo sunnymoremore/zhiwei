@@ -2,11 +2,13 @@
 // 密码与可选 2FA 密钥只在服务端 0600 保存，经 stdin 送进 guest 的 CDP 脚本；前端只拿到操作结果，不接触明文。
 // 若页面进入双因子验证且账号未保存 TOTP 密钥，弹框要求手动输入 Google Authenticator 的 6 位码。
 // 悬浮按钮可拖动（指针拖拽 + 位置记忆），拖拽时不触发开合，避免遮挡页面内容的固定角落。
+// 打开面板自动探测 GitHub 页面登录态（已登录显示用户名），未登录时可直接打开登录页；一键登录前服务端也会先探测，已登录则不重复填入。
 import { useEffect, useRef, useState } from 'react';
 import { api, type GithubPublicAccount } from '../../client';
 
 type Toast = (msg: string, kind?: 'ok' | 'error' | 'info') => void;
 type Pos = { x: number; y: number };
+type LoginState = { ok: boolean; loggedIn: boolean; user?: string } | null;
 
 const POS_KEY = 'zw.gh-login-fab-pos';
 const EDGE = 8;
@@ -39,6 +41,8 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
   const [busy, setBusy] = useState(false);
   const [needOtp, setNeedOtp] = useState(false);
   const [otp, setOtp] = useState('');
+  const [loginState, setLoginState] = useState<LoginState>(null);
+  const [openingLogin, setOpeningLogin] = useState(false);
   const [pos, setPos] = useState<Pos | null>(() => {
     const p = loadPos();
     // 存储位置超出当前视口（如换了屏幕尺寸）时回到默认右上角
@@ -66,10 +70,38 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
     }
   };
 
+  const probe = async () => {
+    try {
+      const st = await api.githubLoginStatus(id);
+      setLoginState({ ok: st.ok, loggedIn: st.loggedIn === true, user: st.user });
+    } catch {
+      // 探测失败不阻断面板：只显示「无法探测」
+      setLoginState({ ok: false, loggedIn: false });
+    }
+  };
+
   useEffect(() => {
-    if (open) void load();
+    if (open) {
+      void load();
+      setLoginState(null);
+      void probe();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, id]);
+
+  // 打开 GitHub 登录页：有标签原地导航，无标签新开；稍后自动刷新登录态
+  const openLoginPage = async () => {
+    setOpeningLogin(true);
+    try {
+      await api.githubOpenLogin(id);
+      toast('已在浏览器打开 GitHub 登录页', 'ok');
+      setTimeout(() => void probe(), 1500);
+    } catch (e: any) {
+      toast(e?.message || '打开登录页失败', 'error');
+    } finally {
+      setOpeningLogin(false);
+    }
+  };
 
   const run = async (submit: boolean, code?: string) => {
     if (!aid) return;
@@ -79,8 +111,12 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
       setNeedOtp(r.needsOtp === true);
       if (r.needsOtp) {
         setOtp('');
+      } else if (r.alreadyLoggedIn) {
+        toast(r.detail || '该页面已登录，无需重复登录', 'info');
+        void probe();
       } else {
         toast(r.detail || '已完成', 'ok');
+        void probe();
       }
     } catch (e: any) {
       toast(e?.message || '一键登录失败', 'error');
@@ -165,6 +201,24 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
               收起
             </button>
           </div>
+          <div className="gh-login-state muted small">
+            {loginState === null ? (
+              '正在探测登录态…'
+            ) : !loginState.ok ? (
+              '无法探测登录态（浏览器未就绪？）'
+            ) : loginState.loggedIn ? (
+              <span>
+                ✓ 已登录 <strong>{loginState.user || 'GitHub 账号'}</strong>
+              </span>
+            ) : (
+              <span className="gh-login-state-acts">
+                GitHub 未登录
+                <button type="button" className="btn-text" disabled={openingLogin} onClick={() => void openLoginPage()}>
+                  {openingLogin ? '打开中…' : '打开登录页'}
+                </button>
+              </span>
+            )}
+          </div>
           {accounts === null ? (
             <div className="muted small">正在读取账号…</div>
           ) : accounts.length === 0 ? (
@@ -177,7 +231,11 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
             </div>
           ) : (
             <>
-              <div className="muted small">请先点 GitHub 页面的 Sign in 进入登录页，再选择账号：</div>
+              <div className="muted small">
+                {loginState?.ok && loginState.loggedIn
+                  ? '页面已登录，无需重复操作；如需换号请先在浏览器退出登录。'
+                  : '选择账号后自动填入 GitHub 登录页（未登录可点上方「打开登录页」）：'}
+              </div>
               <select
                 className="input"
                 aria-label="选择登录账号"

@@ -679,9 +679,22 @@ const githubApi = {
   githubAccountDelete: (id: string, aid: string) =>
     sendRequest<{ ok: boolean }>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'DELETE' }),
   githubAccountLogin: (id: string, aid: string, submit: boolean, otp?: string) =>
-    sendRequest<{ ok: boolean; needsOtp?: boolean; detail: string }>(`/api/apps/${id}/github/accounts/${aid}/login`, {
+    sendRequest<{ ok: boolean; needsOtp?: boolean; alreadyLoggedIn?: boolean; user?: string; detail: string }>(
+      `/api/apps/${id}/github/accounts/${aid}/login`,
+      {
+        method: 'POST',
+        body: JSON.stringify(otp ? { submit, otp } : { submit }),
+      },
+    ),
+  // 探测 guest 浏览器里 GitHub 页面的登录态（meta[user-login]），面板据此显示已登录用户名
+  githubLoginStatus: (id: string) =>
+    sendRequest<{ ok: boolean; loggedIn: boolean; user?: string; hasGithubTab?: boolean; loginPage?: boolean }>(
+      `/api/apps/${id}/github/login-status`,
+    ),
+  // 打开 GitHub 登录页：有 github.com 标签则原地导航，没有则新开标签
+  githubOpenLogin: (id: string) =>
+    sendRequest<{ ok: boolean; navigated?: boolean; opened?: boolean }>(`/api/apps/${id}/github/open-login`, {
       method: 'POST',
-      body: JSON.stringify(otp ? { submit, otp } : { submit }),
     }),
 };
 

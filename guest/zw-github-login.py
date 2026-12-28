@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码（仅容器回环 CDP，stdin 传入凭据）。
+"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码 / 登录态探测（仅容器回环 CDP，stdin 传入凭据）。
 
 契约：stdin 为 JSON
-  {"username": "...", "password": "...", "submit": false|true,
+  {"action": "fill"|"probe"|"open-login", "username": "...", "password": "...", "submit": false|true,
    "otp": "123456"|"", "port": 9222}
+  action 缺省 = "fill"（填账号密码）；"probe" 探测 GitHub 页面登录态；"open-login" 打开 github.com/login。
 stdout 为 JSON {"ok": bool, "needsOtp": bool?, "detail": "..."}。
 submit=true 时若页面跳到 GitHub 双因子验证（Google Authenticator / TOTP），
 带 otp 则自动填入并提交；不带 otp 则返回 needsOtp=true 让前端弹框要求手动输入。
@@ -123,6 +124,17 @@ class CdpClient:
                 raise RuntimeError("页面执行失败")
             return res.get("result", {}).get("value") or {}
 
+    def navigate(self, url):
+        self._frame(0x1, json.dumps({"id": 2, "method": "Page.navigate", "params": {"url": url}},
+                                    ensure_ascii=False).encode("utf-8"))
+        while True:
+            msg = self.recv()
+            if msg.get("id") != 2:
+                continue
+            if "error" in msg:
+                raise RuntimeError(str(msg["error"]))
+            return msg.get("result", {})
+
 
 def find_login_page(targets):
     for t in targets:
@@ -137,6 +149,29 @@ def find_login_page(targets):
             if any(k in url for k in ("/login", "/session", "two-factor")) or url.rstrip("/") == "https://github.com":
                 return t
     return None
+
+
+def find_github_tab(targets):
+    """任意 github.com 页面标签（不限登录页），供登录态探测与打开登录页使用。"""
+    for t in targets:
+        if t.get("type") != "page" or not t.get("webSocketDebuggerUrl"):
+            continue
+        url = t.get("url") or ""
+        try:
+            host = (urllib.parse.urlparse(url).hostname or "").lower()
+        except ValueError:
+            continue
+        if host == "github.com" or host.endswith(".github.com"):
+            return t
+    return None
+
+
+LOGIN_STATE_JS = """(() => {
+  const m = document.querySelector('meta[name="user-login"]');
+  const u = ((m && m.getAttribute('content')) || '').trim();
+  return { loggedIn: !!u, user: u, url: location.href,
+           loginPage: /\\/(login|session)(\\/|$)|two-factor/.test(location.href) };
+})()"""
 
 
 def js_literal(s):
@@ -199,14 +234,45 @@ def main():
         data = json.loads(sys.stdin.read())
     except Exception:
         emit({"ok": False, "detail": "一键登录请求格式错误"}, 1)
-    username = "".join(ch for ch in str(data.get("username") or "") if ch.isprintable())
-    password = "".join(ch for ch in str(data.get("password") or "") if ch.isprintable())
-    otp = "".join(ch for ch in str(data.get("otp") or "") if ch.isascii() and ch.isalnum())[:16]
-    submit = bool(data.get("submit")) or bool(otp)
+    action = str(data.get("action") or "fill").strip().lower()
     try:
         port = int(data.get("port") or 9222)
     except (TypeError, ValueError):
         port = 9222
+
+    # —— 登录态探测 / 打开登录页：无需凭据 ——
+    if action in ("probe", "open-login"):
+        try:
+            targets = http_json(port, "/json/list")
+            tab = find_github_tab(targets)
+            if action == "probe":
+                if not tab:
+                    emit({"ok": True, "loggedIn": False, "user": "", "url": "", "loginPage": False,
+                          "hasGithubTab": False, "detail": "未打开 GitHub 页面"})
+                state = CdpClient(tab["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}").evaluate(LOGIN_STATE_JS)
+                state.setdefault("loggedIn", False)
+                state.setdefault("user", "")
+                state["hasGithubTab"] = True
+                state["ok"] = True
+                emit(state)
+            # open-login：有 GitHub 标签就原地把当前标签导航到登录页；没有则新开一个标签。
+            if tab:
+                cdp = CdpClient(tab["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
+                cdp.navigate("https://github.com/login")
+            else:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/json/new?https://github.com/login", method="PUT")
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(req, timeout=5) as r:
+                    r.read()
+            emit({"ok": True, "detail": "已打开 GitHub 登录页，可一键填入账号密码"})
+        except Exception as e:
+            emit({"ok": False, "detail": f"{action} 失败：{type(e).__name__}"}, 1)
+
+    username = "".join(ch for ch in str(data.get("username") or "") if ch.isprintable())
+    password = "".join(ch for ch in str(data.get("password") or "") if ch.isprintable())
+    otp = "".join(ch for ch in str(data.get("otp") or "") if ch.isascii() and ch.isalnum())[:16]
+    submit = bool(data.get("submit")) or bool(otp)
     otp_only = bool(otp) and not username and not password
     if not otp_only and (not username or not password):
         emit({"ok": False, "detail": "该账号未保存密码，请先在 GitHub 设置里填写账号密码"}, 1)

@@ -720,6 +720,17 @@
 .gh-login-acts .btn {
   flex: 1;
 }
+.gh-login-state {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-2, rgba(var(--shadow) / 0.06));
+}
+.gh-login-state-acts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .iv-imebar {
   flex: 0 0 auto;
   display: flex;
