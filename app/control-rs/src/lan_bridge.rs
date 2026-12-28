@@ -74,6 +74,37 @@ pub fn ip_in_subnet(ip: &str, subnet: &str) -> bool {
     ip & mask == net
 }
 
+/// u32 → 点分十进制 IPv4。
+pub fn ipv4_str(v: u32) -> String {
+    format!("{}.{}.{}.{}", v >> 24 & 255, v >> 16 & 255, v >> 8 & 255, v & 255)
+}
+
+/// 把 [start, end] 精确分解为最小数量的对齐 CIDR 块（返回 (网络基址, 前缀长度)）。
+/// docker 的 ip-range 只接受对齐 CIDR（如 192.168.31.201/24 会被拒），而任意起止 IP 池
+/// （如 201~210）必须拆成 201/32 + 202/31 + 204/30 + 208/31 + 210/32 才能表达。
+/// 算法：每步取「起点对齐」与「不越过终点」允许的最大块，步进覆盖。
+pub fn pool_cidrs(start: u32, end: u32) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut s = start;
+    while s <= end {
+        let align = if s == 0 { 32 } else { s.trailing_zeros().min(32) };
+        let mut k = 0u32; // 块大小 = 2^k
+        while k < align && k < 32 {
+            // 下一个更大的块 = 2^(k+1)；放不下（越界）就停在当前块
+            match (1u32 << k).checked_mul(2) {
+                Some(sz) if s.checked_add(sz - 1).map(|e| e <= end).unwrap_or(false) => k += 1,
+                _ => break,
+            }
+        }
+        out.push((s, 32 - k));
+        match s.checked_add(1u32 << k) {
+            Some(next) => s = next,
+            None => break,
+        }
+    }
+    out
+}
+
 // ---------- 全局桥接配置 ----------
 
 fn section(reg: &SharedRegistry, key: &str) -> Value {
@@ -266,7 +297,16 @@ pub async fn ensure_lan_network() -> Result<(), String> {
     let gateway = as_str(g.get("gateway")).unwrap_or("").to_string();
     let pool_start = as_str(g.get("poolStart")).unwrap_or("").to_string();
     let pool_end = as_str(g.get("poolEnd")).unwrap_or("").to_string();
-    let bits = bits_of(&subnet);
+    // 池起止 IP → 对齐 CIDR 块列表（docker ip-range 只接受对齐 CIDR；一条块一个 IPAM config）
+    let (Some(ps), Some(pe)) = (parse_ipv4(&pool_start), parse_ipv4(&pool_end)) else {
+        return Err("地址池起止 IP 无效".into());
+    };
+    let blocks = pool_cidrs(ps, pe);
+    let expect_ranges: Vec<String> = blocks.iter().map(|(b, p)| format!("{}/{}", ipv4_str(*b), p)).collect();
+    let mut cfgs = vec![IpamConfig { subnet: Some(subnet.clone()), gateway: Some(gateway.clone()), ..Default::default() }];
+    for r in &expect_ranges {
+        cfgs.push(IpamConfig { subnet: Some(subnet.clone()), ip_range: Some(r.clone()), ..Default::default() });
+    }
     let req = bollard::models::NetworkCreateRequest {
         name: LAN_NETWORK.to_string(),
         driver: Some("macvlan".into()),
@@ -274,10 +314,7 @@ pub async fn ensure_lan_network() -> Result<(), String> {
         options: Some(HashMap::from([("parent".into(), iface.clone())])),
         ipam: Some(Ipam {
             driver: Some("default".into()),
-            config: Some(vec![
-                IpamConfig { subnet: Some(subnet.clone()), gateway: Some(gateway.clone()), ..Default::default() },
-                IpamConfig { subnet: Some(subnet.clone()), ip_range: Some(format!("{pool_start}/{bits}")), ..Default::default() },
-            ]),
+            config: Some(cfgs),
             ..Default::default()
         }),
         ..Default::default()
@@ -296,23 +333,26 @@ pub async fn ensure_lan_network() -> Result<(), String> {
                 if let Ok(net) = d.inspect_network(LAN_NETWORK, None::<bollard::query_parameters::InspectNetworkOptions>).await {
                     let mut got_subnets = Vec::new();
                     let mut got_gateway = String::new();
-                    let mut got_range = String::new();
+                    let mut got_ranges = Vec::new();
                     if let Some(ipam) = net.ipam {
                         for c in ipam.config.into_iter().flatten() {
                             if let Some(s) = c.subnet.clone() { got_subnets.push(s); }
                             if let Some(gw) = c.gateway.clone() { got_gateway = gw; }
-                            if let Some(r) = c.ip_range.clone() { got_range = r; }
+                            if let Some(r) = c.ip_range.clone() { got_ranges.push(r); }
                         }
                     }
                     let subnet_ok = got_subnets.iter().any(|s| s == &subnet);
                     let gw_ok = got_gateway == gateway;
-                    let expect_range = format!("{pool_start}/{}", bits_of(&subnet));
-                    let range_ok = got_range.is_empty() || got_range == expect_range;
-                    if subnet_ok && gw_ok && range_ok {
+                    let mut got_sorted = got_ranges.clone();
+                    got_sorted.sort();
+                    let mut exp_sorted = expect_ranges.clone();
+                    exp_sorted.sort();
+                    let ranges_ok = got_sorted.is_empty() || got_sorted == exp_sorted;
+                    if subnet_ok && gw_ok && ranges_ok {
                         return Ok(());
                     }
                     return Err(format!(
-                        "桥接网络 {LAN_NETWORK} 已存在但参数与当前配置不一致（已有 subnet={got_subnets:?} gateway={got_gateway} range={got_range}）。\
+                        "桥接网络 {LAN_NETWORK} 已存在但参数与当前配置不一致（已有 subnet={got_subnets:?} gateway={got_gateway} ranges={got_ranges:?}，期望 ranges={exp_sorted:?}）。\
                          请先在所有应用上关闭网络桥接并重建，再删除网络（docker network rm {LAN_NETWORK}）后重新保存"
                     ));
                 }
@@ -321,11 +361,6 @@ pub async fn ensure_lan_network() -> Result<(), String> {
             Err(format!("创建桥接网络失败：{msg}（检查网卡名是否正确、宿主内核是否支持 macvlan）"))
         }
     }
-}
-
-/// 从 CIDR 取前缀长度。
-fn bits_of(subnet: &str) -> String {
-    subnet.split_once('/').map(|(_, b)| b.to_string()).unwrap_or_else(|| "24".into())
 }
 
 /// 桥接网络当前状态（存在性 + 与配置的一致性），供前端展示。
@@ -416,6 +451,48 @@ mod tests {
         // used_ips 排除自身（排除 app2 后剩 app1 的静态 IP；auto 不计入）
         assert_eq!(used_ips(&r, "app2"), vec!["192.168.31.202".to_string()]);
         assert_eq!(used_ips(&r, "app1"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn pool_cidrs_decompose_exact_aligned_blocks() {
+        // 201~210 → 201/32 + 202/31 + 204/30 + 208/31 + 210/32（精确覆盖，不多不少）
+        let got = pool_cidrs(parse_ipv4("192.168.31.201").unwrap(), parse_ipv4("192.168.31.210").unwrap());
+        let strs: Vec<String> = got.iter().map(|(b, p)| format!("{}/{}", ipv4_str(*b), p)).collect();
+        assert_eq!(
+            strs,
+            vec![
+                "192.168.31.201/32".to_string(),
+                "192.168.31.202/31".to_string(),
+                "192.168.31.204/30".to_string(),
+                "192.168.31.208/31".to_string(),
+                "192.168.31.210/32".to_string(),
+            ]
+        );
+        // 对齐单块：200~207 恰好是 200/29
+        let got = pool_cidrs(parse_ipv4("192.168.31.200").unwrap(), parse_ipv4("192.168.31.207").unwrap());
+        assert_eq!(got, vec![(parse_ipv4("192.168.31.200").unwrap(), 29)]);
+        // 单 IP → /32
+        let got = pool_cidrs(parse_ipv4("10.0.0.5").unwrap(), parse_ipv4("10.0.0.5").unwrap());
+        assert_eq!(got, vec![(parse_ipv4("10.0.0.5").unwrap(), 32)]);
+        // 分解结果必须无缝精确覆盖原区间（防算法越界/漏块）
+        for (s, e) in [(0u8, 255u8), (1, 254), (100, 160), (248, 255)] {
+            let start = parse_ipv4("192.168.31.0").unwrap() + s as u32;
+            let end = parse_ipv4("192.168.31.0").unwrap() + e as u32;
+            let blocks = pool_cidrs(start, end);
+            let mut covered = 0u32;
+            let mut last: Option<u32> = None;
+            for (b, p) in &blocks {
+                let size = 1u32 << (32 - p);
+                assert_eq!(b & (size - 1), 0, "块 {b}/{p} 未对齐");
+                assert!(b >= &start && b + size - 1 <= end, "块 {b}/{p} 越界");
+                if let Some(l) = last {
+                    assert!(b > &l, "块重叠");
+                }
+                covered += size;
+                last = Some(b + size - 1);
+            }
+            assert_eq!(covered, end - start + 1, "覆盖数不符（{s}~{e}）");
+        }
     }
 
     #[test]
