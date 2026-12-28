@@ -198,7 +198,8 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
         <div className="ai-section-title">账号密码</div>
         <div className="files-hint" style={{ marginBottom: 10 }}>
           只需填写账号、密码，备注可选。账号密码仅保存在面板本地（0600
-          权限，仅管理员可见），不会回传到页面、接口响应或日志；编辑时密码留空表示保持不变。
+          权限，仅管理员可见），不会回传到页面、接口响应或日志；编辑时密码留空表示保持不变。保存后可在 GitHub
+          应用桌面右上角点「一键登录」，选择账号一键填入或提交登录（需先打开 GitHub 登录页）。
         </div>
         {accounts === null ? (
           <div className="files-hint">正在读取账号…</div>

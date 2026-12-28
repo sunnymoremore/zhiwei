@@ -291,6 +291,11 @@ impl GithubConfig {
         self.save_section("githubAccounts", section)
     }
 
+    /// 仅供后端一键登录使用：返回含密码的原始记录，绝不接入任何对外响应或日志。
+    pub fn account_secret(&self, id: &str, aid: &str) -> Option<Value> {
+        self.accounts_raw(id).into_iter().find(|a| as_str(a.get("id")) == Some(aid))
+    }
+
     pub fn accounts_public(&self, id: &str) -> Value {
         let list = self.accounts_raw(id).iter().map(public_account).collect::<Vec<_>>();
         json!({ "accounts": list })
@@ -355,7 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn account_password_never_leaks_and_empty_patch_keeps_it() {
+    fn account_secret_never_leaks_and_empty_patch_keeps_it() {
         let c = cfg();
         let secret = "My-Secret-P@ss 1234567890";
         let a = c.account_create("a1", &json!({"username": "octocat", "password": secret, "note": "公司号"})).unwrap();
@@ -382,6 +387,18 @@ mod tests {
         assert!(c.account_create("a1", &json!({"password": "x"})).is_err(), "账号必填");
         assert!(c.account_create("a1", &json!({"username": "u", "password": "p".repeat(1025)})).is_err());
         assert!(c.account_create("a1", &json!({"username": "u", "password": "a\0b"})).is_err());
+    }
+
+    #[test]
+    fn account_secret_is_backend_only() {
+        let c = cfg();
+        let a = c.account_create("a1", &json!({"username": "octocat", "password": "pw-xyz"})).unwrap();
+        let aid = a["id"].as_str().unwrap();
+        let priv_rec = c.account_secret("a1", aid).unwrap();
+        assert_eq!(priv_rec["username"], "octocat");
+        assert_eq!(priv_rec["password"], "pw-xyz");
+        assert!(c.account_secret("a1", "missing").is_none());
+        assert!(c.accounts_public("a1").to_string().contains("pw-xyz") == false);
     }
 
     #[test]

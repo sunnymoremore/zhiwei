@@ -321,9 +321,9 @@ pub async fn exec_capture(container_name: &str, cmd: &[&str], user: &str) -> Res
             user: Some(user.to_string()),
             ..Default::default()
         };
-        match d.create_exec(container_name, opts).await {
-            Ok(res) => return exec_collect(d, &res.id).await,
-            Err(e) => {
+    match d.create_exec(container_name, opts).await {
+        Ok(res) => return exec_collect_with_stdin(d, &res.id, None).await,
+        Err(e) => {
                 let msg = format!("{e}");
                 if !msg.contains("no matching entries in passwd") && !msg.to_lowercase().contains("unable to find user") {
                     return Err(msg);
@@ -336,7 +336,24 @@ pub async fn exec_capture(container_name: &str, cmd: &[&str], user: &str) -> Res
     Err(format!("容器仍在初始化（桌面用户未就绪），请等待约十几秒后重试（{last_err}）"))
 }
 
-async fn exec_collect(d: &Docker, exec_id: &str) -> Result<String, String> {
+/// 与 `exec_capture` 相同，但通过 stdin 传入敏感数据（如 GitHub 登录密码），
+/// 避免出现在命令行参数、环境变量或进程列表里。stdout/stderr 仍按整体 UTF-8 解码。
+pub async fn exec_capture_stdin(container_name: &str, cmd: &[&str], user: &str, stdin: Vec<u8>) -> Result<String, String> {
+    let Some(d) = docker_opt() else { return Err("docker.sock 不可用".into()) };
+    let opts = bollard::exec::CreateExecOptions::<String> {
+        cmd: Some(cmd.iter().map(|s| s.to_string()).collect()),
+        attach_stdin: Some(true),
+        attach_stdout: Some(true),
+        attach_stderr: Some(true),
+        tty: Some(false),
+        user: Some(user.to_string()),
+        ..Default::default()
+    };
+    let res = d.create_exec(container_name, opts).await.map_err(|e| format!("{e}"))?;
+    exec_collect_with_stdin(d, &res.id, Some(stdin)).await
+}
+
+async fn exec_collect_with_stdin(d: &Docker, exec_id: &str, stdin: Option<Vec<u8>>) -> Result<String, String> {
     let started = d
         .start_exec(exec_id, Some(bollard::exec::StartExecOptions { detach: false, tty: false, output_capacity: None }))
         .await
@@ -345,7 +362,15 @@ async fn exec_collect(d: &Docker, exec_id: &str) -> Result<String, String> {
     // （如中文文件名）可能被拆到两个 chunk，逐 chunk lossy 解码会把半个字符变成 U+FFFD（♦♦♦）。
     let mut out: Vec<u8> = Vec::new();
     let mut err: Vec<u8> = Vec::new();
-    if let bollard::exec::StartExecResults::Attached { mut output, .. } = started {
+    if let bollard::exec::StartExecResults::Attached { mut output, mut input } = started {
+        let writer = stdin.map(|payload| {
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                let _ = input.write_all(&payload).await;
+                let _ = input.flush().await;
+                let _ = input.shutdown().await;
+            })
+        });
         while let Some(chunk) = output.next().await {
             match chunk {
                 Ok(LogOutput::StdOut { message }) | Ok(LogOutput::Console { message }) => out.extend_from_slice(&message),
@@ -353,6 +378,9 @@ async fn exec_collect(d: &Docker, exec_id: &str) -> Result<String, String> {
                 Ok(_) => {}
                 Err(e) => return Err(format!("{e}")),
             }
+        }
+        if let Some(w) = writer {
+            let _ = w.await;
         }
     }
     let out = decode_stream(&out);

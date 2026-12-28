@@ -47,20 +47,23 @@ zw_app_launch_cmd() {
       #     浏览器退出 → autostart 每 2s 拉起 → 死循环黑屏。强制缩放为 1 从根上消除；
       #   · --disable-metrics* / --disable-crash-reporter / --disable-breakpad：避免无头容器把
       #     延迟指标与崩溃缓存长期写进数据卷（曾见 DeferredBrowserMetrics 膨胀到数百 GiB）。
-      printf '%s' '/usr/bin/chromium --no-sandbox --no-first-run --no-default-browser-check --start-maximized --password-store=basic --disable-gpu --force-device-scale-factor=1 --disable-background-networking --disable-metrics --disable-metrics-reporting --disable-crash-reporter --disable-breakpad --user-data-dir=/config/chromium'
+      #   · --test-type：仅抑制容器内必需的 --no-sandbox 顶部警告条（不额外放宽沙箱）；
+      printf '%s' '/usr/bin/chromium --no-sandbox --test-type --no-first-run --no-default-browser-check --start-maximized --password-store=basic --disable-gpu --force-device-scale-factor=1 --disable-background-networking --disable-metrics --disable-metrics-reporting --disable-crash-reporter --disable-breakpad --user-data-dir=/config/chromium'
       ;;
     github)
       # GitHub 应用：复用镜像内置的 Chromium，独立 user-data-dir（每实例=每账号隔离），
       # --app 直达 github.com。--proxy-server 由 phase-2 的 per-instance 出口注入（ZW_GITHUB_PROXY 为空则直连）。
-      _gh='/usr/bin/chromium --no-sandbox --no-first-run --no-default-browser-check --start-maximized --password-store=basic --disable-gpu --force-device-scale-factor=1 --disable-background-networking --disable-metrics --disable-metrics-reporting --disable-crash-reporter --disable-breakpad --user-data-dir=/config/github --app=https://github.com'
+      # --test-type 抑制 --no-sandbox 顶部警告；--remote-debugging-port 仅绑容器回环，
+      # 供面板「一键填入账号密码 / 一键登录」经 /zw/zw-github-login.py 填登录表单。
+      _gh='/usr/bin/chromium --no-sandbox --test-type --no-first-run --no-default-browser-check --start-maximized --password-store=basic --disable-gpu --force-device-scale-factor=1 --disable-background-networking --disable-metrics --disable-metrics-reporting --disable-crash-reporter --disable-breakpad --user-data-dir=/config/github --app=https://github.com --remote-debugging-port=9222 --remote-allow-origins=http://127.0.0.1:9222'
       [ -n "${ZW_GITHUB_PROXY:-}" ] && _gh="${_gh} --proxy-server=${ZW_GITHUB_PROXY}"
       printf '%s' "$_gh"
       ;;
     qq)
       # QQ Linux 官方版（QQNT/Electron）：app-ops.sh 下载 deb 后解压到 /config/qq。
-      # --no-sandbox / --disable-gpu 与 Chromium 同理；--force-device-scale-factor=1 针对同一
-      # DPI 退化问题（新版 Chromium 内核），缺了它会在无 VNC 客户端时黑屏。
-      printf '%s' '/config/qq/opt/QQ/qq --no-sandbox --disable-gpu --password-store=basic --force-device-scale-factor=1'
+      # --no-sandbox / --disable-gpu 与 Chromium 同理；--test-type 抑制 --no-sandbox 警告；
+      # --force-device-scale-factor=1 针对同一 DPI 退化问题（新版 Chromium 内核），缺了它会在无 VNC 客户端时黑屏。
+      printf '%s' '/config/qq/opt/QQ/qq --no-sandbox --test-type --disable-gpu --password-store=basic --force-device-scale-factor=1'
       ;;
     custom)
       # 自定义应用的启动命令由面板写入 /config/.zw-app 的 ZW_CUSTOM_LAUNCH。

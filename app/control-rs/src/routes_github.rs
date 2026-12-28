@@ -88,3 +88,38 @@ pub async fn account_delete(
     }
     Ok(Json(json!({ "ok": true })))
 }
+
+/// 在 GitHub 登录页一键填入账号密码 / 一键提交登录。
+/// 密码只经 docker exec stdin 送进 guest 的 CDP 辅助脚本，不进命令行、环境变量、日志或前端响应。
+pub async fn account_login(
+    State(s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Path((id, aid)): Path<(String, String)>,
+    Json(body): Json<Value>,
+) -> ApiResult<([(header::HeaderName, &'static str); 1], Json<Value>)> {
+    check_github_app(&s, &id)?;
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    let acc = s.github.account_secret(&id, &aid).ok_or_else(|| ApiError::NotFound("账号不存在".into()))?;
+    let username = acc.get("username").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let password = acc.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if password.is_empty() {
+        return Err(ApiError::BadRequest("该账号未保存密码，请先在 GitHub 设置里填写账号密码".into()));
+    }
+    let submit = body.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+    let payload = json!({ "username": username, "password": password, "submit": submit }).to_string();
+    let out = crate::docker_shared::exec_capture_stdin(
+        &inst.container_name,
+        &["python3", "/zw/zw-github-login.py"],
+        "abc",
+        payload.into_bytes(),
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(format!("一键登录执行失败：{e}")))?;
+    let result: Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|_| json!({ "ok": false, "detail": "一键登录返回格式异常" }));
+    if result.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let detail = result.get("detail").and_then(|v| v.as_str()).unwrap_or("一键登录失败");
+        return Err(ApiError::BadRequest(detail.to_string()));
+    }
+    Ok((no_store(), Json(result)))
+}

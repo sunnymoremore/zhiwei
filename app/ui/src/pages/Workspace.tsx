@@ -77,6 +77,7 @@ const SchedModal = lazy(() => import('./desktop/SchedModal').then((m) => ({ defa
 const AiHistoryModal = lazy(() => import('./desktop/AiHistoryModal').then((m) => ({ default: m.AiHistoryModal })));
 const FilesPanel = lazy(() => import('./desktop/FilesPanel').then((m) => ({ default: m.FilesPanel })));
 const SettingsPanel = lazy(() => import('./workspace/SettingsPanel').then((m) => ({ default: m.SettingsPanel })));
+const GithubQuickLogin = lazy(() => import('./desktop/GithubQuickLogin').then((m) => ({ default: m.GithubQuickLogin })));
 
 // 「接管意图」标记：冻结页点「在这里继续使用」时写入 sessionStorage，整页重载后据此跳过
 // 「正在其他窗口显示」二次确认、直接重连接管。只在预检放行时清除，避免复位流程误删。
@@ -1634,6 +1635,13 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
                 }, 500);
               }}
             />
+
+            {/* GitHub 应用：管理员可在登录页一键填入账号密码 / 选择账号一键登录 */}
+            {isGithubApp && isAdmin && frameLoaded && !superseded && id && (
+              <Suspense fallback={null}>
+                <GithubQuickLogin id={id} toast={toast} onOpenSettings={() => openSettingsTab('github')} />
+              </Suspense>
+            )}
 
             {/* 移动端悬浮键盘开关：仅触屏显示。默认收起（点画布不弹键盘）；点一下唤出手机键盘以便输入，再点收起。 */}
             {showTouchToggle && frameLoaded && !superseded && (

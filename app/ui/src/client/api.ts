@@ -675,6 +675,11 @@ const githubApi = {
     sendRequest<GithubPublicAccount>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'PATCH', body: JSON.stringify(body) }),
   githubAccountDelete: (id: string, aid: string) =>
     sendRequest<{ ok: boolean }>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'DELETE' }),
+  githubAccountLogin: (id: string, aid: string, submit: boolean) =>
+    sendRequest<{ ok: boolean; detail: string }>(`/api/apps/${id}/github/accounts/${aid}/login`, {
+      method: 'POST',
+      body: JSON.stringify({ submit }),
+    }),
 };
 
 export const api = {
