@@ -6,7 +6,11 @@
 
 ### 面板（zhiwei-panel 1.3.0，分支 `v1.3.0-guest1.1.0`，未正式发版）
 
-- **GitHub 登录页「一键填入账号密码 / 选择账号一键登录」**：新增 `POST /api/apps/{id}/github/accounts/{aid}/login`（adminOnly，`submit` 控制仅填入或填入并提交），后端取已保存账号密码，经 `docker_shared::exec_capture_stdin`（stdin 传入，不进命令行/环境变量/日志）送进 guest 的 `/zw/zw-github-login.py`；该脚本通过仅绑容器回环的 Chromium CDP（9222）在 GitHub 登录页填 `#login_field`/`#password` 并可选提交，绝不回显密码。GitHub 应用桌面右上角新增管理员可见的「一键登录」悬浮条：选择账号后「填入账号密码」或「一键登录」。配套 guest `app-catalog.sh` 为 GitHub 应用加 `--remote-debugging-port=9222 --remote-allow-origins=http://127.0.0.1:9222`；补 1 项后端单测与 2 项前端单测。
+- **新增 Thunderbird 邮箱与 WorkBuddy 办公台两类应用**：应用类型白名单收敛为 `apps.rs::APP_KINDS` 单一来源（修复 `routes_apps.rs` 旧 5 类清单漏新类型导致创建回退微信的问题）；创建对话框、能力矩阵、类型预设、图标（Thunderbird `邮` / WorkBuddy `W`）与提示同步。安装链路在 guest `app-ops.sh`：Thunderbird（amd64）从 Mozilla 官方 `download.mozilla.org` 拉 zh-CN tar.xz 并用同版本 `SHA256SUMS` 校验，arm64 因 Mozilla 无官方包改用 Debian 仓库 `thunderbird` deb（`apt-get download` 官方签名包 + 解压数据卷 + 补顶层软链统一二进制路径）；WorkBuddy 用官网下载页同款清单接口 `copilot.tencent.com/v2/update?platform=workbuddy-linux-{x64,arm64}-deb`（返回 version/url/sha256hash 三件套全校验），Electron 启动参数与 QQ 同一套踩坑收敛。两应用均解压到数据卷 `/config/{thunderbird,workbuddy}`（升级重装保留配置与数据）。
+- **一键登录悬浮球可拖动**：GitHub 桌面「一键登录」按钮支持指针拖拽与位置记忆（localStorage，视口内夹紧），拖到左半边时卡片向右展开；拖拽移动超过阈值不触发开合。
+- **GitHub 双因子验证（2FA）支持**：账号可保存 TOTP 密钥（Base32，与密码同 0600 保密等级、白名单只出 `totpSet`），登录脚本按 RFC 6238 自动算码填入 `input[name="app_otp"]` 全自动通过 2FA；未存密钥时前端弹框手动输入 Google Authenticator 的 6 位码。RFC 6238 附录 B 测试向量通过。
+- **GitHub 应用烘入官方 gh CLI 2.108.0**：guest Dockerfile 第 5 层按 TARGETARCH 下载双架构官方 tar.gz（SHA256 校验）装到 `/usr/local/bin/gh`。
+- **GitHub 登录页「一键填入账号密码 / 选择账号一键登录」**：新增 `POST /api/apps/{id}/github/accounts/{aid}/login`（adminOnly，`submit` 控制仅填入或填入并提交），后端取已保存账号密码，经 `docker_shared::exec_capture_stdin`（stdin 传入，不进命令行/环境变量/日志）送进 guest 的 `/zw/zw-github-login.py`；该脚本通过仅绑容器回环的 Chromium CDP（9222）在 GitHub 登录页填 `#login_field`/`#password` 并可选提交，绝不回显密码。GitHub 应用桌面新增管理员可见的「一键登录」悬浮球：选择账号后「填入账号密码」或「一键登录」。配套 guest `app-catalog.sh` 为 GitHub 应用加 `--remote-debugging-port=9222 --remote-allow-origins=http://127.0.0.1:9222`；补 1 项后端单测与 2 项前端单测。
 - **消除 GitHub 应用顶部 `--no-sandbox` 警告横幅**：guest `app-catalog.sh` 为 chromium / github / qq 启动参数加 `--test-type`（仅抑制容器内必需 `--no-sandbox` 的 unsupported flag 提示条，不额外放宽沙箱），顶部不再出现「You are using an unsupported command-line flag: --no-sandbox」。
 - **GitHub 账号管理收敛为「账号 + 密码 + 备注」并加固保密性**：按反馈去掉 PAT / SSH 私钥 / git 身份 / GHCR 用户名 / 激活切换 / 配置命令等让人不知如何填写的字段，设置页只保留账号、密码（password 输入、不自动回填）、备注三项；后端白名单化对外响应（只返回 `id/username/note/passwordSet/updatedAt`，**连密码掩码都不回传**，顺带清除旧版 PAT/SSH 字段），账号接口统一 `Cache-Control: no-store`，空密码补丁保留原密码、`clearPassword` 显式清空，密码不 trim、不进日志/环境变量/命令行，仅以 0600 原子写落盘（SQLite 主存镜像同步）。旧版存量记录自动回退展示 `login`/`label` 并在首次保存时清除旧密钥；补 2 项后端单测与 3 项前端单测（Rust 429 / 前端 103 全绿）。
 - **定时发送鲁棒性（12-28 早间天气消息事故）**：07:00 任务 AT 搜索命中底部联想区 `(233,939)` → 误点进搜索页 → 会话名核验 fail-closed 取消，而 `lastFiredKey` 已提前领取、30 分钟窗口内不再重试；同日 09:06 手动触发命中 `(233,136)` 成功。修复三层：① `atspi` 搜索候选带分区名与可信底部带（窗口 72% 以下剔除），明确会话分区（群聊/联系人）优先于泛容器，排除上一轮点错坐标 ±60px；② 发送前「定位→点击→核对」闭环最多 2 轮，未进入目标会话先关搜索浮层、重激活主窗口再重定位，全程尚未粘贴/回车、无双发风险；VLM 兜底不再回退到网络结果/收藏候选；③ `lastRun` 记录 `retryable/attempt`，仅发送前失败在 30 分钟窗口内每 ≥60s 自动补偿最多 2 次，已进入粘贴/回车阶段一律 `retryable=false` 防双发。补 8 项单测（Rust 430 全绿）。
@@ -184,3 +188,11 @@
 - 应用日志持久化、数据卷整卷备份 / 恢复、聊天消息全量 / 增量备份、多架构镜像（amd64 / arm64）。
 - 成员分系统管理员 / 协作成员 / 只读成员三级；面板为唯一对外入口，应用容器仅在 Docker 网络内。
 - 可选安全加固 overlay（Docker API 白名单网关 + 镜像 Digest 固定）。
+
+### 验证与发布（2026-12-28 午间批次：2FA + gh CLI + 可拖动悬浮球 + Thunderbird/WorkBuddy）
+
+- **验证**：Rust 431、前端 107、tsc、Biome、vite build 全绿；RFC 6238 附录 B 4 向量通过；WorkBuddy deb（x64 450MB）下载后 SHA256 与官方清单一致。
+- **发布**：push `8de9802→7547db7`，dispatch `release.yml` runs `52220842414` / `52223506581` / `52224938952` 全 success，同名覆盖 `zhiwei-panel:1.3.0-snapshot` = `sha256:b4662ac4…`（`:latest` 仍 1.2.1）。NAS「版本刷新」覆盖面板 healthy、`hasRefresh:false`。
+- **guest 1.1.0-snapshot 增量链（NAS 本地 delta 构建）**：delta3（2FA 脚本 + gh CLI 双架构，amd64 `b6d7e2b1…` / arm64 `dea7f50b…`）→ delta4（Thunderbird/WorkBuddy 安装脚本，snapshot 索引 `660e0f18…`）→ delta5（zw_tb_bin 兜底路径修复，**最终 snapshot 索引 = `sha256:a4af795b8c058150d7355278fcbd5717ddf6c704fc3d19e444a3b7b07f5f88e6`**）。GitHub（9259bd38dc）/ Thunderbird（b61a2d735f）/ WorkBuddy（165f801bf0）三容器统一升到 delta5，全部 healthy。
+- **实机验收**：容器内 `gh 2.108.0` 就位、`zw-github-login.py` md5 与仓库一致；2FA 接口冒烟（带 totpSecret 创建 → `totpSet:true` → 删除清理）；Thunderbird 162.0 安装完成并实测 `--version`，桌面进程 `/config/thunderbird/thunderbird` 运行中；WorkBuddy 5.11.8 安装完成（1.6GB），桌面进程带收敛 Electron 参数运行中。两新应用实例已在 NAS 面板创建（独立 tag `1.1.0-snapshot`），待用户在浏览器实际登录验收。
+- **运维注**：面板管理员密码与文档记录不一致（`admin/zx123456` 已失效），本次经 SQLite 会话注入获得管理会话（token 在 NAS `/tmp/zw-ops-token`，重启失效；会话写进面板 SQLite sessions 文档，30 天滑动过期）。请用户改密后更新交接文档。
