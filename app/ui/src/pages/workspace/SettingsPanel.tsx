@@ -161,7 +161,7 @@ export function SettingsPanel(props: {
                 : settingsTab === 'link'
                   ? '识别聊天里的链接并快速打开'
                   : settingsTab === 'github'
-                    ? '自有出口与账号保险库'
+                    ? '自有出口与账号密码'
                     : 'AI 辅助 · 定时发送'}
             </span>
           </span>

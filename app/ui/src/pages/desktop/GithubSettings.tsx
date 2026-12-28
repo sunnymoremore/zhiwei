@@ -1,18 +1,13 @@
-// GitHub 应用设置：per-instance 出口代理（P1）与账号保险库（P2）。
-// 仅管理员可见；密钥只落服务端 0600 存储，此处只显示脱敏掩码，命令采用交互式读取。
+// GitHub 应用设置：per-instance 出口代理（P1）与账号密码（P2）。
+// 仅管理员可见；账号密码只以 0600 权限落服务端，此处只显示「已保存」状态，编辑时留空即保持不变。
 import { useEffect, useState } from 'react';
-import { api, type GithubAccountCommands, type GithubPublicAccount, type GithubProxyConfig } from '../../client';
+import { api, type GithubPublicAccount, type GithubProxyConfig } from '../../client';
 
 type Toast = (msg: string, kind?: 'ok' | 'error' | 'info') => void;
 
 const emptyForm = {
-  label: '',
-  login: '',
-  gitName: '',
-  gitEmail: '',
-  ghcrUser: '',
-  pat: '',
-  sshKey: '',
+  username: '',
+  password: '',
   note: '',
 };
 
@@ -36,7 +31,7 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState(emptyForm);
   const [editing, setEditing] = useState<string | null>(null);
-  const [commands, setCommands] = useState<GithubAccountCommands | null>(null);
+  const [clearPassword, setClearPassword] = useState(false);
 
   const load = async () => {
     try {
@@ -64,6 +59,12 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
     );
   }
 
+  const resetForm = () => {
+    setEditing(null);
+    setForm(emptyForm);
+    setClearPassword(false);
+  };
+
   const saveProxy = async (patch: Partial<GithubProxyConfig>) => {
     setBusy(true);
     try {
@@ -78,30 +79,25 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
   };
 
   const submitAccount = async () => {
-    const payload: Record<string, unknown> = {
-      label: form.label.trim(),
-      login: form.login.trim(),
-      gitName: form.gitName.trim(),
-      gitEmail: form.gitEmail.trim(),
-      ghcrUser: form.ghcrUser.trim(),
-      note: form.note.trim(),
-    };
-    // 空字符串代表不改已有密钥，仅在新增账户或有新输入时提交
-    if (form.pat.trim()) payload.pat = form.pat.trim();
-    if (form.sshKey.trim()) payload.sshKey = form.sshKey.trim();
-    if (!payload.label && !payload.login) {
-      toast('请填写账号名称或 GitHub 用户名', 'error');
+    const username = form.username.trim();
+    if (!username) {
+      toast('请填写账号', 'error');
       return;
     }
+    const body: { username: string; password?: string; note?: string; clearPassword?: boolean } = {
+      username,
+      note: form.note.trim(),
+    };
+    // 空密码 = 不改动已保存密码；仅新增或确有输入时提交密码，避免明文回填与误清空。
+    if (form.password) body.password = form.password;
+    if (editing && clearPassword) body.clearPassword = true;
     setBusy(true);
     try {
-      if (editing) await api.githubAccountUpdate(id, editing, payload);
-      else await api.githubAccountCreate(id, payload);
+      if (editing) await api.githubAccountUpdate(id, editing, body);
+      else await api.githubAccountCreate(id, body);
       const a = await api.githubAccountsList(id);
       setAccounts(a.accounts);
-      setForm(emptyForm);
-      setEditing(null);
-      setCommands(null);
+      resetForm();
       toast(editing ? '账号已更新' : '账号已保存', 'ok');
     } catch (e: any) {
       toast(e?.message || '保存账号失败', 'error');
@@ -199,65 +195,33 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
       </div>
 
       <div className="ai-block">
-        <div className="ai-section-title">账号保险库</div>
+        <div className="ai-section-title">账号密码</div>
+        <div className="files-hint" style={{ marginBottom: 10 }}>
+          只需填写账号、密码，备注可选。账号密码仅保存在面板本地（0600
+          权限，仅管理员可见），不会回传到页面、接口响应或日志；编辑时密码留空表示保持不变。
+        </div>
         {accounts === null ? (
           <div className="files-hint">正在读取账号…</div>
         ) : accounts.length === 0 ? (
-          <div className="files-hint">还没有保存账号，可在下方添加一个，用于生成该实例内的登录与身份配置命令。</div>
+          <div className="files-hint">还没有保存账号，可在下方添加。</div>
         ) : (
           <div className="sched-list">
             {accounts.map((a) => (
-              <div key={a.id} className={'sched-item' + (a.active ? '' : ' off')}>
+              <div key={a.id} className="sched-item">
                 <div className="sched-item-main">
-                  {a.active && <span className="sched-badge">当前</span>}
-                  <b className="sched-target">{a.label || a.login || '未命名'}</b>
-                  {a.login && <span className="sched-plan">@{a.login}</span>}
-                  {a.patSet && <span className="tag tag-muted">PAT {a.patMask}</span>}
-                  {a.sshKeySet && <span className="tag tag-muted">SSH</span>}
+                  <b className="sched-target">{a.username}</b>
+                  <span className="tag tag-muted">{a.passwordSet ? '密码已保存' : '未设密码'}</span>
                 </div>
-                {(a.gitName || a.gitEmail || a.note) && (
-                  <div className="sched-content">{[a.gitName, a.gitEmail, a.note].filter(Boolean).join(' · ')}</div>
-                )}
+                {a.note && <div className="sched-content">{a.note}</div>}
                 <div className="sched-acts">
-                  {!a.active && (
-                    <button
-                      type="button"
-                      className="btn-text"
-                      disabled={busy}
-                      onClick={() => void act(() => api.githubAccountActivate(id, a.id), '已设为当前账号')}
-                    >
-                      设为当前
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-text"
-                    disabled={busy}
-                    onClick={async () => {
-                      try {
-                        setCommands(await api.githubAccountCommands(id, a.id));
-                      } catch (e: any) {
-                        toast(e?.message || '生成配置命令失败', 'error');
-                      }
-                    }}
-                  >
-                    配置命令
-                  </button>
                   <button
                     type="button"
                     className="btn-text"
                     disabled={busy}
                     onClick={() => {
                       setEditing(a.id);
-                      setForm({
-                        ...emptyForm,
-                        label: a.label,
-                        login: a.login,
-                        gitName: a.gitName,
-                        gitEmail: a.gitEmail,
-                        ghcrUser: a.ghcrUser,
-                        note: a.note,
-                      });
+                      setForm({ ...emptyForm, username: a.username, note: a.note });
+                      setClearPassword(false);
                     }}
                   >
                     编辑
@@ -276,122 +240,49 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
           </div>
         )}
 
-        {commands && (
-          <div className="ai-block" style={{ marginTop: 10 }}>
-            <div className="ai-row">
-              <strong>{commands.account.label || commands.account.login} 的配置命令</strong>
-              <button type="button" className="btn-text" onClick={() => setCommands(null)}>
-                收起
-              </button>
-            </div>
-            <div className="muted small" style={{ marginBottom: 6 }}>
-              在应用内终端执行；PAT 通过交互输入，不写入命令历史或剪贴板。
-            </div>
-            {commands.commands.map((c, idx) => (
-              <div key={idx} style={{ marginBottom: 8 }}>
-                <div className="muted small">{c.title}</div>
-                <div className="ai-row">
-                  <code style={{ wordBreak: 'break-all', whiteSpace: 'pre-wrap', flex: 1 }}>{c.cmd}</code>
-                  <button
-                    type="button"
-                    className="btn-text"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(c.cmd);
-                        toast('命令已复制', 'ok');
-                      } catch {
-                        toast('复制失败，请手动选择', 'error');
-                      }
-                    }}
-                  >
-                    复制
-                  </button>
-                </div>
-              </div>
-            ))}
+        <div className="ai-section-title" style={{ marginTop: 12 }}>
+          {editing ? '编辑账号' : '新增账号'}
+        </div>
+        <div className="ai-row">
+          <span>账号</span>
+          <input
+            className="input"
+            aria-label="账号"
+            autoComplete="off"
+            value={form.username}
+            onChange={(e) => setForm({ ...form, username: e.target.value })}
+            placeholder="GitHub 账号 / 邮箱"
+          />
+        </div>
+        <div className="ai-row">
+          <span>密码</span>
+          <input
+            className="input"
+            aria-label="密码"
+            type="password"
+            autoComplete="new-password"
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
+            placeholder={editing ? '留空 = 不修改已保存密码' : '填写密码'}
+          />
+        </div>
+        {editing && accounts?.find((a) => a.id === editing)?.passwordSet && (
+          <div className="ai-row">
+            <span />
+            <label className="muted small" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <input type="checkbox" checked={clearPassword} onChange={(e) => setClearPassword(e.target.checked)} />
+              清除已保存密码
+            </label>
           </div>
         )}
-
-        <div className="ai-section-title" style={{ marginTop: 12 }}>
-          {editing ? '编辑账号（留空密钥 = 保持不变）' : '新增账号'}
-        </div>
-        <div className="ai-row">
-          <span>名称</span>
-          <input
-            className="input"
-            aria-label="账号名称"
-            value={form.label}
-            onChange={(e) => setForm({ ...form, label: e.target.value })}
-            placeholder="如：公司号"
-          />
-        </div>
-        <div className="ai-row">
-          <span>GitHub 用户名</span>
-          <input
-            className="input"
-            aria-label="GitHub 用户名"
-            value={form.login}
-            onChange={(e) => setForm({ ...form, login: e.target.value })}
-            placeholder="octocat"
-          />
-        </div>
-        <div className="ai-row">
-          <span>git 身份</span>
-          <input
-            className="input"
-            aria-label="git 名称"
-            value={form.gitName}
-            onChange={(e) => setForm({ ...form, gitName: e.target.value })}
-            placeholder="显示名（可选）"
-          />
-          <input
-            className="input"
-            aria-label="git 邮箱"
-            value={form.gitEmail}
-            onChange={(e) => setForm({ ...form, gitEmail: e.target.value })}
-            placeholder="name@example.com"
-          />
-        </div>
-        <div className="ai-row">
-          <span>GHCR 用户名</span>
-          <input
-            className="input"
-            aria-label="GHCR 用户名"
-            value={form.ghcrUser}
-            onChange={(e) => setForm({ ...form, ghcrUser: e.target.value })}
-            placeholder="默认同 GitHub 用户名"
-          />
-        </div>
-        <div className="ai-row">
-          <span>访问令牌（PAT）</span>
-          <input
-            className="input"
-            aria-label="访问令牌"
-            type="password"
-            value={form.pat}
-            onChange={(e) => setForm({ ...form, pat: e.target.value })}
-            placeholder="留空 = 不改动已保存令牌"
-          />
-        </div>
-        <div className="ai-row">
-          <span>SSH 私钥</span>
-          <textarea
-            className="input"
-            aria-label="SSH 私钥"
-            rows={3}
-            value={form.sshKey}
-            onChange={(e) => setForm({ ...form, sshKey: e.target.value })}
-            placeholder="留空 = 不改动已保存私钥"
-          />
-        </div>
         <div className="ai-row">
           <span>备注</span>
           <input
             className="input"
-            aria-label="账号备注"
+            aria-label="备注"
             value={form.note}
             onChange={(e) => setForm({ ...form, note: e.target.value })}
-            placeholder="可选"
+            placeholder="可选，如：公司号"
           />
         </div>
         <div className="ai-actions">
@@ -399,14 +290,7 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
             {busy ? '保存中…' : editing ? '保存修改' : '添加账号'}
           </button>
           {editing && (
-            <button
-              type="button"
-              className="btn-text"
-              onClick={() => {
-                setEditing(null);
-                setForm(emptyForm);
-              }}
-            >
+            <button type="button" className="btn-text" onClick={resetForm}>
               取消编辑
             </button>
           )}

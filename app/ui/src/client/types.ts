@@ -76,7 +76,7 @@ export const APP_PRESETS: Record<AppKind, AppPreset> = {
 };
 export const appPreset = (t?: AppKind): AppPreset => APP_PRESETS[t ?? 'wechat'] ?? APP_PRESETS.wechat;
 
-// GitHub 应用 per-instance 出口与账号保险库（ghforward P1/P2）。
+// GitHub 应用 per-instance 出口与账号密码（ghforward P1/P2）。
 export interface GithubProxyConfig {
   enabled: boolean;
   upstream: string;
@@ -85,30 +85,13 @@ export interface GithubProxyConfig {
   domains: string[];
   updatedAt: string;
 }
+/** 服务端只返回白名单字段；密码永不回传，也不回传掩码。 */
 export interface GithubPublicAccount {
   id: string;
-  label: string;
-  login: string;
-  gitName: string;
-  gitEmail: string;
-  ghcrUser: string;
+  username: string;
   note: string;
-  active: boolean;
+  passwordSet: boolean;
   updatedAt: string;
-  patSet: boolean;
-  sshKeySet: boolean;
-  patMask: string;
-  sshKeyMask: string;
-}
-export interface GithubAccountCommand {
-  title: string;
-  cmd: string;
-}
-export interface GithubAccountCommands {
-  account: GithubPublicAccount;
-  patSet: boolean;
-  sshKeySet: boolean;
-  commands: GithubAccountCommand[];
 }
 export interface PanelApp {
   id: string;

@@ -22,7 +22,7 @@ pub struct AppState {
     pub ai_settings: AiSettings,
     /// app 级 AI 配置（auto-reply config + scheduled 任务）。
     pub ai_app: Arc<AppAiConfig>,
-    /// GitHub 应用 per-instance 配置（出口代理 + 账号保险库）。
+    /// GitHub 应用 per-instance 配置（出口代理 + 账号密码）。
     pub github: Arc<crate::github_config::GithubConfig>,
     /// 自动回复审计历史（P6b-3a）。
     pub ai_history: crate::ai_history::AiHistory,

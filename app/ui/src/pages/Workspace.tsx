@@ -1475,7 +1475,7 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
                   <button
                     type="button"
                     className={'ws-action ws-action-extra' + (showSettings && settingsTab === 'github' ? ' on' : '')}
-                    title="GitHub 设置（自有出口 / 账号保险库）"
+                    title="GitHub 设置（自有出口 / 账号密码）"
                     aria-pressed={showSettings && settingsTab === 'github'}
                     onClick={() => openSettingsTab('github')}
                   >

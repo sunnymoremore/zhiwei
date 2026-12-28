@@ -201,12 +201,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/auto-reply-enabled", post(routes_ai::admin_auto_reply_enabled))
         .route("/api/admin/adaptive-poll", get(routes_ai::admin_adaptive_poll_get).post(routes_ai::admin_adaptive_poll_post))
         // P6a-2 app 级 AI 配置域
-        // GitHub 应用设置域（P1 出口 + P2 账号保险库，adminOnly）
+        // GitHub 应用设置域（P1 出口 + P2 账号密码，adminOnly）
         .route("/api/apps/{id}/github/proxy", get(routes_github::proxy_get).put(routes_github::proxy_save).post(routes_github::proxy_save))
         .route("/api/apps/{id}/github/accounts", get(routes_github::accounts_list).post(routes_github::account_create))
         .route("/api/apps/{id}/github/accounts/{aid}", patch(routes_github::account_update).delete(routes_github::account_delete))
-        .route("/api/apps/{id}/github/accounts/{aid}/activate", post(routes_github::account_activate))
-        .route("/api/apps/{id}/github/accounts/{aid}/commands", get(routes_github::account_commands))
         .route("/api/apps/{id}/auto-reply/config", get(routes_ai_app::auto_reply_config_get).post(routes_ai_app::auto_reply_config_post))
         .route("/api/apps/{id}/auto-reply/personas", get(routes_ai_app::auto_reply_personas))
         .route("/api/apps/{id}/scheduled", get(routes_ai_app::scheduled_list).post(routes_ai_app::scheduled_create))

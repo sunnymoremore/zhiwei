@@ -1,11 +1,11 @@
-//! GitHub 应用 per-instance 配置（ghforward P1 出口 + P2 账号保险库）。
+//! GitHub 应用 per-instance 配置（ghforward P1 出口 + P2 账号密码）。
 //!
 //! 存储沿用 registry.json 的 `settings.githubProxy[id]` / `settings.githubAccounts[id]`：
 //! 与 feedback.rs 的反馈 token 分域，继承同一套原子写（tmp → fsync → rename，0600）与
 //! SQLite 主存镜像；对外 GET 一律脱敏，写操作时空字符串代表「不改该密钥」，防误清空与明文回填。
 //!
-//! 安全红线：出口默认只绑容器回环、final=direct、域名清单分流；PAT/SSH 仅落盘不进环境变量，
-//! 命令生成用交互式读变量，不把明文 token 内联进命令或剪贴板。
+//! 安全红线：出口默认只绑容器回环、final=direct、域名清单分流；账号密码只以 0600 权限落盘，
+//! 不进环境变量、不进日志、不进接口响应（连掩码都不回传），不生成含明文密码的命令或剪贴板内容。
 use crate::error::{ApiError, ApiResult};
 use crate::registry::SharedRegistry;
 use serde_json::{json, Value};
@@ -42,17 +42,6 @@ fn as_bool(v: Option<&Value>, default: bool) -> bool {
         Some(Value::Bool(b)) => *b,
         _ => default,
     }
-}
-
-/// 脱敏：保留首尾 3 字符 + 长度，短串一律 ****。
-pub fn mask_secret(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() < 10 {
-        return "****".into();
-    }
-    let head: String = chars[..3].iter().collect();
-    let tail: String = chars[chars.len() - 3..].iter().collect();
-    format!("{head}…{tail}({})", chars.len())
 }
 
 fn sanitize_domain_list(v: Option<&Value>) -> Vec<String> {
@@ -114,35 +103,59 @@ fn sanitize_proxy(raw: &Value) -> ApiResult<Value> {
     }))
 }
 
-/// 账号密钥合并规则：空字符串 = 不改该密钥；clearPat / clearSshKey = 显式清空。
-fn merge_secret(existing: &Value, patch: &Value, field: &str, clear_field: &str) -> String {
-    let clear = patch.get(clear_field).and_then(|v| v.as_bool()).unwrap_or(false);
-    if clear {
-        return String::new();
-    }
-    let incoming = as_str(patch.get(field)).unwrap_or("").trim();
-    if !incoming.is_empty() {
-        return incoming.chars().take(20000).collect();
-    }
-    as_str(existing.get(field)).unwrap_or("").to_string()
+/// 兼容旧版账号记录：优先 username，回退旧 login / label。
+fn account_username(a: &Value) -> String {
+    ["username", "login", "label"]
+        .iter()
+        .find_map(|k| as_str(a.get(*k)).map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("")
+        .chars()
+        .take(128)
+        .collect()
 }
 
+/// 最小账号字段：账号（username）+ 密码（password）+ 备注（note）。
+/// 密码不 trim（首尾空格可能是密码本身）；空字符串 = 保留原密码，clearPassword = 显式清空。
 fn sanitize_account(raw: &Value, existing: Option<&Value>) -> ApiResult<Value> {
     let base = existing.cloned().unwrap_or_else(|| json!({}));
-    let get = |k: &str| -> String {
+    let text = |k: &str, max: usize| -> String {
         as_str(raw.get(k))
             .or_else(|| as_str(base.get(k)))
             .unwrap_or("")
             .trim()
             .chars()
-            .take(200)
+            .take(max)
             .collect()
     };
-    let label = get("label");
-    let login = get("login");
-    if label.is_empty() && login.is_empty() && existing.is_none() {
-        return Err(ApiError::BadRequest("请填写账号名称或 GitHub 用户名".into()));
+    let username = text("username", 128);
+    if username.is_empty() {
+        return Err(ApiError::BadRequest("请填写账号".into()));
     }
+    let note = text("note", 300);
+    let password = if raw.get("clearPassword").and_then(|v| v.as_bool()).unwrap_or(false) {
+        String::new()
+    } else {
+        match raw.get("password").and_then(|v| v.as_str()) {
+            Some(p) if !p.is_empty() => {
+                if p.chars().count() > 1024 {
+                    return Err(ApiError::BadRequest("密码过长（最多 1024 字符）".into()));
+                }
+                if p.contains('\0') {
+                    return Err(ApiError::BadRequest("密码包含非法字符".into()));
+                }
+                p.to_string()
+            }
+            _ => {
+                let old = as_str(base.get("password")).unwrap_or("").to_string();
+                if old.is_empty() {
+                    // 兼容旧版 pat 字段：首次编辑时用户若未重填密码，不搬运旧 PAT 到密码字段。
+                    String::new()
+                } else {
+                    old
+                }
+            }
+        }
+    };
     // 更新时 id 不可变，沿用既有记录；仅新建时生成。
     let id = match existing.and_then(|e| as_str(e.get("id"))) {
         Some(old) => old.to_string(),
@@ -159,31 +172,22 @@ fn sanitize_account(raw: &Value, existing: Option<&Value>) -> ApiResult<Value> {
     };
     Ok(json!({
         "id": id,
-        "label": if label.is_empty() { login.clone() } else { label },
-        "login": login,
-        "gitName": get("gitName"),
-        "gitEmail": get("gitEmail"),
-        "ghcrUser": get("ghcrUser"),
-        "pat": merge_secret(&base, raw, "pat", "clearPat"),
-        "sshKey": merge_secret(&base, raw, "sshKey", "clearSshKey"),
-        "note": get("note"),
-        "active": as_bool(raw.get("active"), as_bool(base.get("active"), false)),
+        "username": username,
+        "password": password,
+        "note": note,
         "updatedAt": now_iso(),
     }))
 }
 
-/// 对外脱敏：只暴露 patSet / sshKeySet 与掩码，绝不回传明文。
+/// 对外脱敏：只构造白名单字段，绝不回传密码或密码掩码，也顺带清掉旧版 PAT/SSH 字段。
 fn public_account(a: &Value) -> Value {
-    let mut o = a.as_object().cloned().unwrap_or_default();
-    let pat = as_str(o.get("pat")).unwrap_or("").to_string();
-    let ssh = as_str(o.get("sshKey")).unwrap_or("").to_string();
-    o.remove("pat");
-    o.remove("sshKey");
-    o.insert("patSet".into(), json!(!pat.is_empty()));
-    o.insert("sshKeySet".into(), json!(!ssh.is_empty()));
-    o.insert("patMask".into(), json!(if pat.is_empty() { String::new() } else { mask_secret(&pat) }));
-    o.insert("sshKeyMask".into(), json!(if ssh.is_empty() { String::new() } else { mask_secret(ssh.split_whitespace().next().unwrap_or("")) }));
-    Value::Object(o)
+    json!({
+        "id": as_str(a.get("id")).unwrap_or(""),
+        "username": account_username(a),
+        "note": as_str(a.get("note")).unwrap_or(""),
+        "passwordSet": !as_str(a.get("password")).unwrap_or("").is_empty(),
+        "updatedAt": as_str(a.get("updatedAt")).unwrap_or(""),
+    })
 }
 
 pub struct GithubConfig {
@@ -275,7 +279,7 @@ impl GithubConfig {
         }
     }
 
-    // ---------- P2：账号保险库 ----------
+    // ---------- P2：账号密码（最小字段：账号 + 密码 + 备注） ----------
     fn accounts_raw(&self, id: &str) -> Vec<Value> {
         let section = self.section("githubAccounts");
         section.get(id).and_then(|v| v.as_array()).cloned().unwrap_or_default()
@@ -298,12 +302,6 @@ impl GithubConfig {
             return Err(ApiError::BadRequest("单应用最多保存 50 个账号".into()));
         }
         let acc = sanitize_account(body, None)?;
-        let first = list.is_empty() || !list.iter().any(|a| as_bool(a.get("active"), false));
-        let mut acc = acc.as_object().unwrap().clone();
-        if first {
-            acc.insert("active".into(), json!(true));
-        }
-        let acc = Value::Object(acc);
         list.push(acc.clone());
         self.save_accounts(id, list)?;
         Ok(public_account(&acc))
@@ -314,12 +312,7 @@ impl GithubConfig {
         let Some(idx) = list.iter().position(|a| as_str(a.get("id")) == Some(aid)) else {
             return Ok(None);
         };
-        let existing = list[idx].clone();
-        let mut acc = sanitize_account(body, Some(&existing))?;
-        // 不允许通过普通 update 把 active 关掉而不指定其它激活账号（保持一致有一个当前账号）。
-        if !as_bool(acc.get("active"), false) && as_bool(existing.get("active"), false) {
-            acc.as_object_mut().unwrap().insert("active".into(), json!(true));
-        }
+        let acc = sanitize_account(body, Some(&list[idx]))?;
         list[idx] = acc.clone();
         self.save_accounts(id, list)?;
         Ok(Some(public_account(&acc)))
@@ -330,84 +323,9 @@ impl GithubConfig {
         let Some(idx) = list.iter().position(|a| as_str(a.get("id")) == Some(aid)) else {
             return Ok(false);
         };
-        let was_active = as_bool(list[idx].get("active"), false);
         list.remove(idx);
-        if was_active && !list.is_empty() && !list.iter().any(|a| as_bool(a.get("active"), false)) {
-            list[0].as_object_mut().unwrap().insert("active".into(), json!(true));
-        }
         self.save_accounts(id, list)?;
         Ok(true)
-    }
-
-    pub fn account_activate(&self, id: &str, aid: &str) -> ApiResult<Option<Value>> {
-        let mut list = self.accounts_raw(id);
-        if !list.iter().any(|a| as_str(a.get("id")) == Some(aid)) {
-            return Ok(None);
-        }
-        for a in &mut list {
-            let active = as_str(a.get("id")) == Some(aid);
-            a.as_object_mut().unwrap().insert("active".into(), json!(active));
-        }
-        self.save_accounts(id, list.clone())?;
-        Ok(list.iter().find(|a| as_str(a.get("id")) == Some(aid)).map(public_account))
-    }
-
-    /// 生成在实例内执行的配置命令（交互式读取 PAT，避免明文落命令与剪贴板）。
-    pub fn account_commands(&self, id: &str, aid: &str, port: u16) -> ApiResult<Option<Value>> {
-        let Some(acc) = self.accounts_raw(id).into_iter().find(|a| as_str(a.get("id")) == Some(aid)) else {
-            return Ok(None);
-        };
-        let login = as_str(acc.get("login")).unwrap_or("").to_string();
-        let git_name = as_str(acc.get("gitName")).unwrap_or("").to_string();
-        let git_email = as_str(acc.get("gitEmail")).unwrap_or("").to_string();
-        let ghcr_user = as_str(acc.get("ghcrUser")).unwrap_or("").to_string();
-        let ghcr_user = if ghcr_user.is_empty() { login.clone() } else { ghcr_user };
-        let has_pat = !as_str(acc.get("pat")).unwrap_or("").is_empty();
-        let has_ssh = !as_str(acc.get("sshKey")).unwrap_or("").is_empty();
-
-        let mut cmds: Vec<Value> = Vec::new();
-        cmds.push(json!({
-            "title": "gh CLI 登录",
-            "cmd": "read -rsp 'GitHub PAT: ' GH_PAT; printf '%s' \"$GH_PAT\" | gh auth login --hostname github.com --with-token; unset GH_PAT"
-        }));
-        let mut git_lines = Vec::new();
-        if !git_name.is_empty() {
-            git_lines.push(format!("git config --global user.name '{}'", git_name.replace('\'', "'\\''")));
-        }
-        if !git_email.is_empty() {
-            git_lines.push(format!("git config --global user.email '{}'", git_email.replace('\'', "'\\''")));
-        }
-        git_lines.push("git config --global credential.helper store".into());
-        git_lines.push("printf 'https://%s:%s@github.com\\n' \"$GH_USER\" \"$GH_PAT\" >> ~/.git-credentials".into());
-        cmds.push(json!({
-            "title": "git 身份与凭据",
-            "cmd": format!("read -rsp 'GitHub PAT: ' GH_PAT; GH_USER='{}'; {}; unset GH_PAT", ghcr_user.replace('\'', "'\\''"), git_lines.join("; "))
-        }));
-        if !ghcr_user.is_empty() {
-            cmds.push(json!({
-                "title": "docker login ghcr.io",
-                "cmd": "read -rsp 'GitHub PAT: ' GH_PAT; printf '%s' \"$GH_PAT\" | docker login ghcr.io -u '$GH_USER' --password-stdin; unset GH_PAT"
-                    .replace("$GH_USER", &ghcr_user.replace('\'', "'\\''"))
-            }));
-        }
-        if has_ssh && !login.is_empty() {
-            cmds.push(json!({
-                "title": "SSH 别名",
-                "cmd": format!(
-                    "mkdir -p ~/.ssh; printf 'Host github.com-{login}\\n  HostName github.com\\n  User git\\n  IdentityFile ~/.ssh/id_ed25519_{login}\\n' >> ~/.ssh/config"
-                )
-            }));
-        }
-        cmds.push(json!({
-            "title": "本实例出口环境变量",
-            "cmd": format!("export HTTPS_PROXY=http://127.0.0.1:{port} HTTP_PROXY=http://127.0.0.1:{port}")
-        }));
-        Ok(Some(json!({
-            "account": public_account(&acc),
-            "patSet": has_pat,
-            "sshKeySet": has_ssh,
-            "commands": cmds,
-        })))
     }
 }
 
@@ -437,49 +355,58 @@ mod tests {
     }
 
     #[test]
-    fn account_secret_never_leaks_and_empty_patch_keeps_it() {
+    fn account_password_never_leaks_and_empty_patch_keeps_it() {
         let c = cfg();
-        let a = c.account_create("a1", &json!({"label": "公司号", "login": "octocat", "pat": "ghp_1234567890abcdefghijABCDEFGHIJ", "sshKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"})).unwrap();
-        assert_eq!(a["patSet"], true);
-        assert_eq!(a["patMask"], "ghp…HIJ(34)");
-        assert!(a.get("pat").is_none(), "明文 PAT 绝不出接口");
-        assert!(a.get("sshKey").is_none(), "明文 SSH key 绝不出接口");
-        // 空字符串代表不改密钥
-        let b = c.account_update("a1", a["id"].as_str().unwrap(), &json!({"label": "改名", "pat": ""})).unwrap().unwrap();
-        assert_eq!(b["label"], "改名");
-        assert_eq!(b["patSet"], true);
+        let secret = "My-Secret-P@ss 1234567890";
+        let a = c.account_create("a1", &json!({"username": "octocat", "password": secret, "note": "公司号"})).unwrap();
+        assert_eq!(a["username"], "octocat");
+        assert_eq!(a["note"], "公司号");
+        assert_eq!(a["passwordSet"], true);
+        assert!(a.get("password").is_none(), "明文密码绝不出接口");
+        assert!(a.get("passwordMask").is_none(), "连掩码都不回传，避免泄漏密码片段");
+        // 全量对外响应也不得出现明文密码或旧版密钥字段
+        let dump = c.accounts_public("a1").to_string();
+        assert!(!dump.contains(secret), "GET 响应不得包含明文密码");
+        assert!(!dump.contains("\"pat\"") && !dump.contains("\"sshKey\""), "旧版密钥字段不得回传");
+        assert!(c.accounts_raw("a1")[0]["password"] == json!(secret), "0600 存储中保留密码供后续使用");
+        // 空字符串代表不改密码；密码首尾空格必须原样保留
+        let b = c.account_update("a1", a["id"].as_str().unwrap(), &json!({"username": "octocat2", "password": "", "note": "改名"})).unwrap().unwrap();
+        assert_eq!(b["username"], "octocat2");
+        assert_eq!(b["note"], "改名");
+        assert_eq!(b["passwordSet"], true);
+        assert_eq!(c.accounts_raw("a1")[0]["password"], json!(secret), "空密码补丁不得覆盖原密码");
         // 显式清空
-        let d = c.account_update("a1", a["id"].as_str().unwrap(), &json!({"clearPat": true})).unwrap().unwrap();
-        assert_eq!(d["patSet"], false);
-        assert!(c.accounts_public("a1")["accounts"].as_array().unwrap().iter().all(|x| x.get("pat").is_none()));
+        let d = c.account_update("a1", a["id"].as_str().unwrap(), &json!({"clearPassword": true})).unwrap().unwrap();
+        assert_eq!(d["passwordSet"], false);
+        // 必填校验与长度限制
+        assert!(c.account_create("a1", &json!({"password": "x"})).is_err(), "账号必填");
+        assert!(c.account_create("a1", &json!({"username": "u", "password": "p".repeat(1025)})).is_err());
+        assert!(c.account_create("a1", &json!({"username": "u", "password": "a\0b"})).is_err());
     }
 
     #[test]
-    fn account_activate_delete_and_commands() {
+    fn account_create_delete_and_legacy_fields_dropped_on_save() {
         let c = cfg();
-        let a1 = c.account_create("a1", &json!({"label": "A", "login": "octocat"})).unwrap();
-        let a2 = c.account_create("a1", &json!({"label": "B", "login": "hubot", "gitName": "Hubot", "gitEmail": "hubot@example.com"})).unwrap();
-        assert_eq!(a1["active"], true, "首个账号自动激活");
-        assert_eq!(a2["active"], false);
-        let act = c.account_activate("a1", a2["id"].as_str().unwrap()).unwrap().unwrap();
-        assert_eq!(act["active"], true);
-        let list = c.accounts_public("a1")["accounts"].as_array().unwrap().clone();
-        assert_eq!(list.iter().filter(|x| x["active"] == true).count(), 1);
-        // 删除当前激活账号后自动补激活
+        let a1 = c.account_create("a1", &json!({"username": "alice", "password": "pw1", "note": "个人"})).unwrap();
+        let a2 = c.account_create("a1", &json!({"username": "bob", "note": "备用"})).unwrap();
+        assert_eq!(a2["passwordSet"], false);
+        assert_eq!(c.accounts_public("a1")["accounts"].as_array().unwrap().len(), 2);
         assert!(c.account_delete("a1", a2["id"].as_str().unwrap()).unwrap());
         let list = c.accounts_public("a1")["accounts"].as_array().unwrap().clone();
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0]["active"], true);
-        let cmds = c.account_commands("a1", a1["id"].as_str().unwrap(), 7890).unwrap().unwrap();
-        let joined = cmds["commands"].to_string();
-        assert!(joined.contains("gh auth login"));
-        assert!(joined.contains("127.0.0.1:7890"));
-        assert!(joined.contains("read -rsp"), "交互式读取 PAT，不内联明文");
-    }
-
-    #[test]
-    fn mask_secret_short_and_long() {
-        assert_eq!(mask_secret("abc"), "****");
-        assert_eq!(mask_secret("ghp_1234567890abcdefghijABCDEFGHIJ"), "ghp…HIJ(34)");
+        assert_eq!(list[0]["username"], "alice");
+        assert!(!c.account_delete("a1", "missing").unwrap());
+        // 旧版字段回退展示，且编辑后彻底清除旧 PAT/SSH 等杂项
+        let mut legacy = c.accounts_raw("a1");
+        legacy[0] = json!({"id": "old1", "label": "旧号", "login": "olduser", "pat": "ghp_legacy", "note": "历史"});
+        c.save_accounts("a1", legacy).unwrap();
+        let pub_list = c.accounts_public("a1")["accounts"].as_array().unwrap().clone();
+        assert_eq!(pub_list[0]["username"], "olduser");
+        assert_eq!(pub_list[0]["passwordSet"], false);
+        assert!(!pub_list[0].to_string().contains("ghp_legacy"));
+        let updated = c.account_update("a1", "old1", &json!({"username": "newuser", "password": "newpw"})).unwrap().unwrap();
+        assert_eq!(updated["username"], "newuser");
+        let raw = c.accounts_raw("a1");
+        assert!(raw[0].get("pat").is_none() && raw[0].get("sshKey").is_none(), "保存后旧版密钥字段应清除");
     }
 }
