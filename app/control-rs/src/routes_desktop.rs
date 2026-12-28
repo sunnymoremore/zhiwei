@@ -905,6 +905,67 @@ pub async fn push_path(
     Ok(Json(json!({ "ok": true, "autoPasted": false, "names": valid })))
 }
 
+/// POST /api/apps/{id}/wb-insert {names, dir}（仅 workbuddy 应用）
+/// 通过容器内 CDP（9223）把文件挂到 WorkBuddy 聊天输入区的 <input type=file> 并派发 change，
+/// 等价于用户点附件按钮选文件——WorkBuddy 容器内无 xclip/xsel，剪贴板方案不可用。
+/// 文件名先与目录清单比对防路径穿越，路径只经 docker exec stdin 送入 guest 脚本。
+pub async fn wb_insert(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<([(axum::http::header::HeaderName, &'static str); 1], Json<Value>)> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    if inst.kind() != "workbuddy" {
+        return Err(ApiError::BadRequest("一键插入仅适用于 WorkBuddy 应用".into()));
+    }
+    let names: Vec<String> = body
+        .get("names")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    if names.is_empty() {
+        return Err(ApiError::BadRequest("文件名无效".into()));
+    }
+    if names.len() > 10 {
+        return Err(ApiError::BadRequest("一次最多插入 10 个文件".into()));
+    }
+    let shared_dir = body.get("dir").and_then(|v| v.as_str()) == Some("shared");
+    let files = if shared_dir {
+        dtrans::list_shared_files(&inst.container_name).await
+    } else {
+        dtrans::list_instance_files(&inst.container_name).await
+    }
+    .map_err(ApiError::BadRequest)?;
+    let present: std::collections::HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    let valid: Vec<String> = names.into_iter().filter(|n| present.contains(n.as_str())).collect();
+    if valid.is_empty() {
+        return Err(ApiError::NotFound(if shared_dir { "文件不在共享目录" } else { "文件不在桌面中转目录" }.into()));
+    }
+    let dir = if shared_dir { dtrans::SHARED_PATH } else { dtrans::TRANSFER_DIR };
+    let paths: Vec<String> = valid.iter().map(|n| format!("{dir}/{n}")).collect();
+    let payload = json!({ "paths": paths, "port": 9223 }).to_string();
+    let out = crate::docker_shared::exec_capture_stdin(
+        &inst.container_name,
+        &["python3", "/zw/zw-wb-insert.py"],
+        "abc",
+        payload.into_bytes(),
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(format!("插入文件失败：{e}")))?;
+    let result: Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|_| json!({ "ok": false, "detail": "插入脚本返回格式异常" }));
+    if result.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let detail = result.get("detail").and_then(|v| v.as_str()).unwrap_or("插入文件失败").to_string();
+        return Err(ApiError::BadRequest(detail));
+    }
+    Ok((crate::routes_github::no_store(), Json(result)))
+}
+
 /// POST /api/apps/{id}/open-url {url}（仅 chromium 应用）
 pub async fn open_url(
     State(s): State<Arc<AppState>>,

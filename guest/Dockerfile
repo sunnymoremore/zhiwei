@@ -171,7 +171,7 @@ RUN set -eux; \
     gh --version | grep -q "$GH_VERSION"
 
 # 运行时脚本一次拷入；字体目录在会话 HOME=/config（数据卷）下，由 autostart 启动时创建。
-COPY webview-tune.mjs runtime-tune.mjs wechat-ops.sh app-ops.sh app-catalog.sh ops-common.sh bridge-svc.py tree-probe.py kasm-guard.sh zw-github-proxy-gen.sh zw-github-login.py /zw/
+COPY webview-tune.mjs runtime-tune.mjs wechat-ops.sh app-ops.sh app-catalog.sh ops-common.sh bridge-svc.py tree-probe.py kasm-guard.sh zw-github-proxy-gen.sh zw-github-login.py zw-wb-insert.py /zw/
 COPY boot-tasks /defaults/autostart
 COPY desktop-session.sh /defaults/startwm.sh
 COPY host-identity.sh /custom-cont-init.d/00-host-identity
@@ -184,7 +184,7 @@ COPY screen-guard.sh /custom-cont-init.d/03-screen-guard
 # 兜住剪贴板 getType() 抛错；客户端实现变了就构建失败，不会悄悄失效。
 RUN chmod 644 /zw/app-catalog.sh /zw/ops-common.sh; \
     chmod 755 /zw/wechat-ops.sh /zw/app-ops.sh /zw/bridge-svc.py /zw/tree-probe.py \
-          /zw/zw-github-proxy-gen.sh /zw/zw-github-login.py \
+          /zw/zw-github-proxy-gen.sh /zw/zw-github-login.py /zw/zw-wb-insert.py \
           /defaults/autostart /defaults/startwm.sh \
           /custom-cont-init.d/00-host-identity /custom-cont-init.d/01-boot-sync \
           /custom-cont-init.d/02-boot-apps /custom-cont-init.d/03-screen-guard; \

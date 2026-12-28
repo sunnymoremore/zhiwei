@@ -1412,6 +1412,12 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
               <IcClipboard />
               <span>剪贴板</span>
             </button>
+            {/* GitHub 应用：管理员在顶栏一键登录（填账号密码 / 2FA 自动 / 打开登录页） */}
+            {isGithubApp && isAdmin && id && (
+              <Suspense fallback={null}>
+                <GithubQuickLogin id={id} toast={toast} onOpenSettings={() => openSettingsTab('github')} />
+              </Suspense>
+            )}
             {isAdmin && functionalTabs.length > 0 && (
               <>
                 {/* Menu order: high-frequency first — notifications (check alerts) → smart automation (auto-reply / scheduled sending) → links (quick-open articles);
@@ -1636,12 +1642,7 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
               }}
             />
 
-            {/* GitHub 应用：管理员可在登录页一键填入账号密码 / 选择账号一键登录 */}
-            {isGithubApp && isAdmin && frameLoaded && !superseded && id && (
-              <Suspense fallback={null}>
-                <GithubQuickLogin id={id} toast={toast} onOpenSettings={() => openSettingsTab('github')} />
-              </Suspense>
-            )}
+            {/* GitHub 一键登录已移入顶部工具栏（ws-actions）：悬浮球拖动坐标系与画布定位父级不一致会漂出消失 */}
 
             {/* 移动端悬浮键盘开关：仅触屏显示。默认收起（点画布不弹键盘）；点一下唤出手机键盘以便输入，再点收起。 */}
             {showTouchToggle && frameLoaded && !superseded && (
@@ -1818,6 +1819,7 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
                   delSelected={delSelected}
                   sendToChat={sendToChat}
                   isChatApp={isChatApp}
+                  isWorkbuddy={inst?.kind === 'workbuddy'}
                   toast={toast}
                   confirm={confirm}
                   uploading={uploading}

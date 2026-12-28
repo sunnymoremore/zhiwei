@@ -474,6 +474,13 @@ const pilotApi = {
     }),
   keyInInstance: (id: string, key: string) =>
     sendRequest(`/api/apps/${id}/ticket`, { method: 'POST', headers: viewerHeader, body: JSON.stringify({ key }) }),
+  // [1.8.x] WorkBuddy 一键插入：CDP 把文件挂到聊天输入区 <input type=file>（仅 workbuddy 应用）
+  wbInsert: (id: string, names: string[], dir?: 'desktop' | 'shared') =>
+    sendRequest<{ ok: boolean; detail?: string }>(`/api/apps/${id}/wb-insert`, {
+      method: 'POST',
+      headers: viewerHeader,
+      body: JSON.stringify({ names, ...(dir ? { dir } : {}) }),
+    }),
   // [1.7.7] Quick link open: sends the URL to the browser (Chromium) app to open
   openUrlInInstance: (id: string, url: string) =>
     sendRequest<{ ok: boolean; class?: string }>(`/api/apps/${id}/open-url`, {

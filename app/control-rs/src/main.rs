@@ -244,6 +244,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/apps/{id}/push-image", post(routes_desktop::push_image))
         .route("/api/apps/{id}/share-image", get(routes_desktop::share_image))
         .route("/api/apps/{id}/push-path", post(routes_desktop::push_path))
+        .route("/api/apps/{id}/wb-insert", post(routes_desktop::wb_insert))
         .route("/api/apps/{id}/open-url", post(routes_desktop::open_url))
         .route("/api/apps/{id}/shares/history", get(routes_desktop::shares_history_list).post(routes_desktop::shares_history_add).delete(routes_desktop::shares_history_clear))
         .route("/api/apps/{id}/shares/history/{key}", get(routes_desktop::shares_history_get).delete(routes_desktop::shares_history_delete))

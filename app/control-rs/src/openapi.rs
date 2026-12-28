@@ -215,6 +215,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/apps/{id}/push-image", &["post"]),
     ("/api/apps/{id}/share-image", &["get"]),
     ("/api/apps/{id}/push-path", &["post"]),
+    ("/api/apps/{id}/wb-insert", &["post"]),
     ("/api/apps/{id}/open-url", &["post"]),
     ("/api/apps/{id}/shares/history", &["delete", "get", "post"]),
     ("/api/apps/{id}/shares/history/{key}", &["delete", "get"]),

@@ -43,7 +43,7 @@ pub async fn proxy_save(
     Ok(Json(saved))
 }
 
-fn no_store() -> [(header::HeaderName, &'static str); 1] {
+pub(crate) fn no_store() -> [(header::HeaderName, &'static str); 1] {
     [(header::CACHE_CONTROL, "no-store")]
 }
 

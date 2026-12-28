@@ -674,29 +674,17 @@
   z-index: 30;
   border-radius: 999px;
 }
-/* GitHub 登录页一键填入/一键登录：悬浮在桌面画布右上角，仅管理员可见 */
-.gh-login-wrap {
-  position: absolute;
-  right: 14px;
-  top: 14px;
-  z-index: 30;
+/* GitHub 登录页一键填入/一键登录：顶部工具栏入口 + 下拉卡片，仅管理员可见 */
+.gh-login-entry {
+  position: relative;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-}
-.gh-login-fab {
-  border-radius: 999px;
-  box-shadow: 0 2px 10px rgba(var(--shadow) / 0.18);
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.gh-login-fab:active {
-  cursor: grabbing;
+  align-items: center;
 }
 .gh-login-card {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 40;
   width: 268px;
   max-width: calc(100vw - 28px);
   display: flex;

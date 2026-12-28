@@ -4,7 +4,7 @@ import type { Dispatch, RefObject, SetStateAction } from 'react';
 type NullableRef = RefObject<HTMLInputElement | null>;
 import { api } from '../../client';
 import { FILE_KIND_ICON, FILE_KIND_LABEL, fileKind, humanSize, previewKind, relTime, type TFile } from '../desktopUtils';
-import { IcArchive, IcCheck, IcClipboard, IcClose, IcDownload, IcEye, IcSearch, IcTrash, IcUpload } from '../../glyphs';
+import { IcArchive, IcCheck, IcClipboard, IcClose, IcDownload, IcEye, IcPlus, IcSearch, IcTrash, IcUpload } from '../../glyphs';
 import FilePreviewModal from './FilePreviewModal';
 import { openFileViewInNewTab, shouldOpenFileViewInNewTab } from './filePreviewUrl';
 import { OfficeEditorCard } from './OfficeEditorCard';
@@ -32,6 +32,7 @@ export function FilesPanel({
   delSelected,
   sendToChat,
   isChatApp,
+  isWorkbuddy,
   toast,
   confirm,
   fileStats,
@@ -62,6 +63,7 @@ export function FilesPanel({
   delSelected: () => Promise<void>;
   sendToChat: (name: string) => Promise<void>;
   isChatApp: boolean;
+  isWorkbuddy: boolean;
   toast: (msg: string, kind?: 'ok' | 'error' | 'info') => void;
   confirm: (o: { title: string; body?: string; danger?: boolean; confirmText?: string }) => Promise<unknown>;
   uploading: boolean;
@@ -108,6 +110,16 @@ export function FilesPanel({
       refreshShared();
     } catch (e: any) {
       toast(`入库失败：${e?.message || '未知错误'}`, 'error');
+    }
+  };
+
+  // WorkBuddy 一键插入：CDP 把文件挂到聊天输入区的 <input type=file>（仅 workbuddy 应用可用）。
+  const insertToWb = async (name: string, shared = false) => {
+    try {
+      await api.wbInsert(id, [name], shared ? 'shared' : undefined);
+      toast(`已把「${name}」插入 WorkBuddy 对话框`, 'ok');
+    } catch (e: any) {
+      toast(`插入失败：${e?.message || '未知错误'}`, 'error');
     }
   };
 
@@ -370,6 +382,20 @@ export function FilesPanel({
                         <IcClipboard size={16} />
                       </button>
                     )}
+                    {isWorkbuddy && (
+                      <button
+                        type="button"
+                        className="files-act"
+                        title="一键插入：把文件作为附件插入 WorkBuddy 对话框"
+                        aria-label={`插入对话框 ${f.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          insertToWb(f.name);
+                        }}
+                      >
+                        <IcPlus size={16} />
+                      </button>
+                    )}
                     <a
                       className="files-act"
                       href={api.downloadFileUrl(id, f.name)}
@@ -464,6 +490,17 @@ export function FilesPanel({
                           onClick={() => sendSharedToChat(f.name)}
                         >
                           <IcClipboard size={16} />
+                        </button>
+                      )}
+                      {isWorkbuddy && (
+                        <button
+                          type="button"
+                          className="files-act"
+                          title="一键插入：把文件作为附件插入 WorkBuddy 对话框"
+                          aria-label={`插入对话框 ${f.name}`}
+                          onClick={() => insertToWb(f.name, true)}
+                        >
+                          <IcPlus size={16} />
                         </button>
                       )}
                       <a

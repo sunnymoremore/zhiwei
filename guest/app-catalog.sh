@@ -86,7 +86,9 @@ zw_app_launch_cmd() {
     workbuddy)
       # WorkBuddy（腾讯官方 AI 办公台，Electron）：app-ops.sh 下载官方 deb 解压到 /config/workbuddy。
       # Electron 参数与 QQ 同一套踩坑收敛。
-      printf '%s' '/config/workbuddy/opt/WorkBuddy/workbuddy --no-sandbox --test-type --disable-gpu --password-store=basic --force-device-scale-factor=1'
+      # --remote-debugging-port=9223：CDP 用于面板「文件一键插入对话框」（DOM.setFileInputFiles），
+      # 只监听容器内 localhost，--remote-allow-origins 限定本机 origin 防外部页面操控。
+      printf '%s' '/config/workbuddy/opt/WorkBuddy/workbuddy --no-sandbox --test-type --disable-gpu --password-store=basic --force-device-scale-factor=1 --remote-debugging-port=9223 --remote-allow-origins=http://127.0.0.1:9223'
       ;;
     custom)
       # 自定义应用的启动命令由面板写入 /config/.zw-app 的 ZW_CUSTOM_LAUNCH。
