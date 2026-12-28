@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use tokio::sync::Mutex;
 
-use bollard::models::{ContainerInspectResponse, ContainerSummary};
+use bollard::models::{ContainerInspectResponse, ContainerSummary, Ipam, IpamConfig};
 
 // ---------- 应用镜像引用（对齐 shared.resolveWechatImage / setWechatImage） ----------
 // 版本解耦（1.2.1 起）：应用镜像 tag 不再跟随面板 ZW_VERSION（面板与应用各自独立发版），
@@ -639,6 +639,13 @@ pub fn explicit_network() -> Option<String> {
         .clone()
 }
 pub const INSTANCE_NETWORK: &str = "zhiwei-instances";
+/// 应用容器统一注入的宿主别名：host-gateway 由 dockerd 解析为容器所在网络的网关 IP，
+/// 应用内访问 NAS 本机服务一律写 host.docker.internal（规避宿主 LAN IP 的 hairpin 丢包）。
+pub const HOST_GATEWAY_ALIAS: &str = "host.docker.internal:host-gateway";
+/// 应用专用网络固定子网：host-gateway 别名指向网关 IP，子网漂移会导致别名失效，创建时锁定。
+pub const INSTANCE_NET_SUBNET: &str = "192.168.160.0/20";
+/// 应用专用网络固定网关（= INSTANCE_NET_SUBNET 的网关地址，也是 host.docker.internal 的实际落点）。
+pub const INSTANCE_NET_GATEWAY: &str = "192.168.160.1";
 
 fn self_id_from_mounts() -> Option<String> {
     if let Ok(m) = std::fs::read_to_string("/proc/self/mountinfo") {
@@ -753,6 +760,17 @@ async fn attach_self_to_instance_network(self_info: &ContainerInspectResponse) -
             name: INSTANCE_NETWORK.to_string(),
             driver: Some("bridge".into()),
             labels: Some(HashMap::from([("com.zhiwei.role".into(), "instances".into())])),
+            // 固定子网：应用容器注入的 host.docker.internal 指向网关 IP（192.168.160.1），
+            // 子网一旦漂移该别名失效，因此创建时显式锁定。
+            ipam: Some(Ipam {
+                driver: Some("default".into()),
+                config: Some(vec![IpamConfig {
+                    subnet: Some(INSTANCE_NET_SUBNET.into()),
+                    gateway: Some(INSTANCE_NET_GATEWAY.into()),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         if let Err(e) = d.create_network(req).await {
@@ -1026,5 +1044,17 @@ mod docker_host_tests {
         assert_eq!(parse_docker_host("https://d.example:2376"), DockerEndpoint::Http("d.example:2376".into()));
         // 前后空白
         assert_eq!(parse_docker_host("  tcp://guard:2375  "), DockerEndpoint::Http("guard:2375".into()));
+    }
+    #[test]
+    fn host_gateway_alias_and_fixed_subnet() {
+        use super::{HOST_GATEWAY_ALIAS, INSTANCE_NET_GATEWAY, INSTANCE_NET_SUBNET};
+        // 别名必须是 Docker extra_hosts 的 host:特殊值 格式，dockerd 用 host-gateway 关键字解析
+        let (name, target) = HOST_GATEWAY_ALIAS.split_once(':').expect("alias must be host:value");
+        assert_eq!(name, "host.docker.internal");
+        assert_eq!(target, "host-gateway");
+        // 固定子网与网关必须配套，且网关恰为子网内首个地址（别名实际落点）
+        let (base, bits) = INSTANCE_NET_SUBNET.split_once('/').expect("subnet must be cidr");
+        assert_eq!(bits, "20");
+        assert_eq!(INSTANCE_NET_GATEWAY, format!("{}.1", base.rsplit_once('.').unwrap().0));
     }
 }
