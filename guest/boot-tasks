@@ -65,6 +65,20 @@ watch_offscreen_windows() {
       eval "$geo"
       [ -n "$X" ] && [ -n "$WIDTH" ] || continue
       [ "$X" -ge 0 ] && [ "$Y" -ge 0 ] && [ $((X + WIDTH)) -le "$sw" ] && [ $((Y + HEIGHT)) -le "$sh" ] && continue
+      # 超屏（宽/高超过屏幕）：挪位置救不了，先解除最大化再收敛到屏幕尺寸。
+      # 典型场景：手机连上后 resize=remote 把 Xvnc 缩到手机分辨率，而应用窗口
+      # 记忆的是上次桌面尺寸（如 TB 921 宽 > 585 屏宽）——画布只能看到窗口左侧。
+      # openbox 最大化窗口会忽略 resize（EWMH 解除最大化是唯一正门），解除后
+      # GTK 应用可任意缩；Electron 类受自身 minWidth 卡住的（WorkBuddy 已 asar
+      # patch 到 480、QQ 820 硬编码 native 暂无解）收敛到多大算多大。
+      if [ "$WIDTH" -gt "$sw" ] || [ "$HEIGHT" -gt "$sh" ]; then
+        python3 /zw/zw-unmaximize.py :1 "$w" 2>/dev/null
+        sleep 0.5
+        xdotool windowsize "$w" "$sw" "$sh" 2>/dev/null
+        xdotool windowmove "$w" 0 0
+        echo "[autostart] 分辨率变为 ${sw}x${sh}，窗口 ${w} ${WIDTH}x${HEIGHT} 超屏，收敛到 ${sw}x${sh}"
+        continue
+      fi
       nx=$(((sw - WIDTH) / 2)); ny=$(((sh - HEIGHT) / 2))
       [ "$nx" -lt 0 ] && nx=0
       [ "$ny" -lt 0 ] && ny=0
