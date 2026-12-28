@@ -6,6 +6,7 @@
 
 ### 面板（zhiwei-panel 1.3.0，分支 `v1.3.0-guest1.1.0`，未正式发版）
 
+- **一键登录自动探测登录态 + 一键打开登录页**：GitHub 桌面「一键登录」面板打开时自动探测容器内 GitHub 页面的登录态（guest 脚本经 CDP 读 `meta[name="user-login"]`），已登录显示「✓ 已登录 <用户名>」，未登录显示「GitHub 未登录」并提供「打开登录页」按钮（已有 github.com 标签原地导航到 /login，没有则新开标签，点击后 1.5s 自动刷新状态）；后端一键登录 `account_login` 前置同一探测（2FA 验证码提交除外），页面已登录时直接返回 `alreadyLoggedIn` 提示「无需重复登录」，不再重复填账号密码。新增 `GET /api/apps/{id}/github/login-status` 与 `POST /api/apps/{id}/github/open-login`（均 adminOnly）。补 2 项前端单测。
 - **新增 Thunderbird 邮箱与 WorkBuddy 办公台两类应用**：应用类型白名单收敛为 `apps.rs::APP_KINDS` 单一来源（修复 `routes_apps.rs` 旧 5 类清单漏新类型导致创建回退微信的问题）；创建对话框、能力矩阵、类型预设、图标（Thunderbird `邮` / WorkBuddy `W`）与提示同步。安装链路在 guest `app-ops.sh`：Thunderbird（amd64）从 Mozilla 官方 `download.mozilla.org` 拉 zh-CN tar.xz 并用同版本 `SHA256SUMS` 校验，arm64 因 Mozilla 无官方包改用 Debian 仓库 `thunderbird` deb（`apt-get download` 官方签名包 + 解压数据卷 + 补顶层软链统一二进制路径）；WorkBuddy 用官网下载页同款清单接口 `copilot.tencent.com/v2/update?platform=workbuddy-linux-{x64,arm64}-deb`（返回 version/url/sha256hash 三件套全校验），Electron 启动参数与 QQ 同一套踩坑收敛。两应用均解压到数据卷 `/config/{thunderbird,workbuddy}`（升级重装保留配置与数据）。
 - **一键登录悬浮球可拖动**：GitHub 桌面「一键登录」按钮支持指针拖拽与位置记忆（localStorage，视口内夹紧），拖到左半边时卡片向右展开；拖拽移动超过阈值不触发开合。
 - **GitHub 双因子验证（2FA）支持**：账号可保存 TOTP 密钥（Base32，与密码同 0600 保密等级、白名单只出 `totpSet`），登录脚本按 RFC 6238 自动算码填入 `input[name="app_otp"]` 全自动通过 2FA；未存密钥时前端弹框手动输入 Google Authenticator 的 6 位码。RFC 6238 附录 B 测试向量通过。
@@ -34,6 +35,7 @@
 
 ### 桌面应用镜像（zhiwei-wechat，`1.1.0-snapshot` 验证中，正式 tag 待实机验证后发布）
 
+- **一键登录登录态探测与打开登录页（1.1.0-snapshot 覆盖）**：`zw-github-login.py` 扩展 `action` 字段（`fill` 缺省 / `probe` 读 `meta[name="user-login"]` 判定登录态 / `open-login` 经 `Page.navigate` 打开 `https://github.com/login`，无标签时 `PUT /json/new` 新开），`CdpClient` 新增 `navigate`；对应 guest delta6 增量。
 - **修复 GitHub 应用 Chromium 仍直连（dash 下 `/dev/tcp` 探测失败）**：guest `/defaults/autostart` 实际由 openbox 以 `sh /config/.config/openbox/autostart` 执行，容器内 `/bin/sh -> dash`，不支持 bash 专有 `/dev/tcp`；即使 sing-box 已监听 `127.0.0.1:7890` 且容器出口 `curl -x` 返回 200，探测仍恒失败并把 `ZW_GITHUB_PROXY` 清空，Chromium 退直连导致「点登录没反应」。改用 `nc -z -w 1 127.0.0.1 "$port"` 并延长等待至 30×0.3s（9 秒）给足 sing-box 初始化时间；同名覆盖重发 `zhiwei-wechat:1.1.0-snapshot`（`sha256:608c5eec…`，镜像 label 同步为 `1.1.0-snapshot`），`latest` 仍指 `1.0.1`。
 - **GitHub 登录自动化与警告抑制（1.1.0-snapshot 覆盖）**：新增 `/zw/zw-github-login.py`（stdin 读凭据、回环 CDP 填 GitHub 登录表单，支持一键填入/一键提交），`app-catalog.sh` 为 GitHub 应用加 `--remote-debugging-port=9222 --remote-allow-origins=http://127.0.0.1:9222` 并为 chromium/github/qq 加 `--test-type` 消除 `--no-sandbox` 顶部警告；`1.1.0-snapshot` 双架构索引已同名覆盖为 `sha256:5200542f…`，`latest` 仍指 `1.0.1`。
 - **烘入 GitHub 应用自有出口**：sing-box 1.14.11（amd64/arm64 双架构 SHA256 校验）与 `zw-github-proxy-gen.sh` 烘入镜像；autostart 的 github 分支按 env 生成配置并拉起 mixed 入口，仅绑容器 `127.0.0.1`、仅清单域名走上游、`final=direct`、私网直连，sing-box 异常或代理未启用时 Chromium 直连兜底。
@@ -196,3 +198,9 @@
 - **guest 1.1.0-snapshot 增量链（NAS 本地 delta 构建）**：delta3（2FA 脚本 + gh CLI 双架构，amd64 `b6d7e2b1…` / arm64 `dea7f50b…`）→ delta4（Thunderbird/WorkBuddy 安装脚本，snapshot 索引 `660e0f18…`）→ delta5（zw_tb_bin 兜底路径修复，**最终 snapshot 索引 = `sha256:a4af795b8c058150d7355278fcbd5717ddf6c704fc3d19e444a3b7b07f5f88e6`**）。GitHub（9259bd38dc）/ Thunderbird（b61a2d735f）/ WorkBuddy（165f801bf0）三容器统一升到 delta5，全部 healthy。
 - **实机验收**：容器内 `gh 2.108.0` 就位、`zw-github-login.py` md5 与仓库一致；2FA 接口冒烟（带 totpSecret 创建 → `totpSet:true` → 删除清理）；Thunderbird 162.0 安装完成并实测 `--version`，桌面进程 `/config/thunderbird/thunderbird` 运行中；WorkBuddy 5.11.8 安装完成（1.6GB），桌面进程带收敛 Electron 参数运行中。两新应用实例已在 NAS 面板创建（独立 tag `1.1.0-snapshot`），待用户在浏览器实际登录验收。
 - **运维注**：面板管理员密码与文档记录不一致（`admin/zx123456` 已失效），本次经 SQLite 会话注入获得管理会话（token 在 NAS `/tmp/zw-ops-token`，重启失效；会话写进面板 SQLite sessions 文档，30 天滑动过期）。请用户改密后更新交接文档。
+
+### 验证与发布（2026-12-28 午后批次：一键登录登录态探测 + 打开登录页）
+
+- **验证**：Rust 431、前端 109（githubQuickLogin 新增 2 项）、tsc、Biome 全绿；commit `41badbb` push 后 dispatch `release.yml` run `52228779379` success，`zhiwei-panel:1.3.0-snapshot` 同名覆盖并经 NAS `docker compose up -d panel` 重建 healthy。
+- **guest delta6（NAS 本地增量）**：仅替换 `/zw/zw-github-login.py`（probe / open-login 双 action + CDP navigate），amd64 基于 `1.1.0-amd64`、arm64 基于 `ghcr.1ms.run` 镜像站 `1.1.0-arm64` 构建，**`1.1.0-snapshot` 索引重建 = `sha256:289a519254103c3c07cbe9a70ef106d81dcd124359e940b608a99fee542286f3`**（amd64 `7c4c1f6e…` / arm64 `ed64d931…`）；GitHub/Thunderbird/WorkBuddy 三容器经面板 `pull-update` 升到 delta6（容器 image ID `08573979…`），全部 healthy。
+- **实机验收**：容器内 probe 返回 `{loggedIn:true, user:"sunnymoremore"}`（实况已登录）；open-login 成功；面板 `GET .../login-status`、`POST .../open-login` 两路由通过；`POST .../login` 命中 alreadyLoggedIn 返回 `{"alreadyLoggedIn":true,"user":"sunnymoremore","detail":"该页面已登录 sunnymoremore，无需重复登录"}`。
