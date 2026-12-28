@@ -127,6 +127,59 @@ ensure_a11y_bus() {
   echo "[autostart] 无障碍总线已就绪: $addr"
 }
 
+# ---------- Thunderbird 现代化默认配置（user.js 每次启动强制覆盖） ----------
+# 用户痛点：默认表格视图+默认密度观感老派，且「全部标为已读」这类批量动作入口藏得深。
+# 预置 prefs 解决：
+#   · 卡片视图 + 紧凑密度 + 垂直三栏布局：观感对齐现代邮件客户端；
+#   · 显示即标记已读（0 延迟）：替代手动批量「全选→标记已读」；
+#   · 关启动页 / 默认客户端检查 / 首启账户推荐弹窗 / 年度捐赠横幅 / 遥测上报，
+#     压掉「老产品碎嘴感」。
+# 走 user.js（TB 每次启动读它覆盖 prefs.js）：幂等、可随时调整种子内容；
+# 首启前尚无 profile 时先预建 profiles.ini + 空 profile，保证第一次启动就吃到配置。
+seed_thunderbird_prefs() {
+  [ "$APP_TYPE" = thunderbird ] || return 0
+  local tb_dir=/config/.thunderbird ini="$tb_dir/profiles.ini" prof p
+  mkdir -p "$tb_dir"
+  prof=
+  if [ -f "$ini" ]; then
+    p="$(grep '^Path=' "$ini" 2>/dev/null | head -1 | cut -d= -f2-)"
+    case "$p" in
+      /*) prof="$p" ;;
+      '') prof="$tb_dir/Profiles/zw.default" ;;
+      *) prof="$tb_dir/$p" ;;
+    esac
+  else
+    prof="$tb_dir/Profiles/zw.default"
+    cat > "$ini" <<'EOF'
+[Profile0]
+Name=default
+IsRelative=1
+Path=Profiles/zw.default
+Default=1
+
+[General]
+StartWithLastProfile=1
+Version=2
+EOF
+  fi
+  mkdir -p "$prof"
+  cat > "$prof/user.js" <<'EOF'
+// zhiwei 面板预置：现代化观感 + 免打扰（每次启动覆盖同名 pref）
+user_pref("mail.threadpane.listview", "cards");
+user_pref("mail.uidensity", 0);
+user_pref("mail.pane_config.dynamic", 2);
+user_pref("mailnews.mark_message_read.auto", true);
+user_pref("mailnews.mark_message_read.delay", false);
+user_pref("mailnews.start_page.enabled", false);
+user_pref("mail.shell.checkDefaultClient", false);
+user_pref("mail.provider.suppress_dialog_on_startup", true);
+user_pref("app.donation.eoy.version.viewed", 999);
+user_pref("toolkit.telemetry.enabled", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+EOF
+  echo "[autostart] Thunderbird 预置配置已就位: $prof/user.js"
+}
+
 # ---------- 常驻拉起 ----------
 
 # 若面板配了 ZW_SHARED_DIR，容器内 /shared 已挂载；在桌面建一个 Shared 软链，
@@ -248,6 +301,7 @@ main() {
   guard_custom_launch
   prune_wechat_crashdumps
   ensure_a11y_bus
+  seed_thunderbird_prefs
   start_github_proxy
   wait_app_ready
   relaunch_loop
