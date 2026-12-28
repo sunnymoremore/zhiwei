@@ -35,6 +35,7 @@ mod file_open;
 mod github_config;
 mod image_registry;
 mod journal;
+mod lan_bridge;
 mod link_prompt;
 mod llm;
 mod market;
@@ -65,6 +66,7 @@ mod routes_feedback;
 mod routes_github;
 mod routes_instances;
 mod routes_instances_admin;
+mod routes_lan;
 mod routes_link;
 mod routes_ops;
 mod office_editor;
@@ -208,6 +210,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/apps/{id}/github/accounts/{aid}/login", post(routes_github::account_login))
         .route("/api/apps/{id}/github/login-status", get(routes_github::login_status))
         .route("/api/apps/{id}/github/open-login", post(routes_github::open_login))
+        .route("/api/admin/lan-bridge", get(routes_lan::bridge_get).put(routes_lan::bridge_save))
+        .route("/api/admin/apps/{id}/network", get(routes_lan::app_network_get).patch(routes_lan::app_network_save))
         .route("/api/apps/{id}/auto-reply/config", get(routes_ai_app::auto_reply_config_get).post(routes_ai_app::auto_reply_config_post))
         .route("/api/apps/{id}/auto-reply/personas", get(routes_ai_app::auto_reply_personas))
         .route("/api/apps/{id}/scheduled", get(routes_ai_app::scheduled_list).post(routes_ai_app::scheduled_create))

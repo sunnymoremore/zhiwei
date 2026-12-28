@@ -153,9 +153,31 @@ async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), Strin
     let mac = realistic_mac(&inst.id);
     // 自定义网络时 MAC 放 endpoint；默认 bridge 无名字可挂，省略（Node 行为一致地为空网络时会设顶层 MAC，
     // 但 0.22 的 ContainerCreateBody 无顶层字段——默认 bridge 场景仅影响伪装效果，不影响功能）。
+    // LAN 桥接（第二阶段）：应用开启 lan-bridge 且全局启用时附加 zhiwei-lan macvlan 第二网络，
+    // 获得独立 LAN IP（静态指定或池内自动分配）。桥接网络预备失败降级为仅隔离网，不阻塞创建。
+    let mut bridge_ip: Option<String> = None;
+    let mut bridge_ready = false;
+    if let Some(ip) = crate::lan_bridge::bridge_for_container(&inst.id) {
+        match crate::lan_bridge::ensure_lan_network().await {
+            Ok(()) => {
+                bridge_ip = ip;
+                bridge_ready = true;
+            }
+            Err(e) => {
+                journal::append_instance(&inst.id, &format!("[lan-bridge] 桥接网络预备失败，本次创建仍走隔离网：{e}"));
+            }
+        }
+    }
     let networking_config = net.map(|net_name| {
         let mut endpoints = HashMap::new();
         endpoints.insert(net_name, EndpointSettings { mac_address: Some(mac), ..Default::default() });
+        if bridge_ready {
+            let mut ep = EndpointSettings::default();
+            if let Some(ip) = &bridge_ip {
+                ep.ip_address = Some(ip.clone());
+            }
+            endpoints.insert(crate::lan_bridge::LAN_NETWORK.to_string(), ep);
+        }
         bollard::models::NetworkingConfig { endpoints_config: Some(endpoints) }
     });
     let config = ContainerCreateBody {

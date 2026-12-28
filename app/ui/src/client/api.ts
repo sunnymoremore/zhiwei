@@ -21,6 +21,8 @@ import {
   type GithubProxyConfig,
   type GithubFeedbackConfig,
   type GlobalModelsConfig,
+  type AppNetworkConfig,
+  type LanBridgeConfig,
   type LearnStyleResult,
   type MemQuota,
   type ModelRegistryConfig,
@@ -361,6 +363,13 @@ const filesApi = {
       '/api/admin/image-config/check',
       { method: 'POST' },
     ),
+  // 局域网桥接：全局配置（含各应用模式汇总）与单应用网络模式；模式变更重建应用后生效
+  lanBridgeGet: () => sendRequest<LanBridgeConfig>('/api/admin/lan-bridge'),
+  lanBridgeSave: (cfg: { enabled: boolean; interface: string; subnet: string; gateway: string; poolStart: string; poolEnd: string }) =>
+    sendRequest<LanBridgeConfig>('/api/admin/lan-bridge', { method: 'PUT', body: JSON.stringify(cfg) }),
+  appNetworkGet: (id: string) => sendRequest<AppNetworkConfig>(`/api/admin/apps/${id}/network`),
+  appNetworkSave: (id: string, cfg: { mode: 'isolated' | 'lan-bridge'; ip?: string }) =>
+    sendRequest<AppNetworkConfig>(`/api/admin/apps/${id}/network`, { method: 'PATCH', body: JSON.stringify(cfg) }),
   // 内置 Office 编辑器（ranuts/document 插件式安装）
   officeEditorStatus: () => sendRequest<{ installed: boolean; image: string; migrating?: boolean }>('/api/admin/office-editor'),
   officeEditorInstall: () => sendRequest<{ job: string }>('/api/admin/office-editor/install', { method: 'POST' }),

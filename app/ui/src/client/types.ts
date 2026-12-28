@@ -303,6 +303,24 @@ export interface ModelRegistryConfig {
   selection: { text?: string; vision?: string; verify?: string };
   updatedAt: string;
 }
+// 局域网桥接（第二阶段）：全局 macvlan 配置 + 每应用接入模式。
+export interface LanBridgeConfig {
+  enabled: boolean;
+  interface: string;
+  subnet: string;
+  gateway: string;
+  poolStart: string;
+  poolEnd: string;
+  updatedAt: string;
+  usedIps?: string[];
+  networkStatus?: { exists: boolean; driver?: string; containers?: { id: string; name: string; ip: string }[] };
+  apps?: { id: string; name: string; kind: string; mode: 'isolated' | 'lan-bridge'; ip: string }[];
+}
+export interface AppNetworkConfig {
+  mode: 'isolated' | 'lan-bridge';
+  ip: string;
+  updatedAt: string;
+}
 export interface AutoReplyDraft {
   shouldReply: boolean;
   reason: string;

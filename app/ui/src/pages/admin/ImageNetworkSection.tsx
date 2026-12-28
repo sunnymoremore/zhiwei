@@ -7,6 +7,7 @@
 // - 出网代理仅作用于面板自身的版本检查 / 源探测请求；拉取加速请用镜像源或 Docker 层代理。
 import { useEffect, useState } from 'react';
 import { api } from '../../client';
+import { LanBridgeSection } from './LanBridgeSection';
 
 type Cfg = { imagePrefix: string; wechatTag: string; httpProxy: string };
 type CheckResult = { image: string; status: 'ok' | 'missing' | 'unreachable'; ms: number; message: string };
@@ -171,6 +172,7 @@ export function ImageNetworkSection() {
           </div>
         </>
       )}
+      <LanBridgeSection />
     </section>
   );
 }
