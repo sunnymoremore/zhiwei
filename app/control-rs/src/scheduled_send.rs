@@ -20,6 +20,60 @@ use std::sync::{LazyLock, Mutex};
 
 /// 错过窗口：超过 30 分钟不再补发。
 const MISSEND_WINDOW_MIN: i64 = 30;
+/// 发送前失败（未进入粘贴/回车）的自动补偿：同一 30 分钟窗口内最多 3 次执行（首轮 + 2 次补偿），间隔 ≥ 60s。
+/// 一旦进入粘贴/回车阶段，无论成功与否一律 retryable=false，杜绝双发。
+const MAX_SCHED_ATTEMPTS: i64 = 3;
+const SCHED_RETRY_GAP_MS: i64 = 60_000;
+
+fn fail(detail: impl Into<String>, retryable: bool) -> Value {
+    json!({ "ok": false, "detail": detail.into(), "retryable": retryable })
+}
+
+/// 搜索候选裁决（纯函数，便于回归锁）：
+/// - 只接受「明确会话分区 / 泛搜索结果容器」且不在底部联想区（窗口 72% 以下）的项；
+/// - 明确会话分区（群聊/联系人）优先于泛容器；同分区内按 y 从上到下；
+/// - 排除上一轮已点错的位置（±60px），避免定位重试原地踏步。
+fn pick_search_hit(
+    tree: &atspi::AtspiTree,
+    cands: &[atspi::SearchHit],
+    exclude: &[(i64, i64)],
+) -> SearchPick {
+    let bottom = atspi::search_trusted_bottom_y(tree);
+    let trusted: Vec<&atspi::SearchHit> = cands.iter().filter(|c| {
+        let rank = atspi::search_section_rank(&c.section);
+        let in_bottom = bottom.map(|by| c.point.y > by).unwrap_or(false);
+        let near_excluded = exclude.iter().any(|(ex, ey)| (c.point.x - ex).abs() <= 60 && (c.point.y - ey).abs() <= 60);
+        rank <= 1 && !in_bottom && !near_excluded
+    }).collect();
+    let Some(best_rank) = trusted.iter().map(|c| atspi::search_section_rank(&c.section)).min() else {
+        return SearchPick::Untrusted;
+    };
+    let pool: Vec<&atspi::SearchHit> = trusted.into_iter()
+        .filter(|c| atspi::search_section_rank(&c.section) == best_rank)
+        .collect();
+    let exacts: Vec<&atspi::SearchHit> = pool.iter().copied().filter(|c| c.exact).collect();
+    let group = if !exacts.is_empty() { &exacts } else { &pool };
+    // 规范化同名多行（搜索面板分组重复）视为同一目标取首行；异名共存判歧义。
+    let mut distinct_names: Vec<String> = Vec::new();
+    for c in group {
+        let fold = atspi::fold_ascii(&c.name);
+        if !distinct_names.contains(&fold) { distinct_names.push(fold); }
+    }
+    if distinct_names.len() > 1 {
+        return SearchPick::Ambiguous(group.iter().map(|c| c.name.clone()).collect());
+    }
+    let mut best = group.first().copied().expect("group 非空");
+    for c in group {
+        if c.point.y < best.point.y { best = c; }
+    }
+    SearchPick::Point((best.point.x, best.point.y))
+}
+
+enum SearchPick {
+    Point((i64, i64)),
+    Ambiguous(Vec<String>),
+    Untrusted,
+}
 
 static SCHED_BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
@@ -76,6 +130,52 @@ fn due_fire_key(task: &mut Value, now: chrono::DateTime<chrono::FixedOffset>) ->
         return (None, false);
     }
     (None, false)
+}
+
+/// 当前 30 分钟触发窗口的键（忽略 lastFiredKey，仅用于失败补偿判定）。
+fn current_window_key(task: &Value, now: chrono::DateTime<chrono::FixedOffset>) -> Option<String> {
+    if !task["enabled"].as_bool().unwrap_or(false) { return None; }
+    let time = task["time"].as_str().unwrap_or("");
+    let mut it = time.split(':');
+    let hh = it.next().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let mm = it.next().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let sched_min = hh * 60 + mm;
+    let now_min = now.hour() as i64 * 60 + now.minute() as i64;
+    let repeat = task["repeat"].as_str().unwrap_or("once");
+    if repeat == "once" {
+        let date = task["date"].as_str().unwrap_or("");
+        let at = chrono::NaiveDateTime::parse_from_str(&format!("{date}T{time}:00"), "%Y-%m-%dT%H:%M:%S")
+            .ok().and_then(crate::zwtime::and_local).map(|dt| dt.timestamp_millis())?;
+        let now_ms = now.timestamp_millis();
+        if now_ms >= at && now_ms < at + MISSEND_WINDOW_MIN * 60_000 {
+            return Some(format!("{date}T{time}"));
+        }
+        return None;
+    }
+    if repeat == "weekly" {
+        let js_wd = now.weekday().num_days_from_sunday();
+        let want = task["weekday"].as_i64().unwrap_or(1).rem_euclid(7);
+        if js_wd as i64 != want { return None; }
+    }
+    if now_min >= sched_min && now_min < sched_min + MISSEND_WINDOW_MIN {
+        return Some(now.format("%Y-%m-%d").to_string());
+    }
+    None
+}
+
+/// 发送前失败（retryable=true）的补偿判定：同一 30 分钟窗口内、间隔 ≥ 60s、总尝试 < 3 次才重试。
+/// 已进入粘贴/回车阶段的失败一律 retryable=false，杜绝双发。
+fn retry_due_key(task: &Value, now: chrono::DateTime<chrono::FixedOffset>) -> Option<String> {
+    let key = current_window_key(task, now)?;
+    if task["lastFiredKey"].as_str() != Some(key.as_str()) { return None; }
+    let run = task["lastRun"].as_object()?;
+    if run.get("ok").and_then(|v| v.as_bool()) != Some(false) { return None; }
+    if run.get("retryable").and_then(|v| v.as_bool()) != Some(true) { return None; }
+    let attempt = run.get("attempt").and_then(|v| v.as_i64()).unwrap_or(1);
+    if attempt >= MAX_SCHED_ATTEMPTS { return None; }
+    let at = run.get("at").and_then(|v| v.as_i64()).unwrap_or(0);
+    if now.timestamp_millis() - at < SCHED_RETRY_GAP_MS { return None; }
+    Some(key)
 }
 
 // ---------- 内容生成 ----------
@@ -224,8 +324,7 @@ async fn locate_target_in_search(s: &AppState, inst: &AppRecord, target: &str, c
         .or_else(|| cands.iter().find(|c| {
             let sv = sec(c);
             !sv.contains("搜索网络结果") && !sv.contains("网络") && sv != "收藏"
-        }))
-        .or_else(|| cands.first())?;
+        }))?;
     let px_n = pick["x"].as_f64()?;
     let py_n = pick["y"].as_f64()?;
     // 显示名兜底核对（人数后缀/装饰符号/误读统一由 chatNamesMatch 承担）
@@ -283,7 +382,7 @@ fn should_retry_after_send(sent_ok: bool, ratio: f64) -> bool {
 
 pub async fn run_scheduled_send(s: &AppState, inst: &AppRecord, task: &Value, manual: bool) -> Value {
     if SCHED_BUSY.lock().unwrap_or_else(|e| e.into_inner()).contains(&inst.id) {
-        return json!({ "ok": false, "detail": "该应用正有发送在执行，跳过" });
+        return fail("该应用正有发送在执行，跳过", false);
     }
     SCHED_BUSY.lock().unwrap_or_else(|e| e.into_inner()).insert(inst.id.clone());
     let result = run_scheduled_send_inner(s, inst, task, manual).await;
@@ -295,7 +394,7 @@ async fn run_scheduled_send_inner(s: &AppState, inst: &AppRecord, task: &Value, 
     // 竞态修复：整条执行链持有实例占屏锁，ai-reply 相应让行（Drop 释放）。
     let _sched_guard = crate::pilot::sched_ui_guard(&inst.id);
     if instance_runtime(&inst.container_name).await != "running" {
-        return json!({ "ok": false, "detail": "应用未运行" });
+        return fail("应用未运行", true);
     }
     // live 模式：发送前一刻在线生成今日内容。失败 → 本次不发送。
     let mut content = task["content"].as_str().unwrap_or("").to_string();
@@ -314,12 +413,12 @@ async fn run_scheduled_send_inner(s: &AppState, inst: &AppRecord, task: &Value, 
             Ok(_) => {
                 let detail = "实时内容生成失败，本次未发送：生成内容为空";
                 crate::journal::append_instance(&inst.id, &format!("[sched] {detail}"));
-                return json!({ "ok": false, "detail": detail });
+                return fail(detail, false);
             }
             Err(e) => {
                 let detail = format!("实时内容生成失败，本次未发送：{e}");
                 crate::journal::append_instance(&inst.id, &format!("[sched] {detail}"));
-                return json!({ "ok": false, "detail": detail });
+                return fail(detail, false);
             }
         }
     }
@@ -357,7 +456,7 @@ async fn run_scheduled_send_inner(s: &AppState, inst: &AppRecord, task: &Value, 
                 let short: String = b.chars().take(40).collect();
                 let detail = format!("微信屏幕上有未处理的确认框「{short}」，无法安全发送；请到桌面手动处理后再试");
                 crate::journal::append_instance(&inst.id, &format!("[sched] {detail}"));
-                return json!({ "ok": false, "detail": detail });
+                return fail(detail, false);
             }
             crate::journal::append_instance(&inst.id, "[sched] 已清除残留确认框，继续发送");
         }
@@ -365,7 +464,7 @@ async fn run_scheduled_send_inner(s: &AppState, inst: &AppRecord, task: &Value, 
             if atspi::wechat_locked_from_tree(t) {
                 let detail = "微信处于锁定状态（Linux 微信已被锁定），请在手机微信会话列表顶部状态栏解锁后重试";
                 crate::journal::append_instance(&inst.id, &format!("[sched] {detail}"));
-                return json!({ "ok": false, "detail": detail });
+                return fail(detail, false);
             }
         }
     }
@@ -380,7 +479,7 @@ async fn run_scheduled_send_inner(s: &AppState, inst: &AppRecord, task: &Value, 
         cls = crate::docker_input::focus_chat_window(&inst.container_name, inst.kind()).await;
     }
     if !low(&cls) {
-        return json!({ "ok": false, "detail": format!("找不到微信/QQ 窗口{}", if cls.is_empty() { String::new() } else { format!("（当前焦点：{cls}）") }) });
+        return fail(format!("找不到微信/QQ 窗口{}", if cls.is_empty() { String::new() } else { format!("（当前焦点：{cls}）") }), true);
     }
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
@@ -388,150 +487,158 @@ async fn run_scheduled_send_inner(s: &AppState, inst: &AppRecord, task: &Value, 
     escape_if_search_focused(inst).await;
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
 
-    // 2~3) 定位目标会话并点击：AT 优先（无搜索无 VLM），失败回退 Ctrl+F 搜索 + VLM 定位
+    // 2~4) 定位目标会话 → 点击 → 核对（发送前闭环，最多 2 轮）：
+    // 12-28 早间事故：搜索底部联想项 (233,939) 被误点进搜索页，fail-closed 取消后
+    // lastFiredKey 已领取、30 分钟窗口内不再重试。现改为发送前定位失败自动重试一轮，
+    // 全程尚未粘贴/回车，绝无双发风险；成功进入目标会话后才进入第 5 步发送。
     let target_name = task["target"].as_str().unwrap_or("").to_string();
     let chat_type = task["chatType"].as_str().unwrap_or("direct").to_string();
-    let mut clicked = false;
-    let mut clicked_via = String::new();
-    if let Some(tree) = atspi::read_window_tree(inst).await {
-        if let Some(pt) = atspi::session_point_from_tree(&tree, &target_name) {
-            if atspi::is_safe_click_point(pt, Some(&tree)) {
-                clicked = click_chat_in_list(&inst.container_name, pt.x, pt.y).await;
-                clicked_via = "控件树定位".into();
+    let mut excluded_points: Vec<(i64, i64)> = Vec::new();
+    let mut last_detail = String::from("未能定位目标会话");
+    let mut verified = false;
+    for locate_attempt in 1..=2 {
+        if locate_attempt > 1 {
+            // 第一轮误落入「搜一搜」页面时，先重新激活聊天主窗口再重定位。
+            let _ = crate::docker_input::focus_chat_window(&inst.container_name, inst.kind()).await;
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
+        let mut clicked = false;
+        let mut clicked_via = String::new();
+        let mut click_point: Option<(i64, i64)> = None;
+        if locate_attempt == 1 {
+            if let Some(tree) = atspi::read_window_tree(inst).await {
+                if let Some(pt) = atspi::session_point_from_tree(&tree, &target_name) {
+                    if atspi::is_safe_click_point(pt, Some(&tree)) {
+                        clicked = click_chat_in_list(&inst.container_name, pt.x, pt.y).await;
+                        clicked_via = "控件树定位".into();
+                        click_point = Some((pt.x, pt.y));
+                    }
+                }
             }
         }
-    }
-    if !clicked {
-        if atspi::article_visible_from_tree(&atspi::read_window_tree(inst).await.unwrap_or_else(|| atspi::empty_tree())) {
-            crate::journal::append_instance(&inst.id, "[view-act] yield:reading-late（定时发送开搜索前前检：用户阅读中，本轮放弃，稍后重试）");
-            return json!({ "ok": false, "detail": "用户正在阅读公众号/文章，定时发送让行（未清理，稍后自动重试）" });
-        }
-        crate::journal::append_instance(&inst.id, "[key-act] 注入 ctrl+f（定时发送：打开搜索定位会话）");
-        mark_search_opened(&inst.id);
-        if key_in_instance(inst, "ctrl+f").await.is_err() {
-            return json!({ "ok": false, "detail": "按键失败：无法打开搜索框" });
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-        if paste_text_in_instance(inst, &target_name).await.is_err() {
-            return json!({ "ok": false, "detail": "粘贴失败：无法输入搜索关键词" });
-        }
-        // 断案修复：搜索输入后自适应轮询 AT 树（浮层渲染有延迟，固定 1.1s 太脆）——
-        // 搜索结果同为 list item，命中即直点（走安全护栏），VLM 只作兜底。
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-        let mut pos_opt: Option<(i64, i64)> = None;
-        let mut last_cands: Vec<atspi::SearchHit> = Vec::new();
-        let mut ambiguous = false;
-        for k in 0..6 {
-            if k > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+        if !clicked {
+            if atspi::article_visible_from_tree(&atspi::read_window_tree(inst).await.unwrap_or_else(|| atspi::empty_tree())) {
+                crate::journal::append_instance(&inst.id, "[view-act] yield:reading-late（定时发送开搜索前前检：用户阅读中，本轮放弃，稍后重试）");
+                escape_if_search_focused(inst).await;
+                return fail("用户正在阅读公众号/文章，定时发送让行（稍后自动重试）", true);
             }
-            if let Some(t) = atspi::read_window_tree(inst).await {
-                let cands = atspi::search_candidates_from_tree(&t, &target_name);
-                if !cands.is_empty() {
-                    last_cands = cands.clone();
-                    let exacts: Vec<&atspi::SearchHit> = cands.iter().filter(|c| c.exact).collect();
-                    // 补发实证：搜索面板会把同一联系人渲染成多行（分组重复）——原始行名
-                    // 逐字全同视为同一目标取首行；仅规范化后同名的异文本（小宝贝群/小宝贝）不折叠。
-                    // 比较前先规范化（NFKC-lite）：空格/全半角/变体选择符差异同义，码点级全等更是同一目标
-                    let all_same = cands.len() > 1 && cands.windows(2).all(|w| {
-                        atspi::fold_ascii(&w[0].name) == atspi::fold_ascii(&w[1].name)
-                    });
-                    let pick = if exacts.len() == 1 {
-                        Some(exacts[0])
-                    } else if all_same && !cands.is_empty() {
-                        crate::journal::append_instance(&inst.id, &format!("[sched] 搜索同名多行（{} 行同文本），视为同一目标取首行", cands.len()));
-                        Some(&cands[0])
-                    } else if exacts.len() > 1 {
-                        // 补发实证：搜索面板把同一联系人渲染成多行（如「群聊」分组重复）
-                        // ——规范化同名视为同一目标，取首行；异名共存仍按歧义中止。
-                        let mut distinct = 1usize;
-                        for h in &exacts[1..] {
-                            if !exacts[0].name.eq(&h.name) { distinct += 1; }
-                        }
-                        if distinct == 1 {
-                            crate::journal::append_instance(&inst.id, &format!("[sched] 搜索同名多行（{} 行同文本），视为同一目标取首行", exacts.len()));
-                            Some(exacts[0])
-                        } else { ambiguous = true; None }
-                    } else if cands.len() == 1 {
-                        Some(&cands[0])
-                    } else {
-                        ambiguous = true;
-                        None
-                    };
-                    if let Some(hit) = pick {
-                        if atspi::is_safe_click_point(hit.point, Some(&t)) {
-                            pos_opt = Some((hit.point.x, hit.point.y));
-                            crate::journal::append_instance(&inst.id, &format!("[sched] 搜索结果树回读命中「{}」({},{})", hit.name, hit.point.x, hit.point.y));
+            crate::journal::append_instance(&inst.id, "[key-act] 注入 ctrl+f（定时发送：打开搜索定位会话）");
+            mark_search_opened(&inst.id);
+            if key_in_instance(inst, "ctrl+f").await.is_err() {
+                return fail("按键失败：无法打开搜索框", true);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            if paste_text_in_instance(inst, &target_name).await.is_err() {
+                return fail("粘贴失败：无法输入搜索关键词", true);
+            }
+            // 搜索结果浮层渲染有延迟：自适应轮询 AT 树；候选必须过「会话分区 + 非底部联想区」裁决，
+            // 不信任时直接交 VLM（VLM prompt 明确区分群聊/联系人与搜索网络结果分区）。
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let mut pos_opt: Option<(i64, i64)> = None;
+            let mut ambiguous_names: Option<Vec<String>> = None;
+            for k in 0..6 {
+                if k > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                }
+                if let Some(t) = atspi::read_window_tree(inst).await {
+                    let cands = atspi::search_candidates_from_tree(&t, &target_name);
+                    if !cands.is_empty() {
+                        match pick_search_hit(&t, &cands, &excluded_points) {
+                            SearchPick::Point(pos) => {
+                                if atspi::is_safe_click_point(atspi::TreePoint { x: pos.0, y: pos.1 }, Some(&t)) {
+                                    pos_opt = Some(pos);
+                                    let hit = cands.iter().find(|c| c.point.x == pos.0 && c.point.y == pos.1);
+                                    crate::journal::append_instance(&inst.id, &format!(
+                                        "[sched] 搜索结果树回读命中「{}」({},{}，分区「{}」)",
+                                        hit.map(|c| c.name.as_str()).unwrap_or(""), pos.0, pos.1,
+                                        hit.map(|c| c.section.as_str()).unwrap_or("")
+                                    ));
+                                }
+                            }
+                            SearchPick::Ambiguous(names) => ambiguous_names = Some(names),
+                            SearchPick::Untrusted => {
+                                crate::journal::append_instance(&inst.id, "[sched] AT 候选落在底部联想区/未知分区，改交 VLM 分区语义定位");
+                            }
                         }
                         break;
                     }
-                    break; // 歧义：不再轮询，走诊断中止
                 }
             }
-        }
-        if ambiguous {
-            let detail = format!(
-                "搜索结果多候选歧义（{} 项），已取消发送：{}",
-                last_cands.len(),
-                last_cands.iter().map(|c| format!("「{}」[{}]", c.name, atspi::cp_diagnostic(&c.name))).collect::<Vec<_>>().join(" vs ")
-            );
-            crate::journal::append_instance(&inst.id, &format!("[sched] {detail}"));
-            escape_if_search_focused(inst).await;
-            return json!({ "ok": false, "detail": detail });
-        }
-        if pos_opt.is_none() {
-            pos_opt = locate_target_in_search(s, inst, &target_name, &chat_type).await;
-        }
-        let Some(pos) = pos_opt else {
-            escape_if_search_focused(inst).await;
-            let mut detail = format!("未能在搜索结果中定位到「{target_name}」，已取消发送（避免点错会话）期望码点[{}]", atspi::cp_diagnostic(&target_name));
-            if let Some(t) = atspi::read_window_tree(inst).await {
-                let items: Vec<String> = atspi::flatten_tree_items_for_diag(&t);
-                if !items.is_empty() {
-                    detail.push_str(&format!("；实读可见行前6：{}", items.iter().take(6).cloned().collect::<Vec<_>>().join(" | ")));
+            if let Some(names) = ambiguous_names {
+                last_detail = format!("搜索结果多候选歧义（{} 项），已取消发送：{}", names.len(), names.iter().map(|n| format!("「{n}」")).collect::<Vec<_>>().join(" vs "));
+                crate::journal::append_instance(&inst.id, &format!("[sched] {last_detail}"));
+                escape_if_search_focused(inst).await;
+                continue;
+            }
+            if pos_opt.is_none() {
+                pos_opt = locate_target_in_search(s, inst, &target_name, &chat_type).await;
+            }
+            let Some(pos) = pos_opt else {
+                let mut detail = format!("未能在搜索结果中定位到「{target_name}」，已取消发送（避免点错会话）期望码点[{}]", atspi::cp_diagnostic(&target_name));
+                if let Some(t) = atspi::read_window_tree(inst).await {
+                    let items: Vec<String> = atspi::flatten_tree_items_for_diag(&t);
+                    if !items.is_empty() {
+                        detail.push_str(&format!("；实读可见行前6：{}", items.iter().take(6).cloned().collect::<Vec<_>>().join(" | ")));
+                    }
+                }
+                last_detail = detail;
+                crate::journal::append_instance(&inst.id, &format!("[sched] {last_detail}"));
+                escape_if_search_focused(inst).await;
+                continue;
+            };
+            // fail-closed 护栏：坐标必须过安全护栏才点击（控件树 → 窗口几何兜底；都不可得 → 放弃）
+            let mut safe = false;
+            let mut guard_note = String::new();
+            if let Some(tree) = atspi::read_window_tree(inst).await {
+                safe = atspi::is_safe_click_point(atspi::TreePoint { x: pos.0, y: pos.1 }, Some(&tree));
+                guard_note = "控件树护栏".into();
+            }
+            if !safe {
+                if let Some((gx, gy, gw, gh)) = chat_window_geometry(&inst.container_name, inst.kind()).await {
+                    safe = pos.0 >= gx && pos.0 <= gx + gw && pos.1 > gy + 44 && pos.1 <= gy + gh;
+                    guard_note = "窗口几何护栏".into();
                 }
             }
-            crate::journal::append_instance(&inst.id, &format!("[sched] {detail}"));
-            return json!({ "ok": false, "detail": detail });
-        };
-        // fail-closed 护栏：坐标必须过安全护栏才点击（控件树 → 窗口几何兜底；都不可得 → 放弃）
-        let mut safe = false;
-        let mut guard_note = String::new();
-        if let Some(tree) = atspi::read_window_tree(inst).await {
-            safe = atspi::is_safe_click_point(atspi::TreePoint { x: pos.0, y: pos.1 }, Some(&tree));
-            guard_note = "控件树护栏".into();
-        }
-        if !safe {
-            if let Some((gx, gy, gw, gh)) = chat_window_geometry(&inst.container_name, inst.kind()).await {
-                safe = pos.0 >= gx && pos.0 <= gx + gw && pos.1 > gy + 44 && pos.1 <= gy + gh;
-                guard_note = "窗口几何护栏".into();
+            if !safe {
+                last_detail = format!("定位坐标（{},{}）无法确认安全（窗口几何不可得），已取消发送（防止误点关闭按钮）", pos.0, pos.1);
+                crate::journal::append_instance(&inst.id, &format!("[sched] {last_detail}"));
+                escape_if_search_focused(inst).await;
+                continue;
+            }
+            clicked = click_chat_in_list(&inst.container_name, pos.0, pos.1).await;
+            clicked_via = format!("搜索+VLM 定位（{guard_note}）");
+            click_point = Some(pos);
+            if !clicked {
+                last_detail = format!("点击会话「{target_name}」失败（{},{}），已取消发送", pos.0, pos.1);
+                crate::journal::append_instance(&inst.id, &format!("[sched] {last_detail}"));
+                escape_if_search_focused(inst).await;
+                continue;
             }
         }
-        if !safe {
-            escape_if_search_focused(inst).await;
-            let detail = format!("VLM 定位坐标（{},{}）无法确认安全（窗口几何不可得），已取消发送（防止误点关闭按钮）", pos.0, pos.1);
-            crate::journal::append_instance(&inst.id, &format!("[sched] {detail}"));
-            return json!({ "ok": false, "detail": detail });
+        crate::journal::append_instance(&inst.id, &format!("[sched] 已点击目标会话（第 {locate_attempt} 轮，{clicked_via}）"));
+        tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+        escape_if_search_focused(inst).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        // 4) 核对打开的会话确实是目标：fail-closed；未命中则同轮重试定位（尚未发送任何内容）
+        let (checked, ok, detail) = verify_chat_target_sched(s, inst, &target_name).await;
+        if !checked || ok {
+            verified = true;
+            break;
         }
-        clicked = click_chat_in_list(&inst.container_name, pos.0, pos.1).await;
-        clicked_via = format!("搜索+VLM 定位（{guard_note}）");
-        if !clicked {
+        last_detail = detail;
+        if let Some(pt) = click_point { excluded_points.push(pt); }
+        crate::journal::append_instance(&inst.id, &format!("[sched] 第 {locate_attempt} 轮定位未进入目标会话：{last_detail}（尚未输入任何内容，无双发风险）"));
+        if locate_attempt < 2 {
             escape_if_search_focused(inst).await;
-            let detail = format!("点击会话「{target_name}」失败（{},{}），已取消发送", pos.0, pos.1);
-            crate::journal::append_instance(&inst.id, &format!("[sched] {detail}"));
-            return json!({ "ok": false, "detail": detail });
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
-    crate::journal::append_instance(&inst.id, &format!("[sched] 已点击目标会话（{clicked_via}）"));
-    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-    escape_if_search_focused(inst).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-
-    // 4) 核对打开的会话确实是目标：fail-closed
-    let (checked, ok, detail) = verify_chat_target_sched(s, inst, &target_name).await;
-    if checked && !ok {
+    if !verified {
+        escape_if_search_focused(inst).await;
+        let detail = format!("{last_detail}（已重试定位仍未进入目标会话，未发送任何内容）");
         crate::journal::append_instance(&inst.id, &format!("[sched] 已取消：{detail}"));
-        return json!({ "ok": false, "detail": detail });
+        return fail(detail, true);
     }
 
     // 5) 聚焦输入 → 粘贴 → 回车 → 指纹核对上屏（最多两次尝试）
@@ -553,7 +660,7 @@ async fn run_scheduled_send_inner(s: &AppState, inst: &AppRecord, task: &Value, 
                         &inst.id,
                         &format!("[sched] 输入框有未发送的草稿（{}字「{head}」），已中止定时发送", leftover.chars().count()),
                     );
-                    return json!({ "ok": false, "detail": "输入框已有草稿内容，为避免把草稿连同定时消息一起发出，本次已中止；请到桌面确认处理后再试。" });
+                    return fail("输入框已有草稿内容，为避免把草稿连同定时消息一起发出，本次已中止；请到桌面确认处理后再试。", false);
                 }
                 atspi::DraftGate::NotFocused => {
                     crate::journal::append_instance(&inst.id, "[sched] 输入框树未聚焦，跳过草稿检查");
@@ -563,7 +670,7 @@ async fn run_scheduled_send_inner(s: &AppState, inst: &AppRecord, task: &Value, 
         }
         let before_fp = capture_chat_fingerprint(&inst.container_name).await;
         if paste_text_in_instance(inst, &content).await.is_err() {
-            return json!({ "ok": false, "detail": "粘贴失败：无法写入输入框" });
+            return fail("粘贴失败：无法写入输入框", false);
         }
         tokio::time::sleep(std::time::Duration::from_millis(350)).await;
         let _ = key_in_instance(inst, "Return").await;
@@ -618,14 +725,12 @@ async fn run_scheduled_send_inner(s: &AppState, inst: &AppRecord, task: &Value, 
         &format!("[sched] {} → {}（{send_note}）", if sent_ok { "已发送" } else { "未确认发送" }, target_name),
     );
     if !sent_ok {
-        return json!({
-            "ok": false,
-            "detail": if last_ratio < 0.0 {
-                "无法确认消息是否上屏（画面指纹不可用）。为避免假成功本次记为失败；请先在聊天记录里核对，未收到再手动重发。"
-            } else {
-                "消息未确认上屏（输入框焦点未落上，重试仍失败）。为避免假成功本次记为失败，请手动重发或在面板重试。"
-            },
-        });
+        // 已进入粘贴/回车阶段，可能已上屏但指纹不可用 → 一律不可自动重试，防双发。
+        return fail(if last_ratio < 0.0 {
+            "无法确认消息是否上屏（画面指纹不可用）。为避免假成功本次记为失败；请先在聊天记录里核对，未收到再手动重发。"
+        } else {
+            "消息未确认上屏（输入框焦点未落上，重试仍失败）。为避免假成功本次记为失败，请手动重发或在面板重试。"
+        }, false);
     }
     // 可解释性：定时发送同样进「回复记录」（source=sched，前端可见可筛）
     s.ai_history.push_history(
@@ -665,16 +770,27 @@ pub async fn scheduled_tick(s: &AppState) {
         let now = crate::zwtime::now();
         for mut task in tasks {
             let tid = task["id"].as_str().unwrap_or("").to_string();
-            let (key, missed) = due_fire_key(&mut task, now);
+            // 发送前失败（定位/核对/窗口未就绪）在同一 30 分钟窗口内做有限补偿重试；
+            // 已领取 lastFiredKey 不会重复首轮触发。
+            let retry_key = retry_due_key(&task, now);
+            let (key, missed) = if retry_key.is_some() {
+                (retry_key, false)
+            } else {
+                due_fire_key(&mut task, now)
+            };
             let Some(key) = key else {
                 // 错过窗口的标记也要落盘（防反复评估）
                 if missed {
                     s.ai_app.scheduled_mark_fired(&inst.id, &tid, task["lastFiredKey"].as_str().unwrap_or(""));
-                    s.ai_app.scheduled_record_run(&inst.id, &tid, false, "已错过发送时间（超 30 分钟）", None);
+                    s.ai_app.scheduled_record_run(&inst.id, &tid, false, "已错过发送时间（超 30 分钟）", None, false);
                 }
                 continue;
             };
-            let tid = task["id"].as_str().unwrap_or("").to_string();
+            let attempt = task["lastRun"].as_object()
+                .and_then(|r| r.get("attempt"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                + 1;
             // 先领取去重槽，执行结果随后覆盖
             s.ai_app.scheduled_mark_fired(&inst.id, &tid, &key);
             // 外层超时护栏：单次发送（含 live 内容生成 + 定位 + 发送核对）最多 150s，
@@ -688,20 +804,22 @@ pub async fn scheduled_tick(s: &AppState) {
                 Ok(r) if r["ok"].as_bool().unwrap_or(false) => {
                     let detail = r["detail"].as_str().unwrap_or("");
                     let sent = r["sent"].as_str();
-                    s.ai_app.scheduled_record_run(&inst.id, &tid, true, detail, sent);
+                    s.ai_app.scheduled_record_run(&inst.id, &tid, true, detail, sent, false);
                     if task["repeat"].as_str().unwrap_or("once") == "once" {
                         s.ai_app.scheduled_update(&inst.id, &tid, &json!({ "enabled": false })).ok();
                     }
-                    crate::journal::append_instance(&inst.id, &format!("[sched] 完成：{detail}"));
+                    crate::journal::append_instance(&inst.id, &format!("[sched] 完成（第 {attempt} 次）：{detail}"));
                 }
                 Ok(r) => {
                     let detail = r["detail"].as_str().unwrap_or("").to_string();
-                    s.ai_app.scheduled_record_run(&inst.id, &tid, false, &detail, None);
-                    crate::journal::append_instance(&inst.id, &format!("[sched] 失败：{detail}"));
+                    let retryable = r["retryable"].as_bool().unwrap_or(false);
+                    s.ai_app.scheduled_record_run(&inst.id, &tid, false, &detail, None, retryable);
+                    crate::journal::append_instance(&inst.id, &format!("[sched] 失败（第 {attempt} 次{}）：{detail}",
+                        if retryable { "，60s 后自动补偿重试" } else { "" }));
                 }
                 Err(_) => {
                     let detail = "定时发送超时（>150s），已中止本次执行".to_string();
-                    s.ai_app.scheduled_record_run(&inst.id, &tid, false, &detail, None);
+                    s.ai_app.scheduled_record_run(&inst.id, &tid, false, &detail, None, false);
                     crate::journal::append_instance(&inst.id, &format!("[sched] 失败：{detail}"));
                 }
             }
@@ -841,6 +959,70 @@ mod tests {
     fn unconfirmed_with_fingerprint_retries_once() {
         assert!(should_retry_after_send(false, 0.004), "有指纹差异但未过阈值 → 允许第 2 次");
         assert!(should_retry_after_send(false, 0.0), "画面无变化（未发出去）→ 允许第 2 次");
+    }
+
+    // —— 12-28 早间事故回归锁：搜索底部联想项误点 + 一次性 fail-closed ——
+    fn hit(name: &str, x: i64, y: i64, exact: bool, section: &str) -> atspi::SearchHit {
+        atspi::SearchHit {
+            name: name.into(), point: atspi::TreePoint { x, y }, exact, section: section.into(),
+        }
+    }
+    fn window_tree() -> atspi::AtspiTree {
+        // 1655x1080，可信底部 y = 778
+        serde_json::from_str(r#"{"ok":true,"apps":[{"name":"wechat","windows":[{"role":"frame","name":"微信","states":["showing"],"bounds":[0,0,1655,1080],"children":[]}]}]}"#).unwrap()
+    }
+
+    #[test]
+    fn pick_search_hit_rejects_bottom_network_result() {
+        let t = window_tree();
+        let cands = vec![hit("小宝贝", 233, 939, true, "搜索结果")];
+        assert!(matches!(pick_search_hit(&t, &cands, &[]), SearchPick::Untrusted), "底部联想区 y=939 不可点");
+    }
+
+    #[test]
+    fn pick_search_hit_prefers_chat_section_and_excludes_last_bad_point() {
+        let t = window_tree();
+        let cands = vec![
+            hit("小宝贝", 233, 136, false, "群聊"),
+            hit("小宝贝", 233, 939, true, "搜索结果"),
+        ];
+        assert!(matches!(pick_search_hit(&t, &cands, &[]), SearchPick::Point((233, 136))));
+        // 第一轮点错 (233,136) 后，第二轮排除该点，不得原地踏步
+        assert!(matches!(pick_search_hit(&t, &cands, &[(233, 136)]), SearchPick::Untrusted));
+    }
+
+    #[test]
+    fn pick_search_hit_collapses_duplicate_rows_and_flags_ambiguous() {
+        let t = window_tree();
+        let same = vec![hit("小宝贝♚", 233, 136, true, "联系人"), hit("小宝贝♚", 233, 196, true, "联系人")];
+        assert!(matches!(pick_search_hit(&t, &same, &[]), SearchPick::Point((233, 136))));
+        let diff = vec![hit("小宝贝群", 233, 136, true, "群聊"), hit("小宝贝", 233, 196, true, "联系人")];
+        assert!(matches!(pick_search_hit(&t, &diff, &[]), SearchPick::Ambiguous(_)));
+    }
+
+    #[test]
+    fn retry_due_key_allows_only_pre_send_failures_within_window() {
+        let now = local_at(2026, 12, 28, 7, 1);
+        let mut t = base_task("daily");
+        t["time"] = json!("07:00");
+        t["lastFiredKey"] = json!("2026-12-28");
+        // 发送前失败，60s 后 → 允许补偿
+        t["lastRun"] = json!({ "at": now.timestamp_millis() - 60_000, "ok": false, "detail": "未进入会话", "retryable": true, "attempt": 1 });
+        assert_eq!(retry_due_key(&t, now), Some("2026-12-28".into()));
+        // 间隔不足 60s → 不重试
+        t["lastRun"]["at"] = json!(now.timestamp_millis() - 10_000);
+        assert_eq!(retry_due_key(&t, now), None);
+        // 已进入粘贴/回车阶段（false）→ 永不重试（防双发）
+        t["lastRun"]["at"] = json!(now.timestamp_millis() - 90_000);
+        t["lastRun"]["retryable"] = json!(false);
+        assert_eq!(retry_due_key(&t, now), None);
+        // 已达最大尝试次数 → 不重试
+        t["lastRun"]["retryable"] = json!(true);
+        t["lastRun"]["attempt"] = json!(MAX_SCHED_ATTEMPTS);
+        assert_eq!(retry_due_key(&t, now), None);
+        // 超过 30 分钟窗口 → 不重试
+        t["lastRun"]["attempt"] = json!(1);
+        assert_eq!(retry_due_key(&t, local_at(2026, 12, 28, 7, 31)), None);
     }
 }
 

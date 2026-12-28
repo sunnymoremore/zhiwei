@@ -435,15 +435,20 @@ impl AppAiConfig {
         let _ = self.persist_scheduled();
     }
 
-    /// 调度器回写执行结果（P6b-3c-iii 用）：lastRun = { at, ok, detail, sent? }。
-    pub fn scheduled_record_run(&self, id: &str, tid: &str, ok: bool, detail: &str, sent: Option<&str>) {
+    /// 调度器回写执行结果：lastRun = { at, ok, detail, sent?, retryable, attempt }。
+    /// retryable 仅用于「尚未粘贴/回车」的发送前失败补偿；attempt 从既有 lastRun 累加。
+    pub fn scheduled_record_run(&self, id: &str, tid: &str, ok: bool, detail: &str, sent: Option<&str>, retryable: bool) {
         {
             let mut store = self.store.write().unwrap();
             if let Some(task) = store.get_mut(id).and_then(|v| v.as_array_mut())
                 .and_then(|list| list.iter_mut().find(|t| t.get("id").and_then(|x| x.as_str()) == Some(tid)))
             {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
-                let mut run = json!({ "at": now, "ok": ok, "detail": detail });
+                let prev_attempt = task.get("lastRun").and_then(|r| r.get("attempt")).and_then(|v| v.as_i64()).unwrap_or(0);
+                let mut run = json!({
+                    "at": now, "ok": ok, "detail": detail,
+                    "retryable": retryable, "attempt": prev_attempt + 1,
+                });
                 if let Some(sv) = sent {
                     run["sent"] = json!(sv);
                 }

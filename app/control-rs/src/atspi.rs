@@ -570,6 +570,43 @@ pub struct SearchHit {
     pub name: String,
     pub point: TreePoint,
     pub exact: bool,
+    /// 最近一层 list 容器的名称（如「群聊」「联系人」「搜索结果」），用于区分会话分区与底部联想区。
+    pub section: String,
+}
+
+/// 会话分区可信度：0=明确会话分区（群聊/联系人/聊天/会话）；1=泛容器（搜索结果/无名）；2=其他。
+pub fn search_section_rank(section: &str) -> u8 {
+    let s = section.trim();
+    if s.is_empty() || s == "搜索结果" { return 1; }
+    if ["聊天", "联系人", "群聊", "会话"].iter().any(|k| s.contains(k)) && !is_non_chat_section_name(s) {
+        return 0;
+    }
+    2
+}
+
+/// 主窗口外接矩形（取最大 showing 窗口），供点击护栏与搜索底部联想区判定共用。
+pub fn main_window_bounds(tree: &AtspiTree) -> Option<[i64; 4]> {
+    let mut win: Option<[i64; 4]> = None;
+    for app in &tree.apps {
+        for w in &app.windows {
+            let Some(b) = w.bounds else { continue };
+            if !has(&w.states, "showing") { continue; }
+            let better = match win {
+                None => true,
+                Some(cur) => b[2] * b[3] > cur[2] * cur[3],
+            };
+            if better { win = Some(b); }
+        }
+    }
+    win
+}
+
+/// 搜索浮层底部联想区起始 y（窗口高度的 72% 以下为「搜索网络结果」/收藏等非会话区）。
+/// 12-23 命中 (233,919)、12-28 命中 (233,939) 均落在此带，点开后是搜索页而非会话。
+pub fn search_trusted_bottom_y(tree: &AtspiTree) -> Option<i64> {
+    let [_x, y, _w, h] = main_window_bounds(tree)?;
+    if h <= 0 { return None; }
+    Some(y + (h as f64 * 0.72).round() as i64)
 }
 
 /// NFKC-lite 规范化：剥变体选择符、全角拉丁/空格折叠、去省略号与空白、小写。
@@ -621,7 +658,7 @@ pub fn search_candidates_from_tree(tree: &AtspiTree, target: &str) -> Vec<Search
     }
     let fold_t = fold_ascii(target);
     let mut out = Vec::new();
-    fn visit(nodes: &[AtspiNode], in_msg: bool, in_non_chat: bool, target: &str, core: &str, fold_t: &str, hits: &mut Vec<SearchHit>) {
+    fn visit(nodes: &[AtspiNode], in_msg: bool, in_non_chat: bool, section: &str, target: &str, core: &str, fold_t: &str, hits: &mut Vec<SearchHit>) {
         for n in nodes {
             let is_msg = in_msg || (n.role == "list" && is_msg_list_name(&n.name));
             // 分区判定：非会话分区的整个子树都不产出候选；显式会话分区可重置继承标记
@@ -630,6 +667,7 @@ pub fn search_candidates_from_tree(tree: &AtspiTree, target: &str) -> Vec<Search
             } else {
                 in_non_chat || (n.role != "list item" && is_non_chat_section_name(&n.name))
             };
+            let child_section = if n.role == "list" { n.name.as_str() } else { section };
             if n.role == "list item" && !is_msg && !in_non_chat && has(&n.states, "showing") {
                 if let Some([x, y, w, hgt]) = n.bounds {
                     if w >= 8 && hgt >= 8 && !looks_like_article_row(&n.name) {
@@ -643,19 +681,19 @@ pub fn search_candidates_from_tree(tree: &AtspiTree, target: &str) -> Vec<Search
                                     hs.chars().count() >= 2 && core.chars().count() >= 2 && (hs.contains(core) || core.contains(hs.as_str()))
                                 };
                             if exact_cp || fuzzy {
-                                hits.push(SearchHit { name: head, point: TreePoint { x: x + w / 2, y: y + hgt / 2 }, exact: exact_cp });
+                                hits.push(SearchHit { name: head, point: TreePoint { x: x + w / 2, y: y + hgt / 2 }, exact: exact_cp, section: section.to_string() });
                             }
                         }
                     }
                 }
             }
             if !n.children.is_empty() {
-                visit(&n.children, is_msg, child_non_chat, target, core, fold_t, hits);
+                visit(&n.children, is_msg, child_non_chat, child_section, target, core, fold_t, hits);
             }
         }
     }
     for app in &tree.apps {
-        visit(&app.windows, false, false, target, core.as_str(), &fold_t, &mut out);
+        visit(&app.windows, false, false, "", target, core.as_str(), &fold_t, &mut out);
     }
     out
 }
@@ -744,24 +782,7 @@ pub fn search_box_focused_from_tree(tree: &AtspiTree) -> bool {
 /// Lets clicks through when window geometry can't be read from the tree (preserves old behavior).
 pub fn is_safe_click_point(point: TreePoint, tree: Option<&AtspiTree>) -> bool {
     let Some(tree) = tree else { return true };
-    let mut win: Option<[i64; 4]> = None;
-    for app in &tree.apps {
-        for w in &app.windows {
-            let Some(b) = w.bounds else { continue };
-            if !has(&w.states, "showing") {
-                continue;
-            }
-            let area = b[2] * b[3];
-            let better = match win {
-                None => true,
-                Some(cur) => area > cur[2] * cur[3],
-            };
-            if better {
-                win = Some(b);
-            }
-        }
-    }
-    let Some([x, y, w, h]) = win else { return true };
+    let Some([x, y, w, h]) = main_window_bounds(tree) else { return true };
     if point.x < x || point.x > x + w || point.y < y || point.y > y + h {
         return false;
     }
@@ -1314,6 +1335,18 @@ mod tests {
         let hits = search_candidates_from_tree(&t, "小宝贝");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].point.y, 184);
+    }
+
+    #[test]
+    fn search_section_rank_and_bottom_band_guard() {
+        // 12-28 早间 07:00 事故：无名/泛列表底部 y=939 的「小宝贝」被当成会话点开。
+        assert_eq!(search_section_rank("群聊"), 0);
+        assert_eq!(search_section_rank("联系人"), 0);
+        assert_eq!(search_section_rank("搜索结果"), 1);
+        assert_eq!(search_section_rank(""), 1);
+        assert_eq!(search_section_rank("搜索网络结果"), 2);
+        let t: AtspiTree = serde_json::from_str(r#"{"ok":true,"apps":[{"name":"wechat","windows":[{"role":"frame","name":"微信","states":["showing"],"bounds":[0,0,1655,1080],"children":[]}]}]}"#).unwrap();
+        assert_eq!(search_trusted_bottom_y(&t), Some(778));
     }
 }
 
