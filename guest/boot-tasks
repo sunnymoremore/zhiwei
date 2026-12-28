@@ -177,6 +177,43 @@ EOF
   echo "[autostart] Thunderbird 预置配置已就位（全部 profile user.js）"
 }
 
+# ---------- WorkBuddy 主窗口 minWidth 收敛（移动端适配根治） ----------
+# 用户痛点：手机打开 WorkBuddy 页面只见左半边，右侧显示不全。
+# 根因链：手机连接 → desktopUrl 的 resize=remote 让 Xvnc 缩到手机分辨率
+#   （390 CSS 宽 × KasmVNC DPR 上限 1.5 = 585 framebuffer）；openbox 对所有窗口
+#   强制最大化（rc.xml: <application class="*"><maximized>yes</maximized>），
+#   屏幕变化时会把最大化窗口调整到新屏幕尺寸（实测高度 1134 正确跟随），
+#   但宽度被 WorkBuddy 主窗口 minWidth:800 卡住（600 请求被弹回 800，900 可行），
+#   800 > 585 → 画布只能显示窗口左侧 585px。
+# 修复：对 app.asar 做等长字节替换 minWidth:800 → minWidth:480（同长不破坏 asar
+#   header/offset，7 处全换——主窗口 1 处 + 会话子窗口 manifest 6 处，子窗口一并受益）。
+#   app.asar 在持久卷 /config/workbuddy 下，应用升级重装后此函数幂等重 patch。
+# 备份：首次 patch 前留 app.asar.bak。
+patch_workbuddy_minwidth() {
+  [ "$APP_TYPE" = workbuddy ] || return 0
+  local asar=/config/workbuddy/opt/WorkBuddy/resources/app.asar
+  [ -f "$asar" ] || { echo "[autostart] wb-minwidth: 未找到 $asar，跳过"; return 0; }
+  if ! grep -q "minWidth:800" "$asar"; then
+    echo "[autostart] wb-minwidth: 已 patch 或无 minWidth:800 匹配，跳过"
+    return 0
+  fi
+  if [ ! -f "${asar}.bak" ]; then
+    cp "$asar" "${asar}.bak"
+  fi
+  python3 - "$asar" <<'EOF'
+import sys, os
+asar = sys.argv[1]
+data = open(asar, "rb").read()
+n = data.count(b"minWidth:800")
+if n:
+    tmp = asar + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(data.replace(b"minWidth:800", b"minWidth:480"))
+    os.replace(tmp, asar)
+    print("[autostart] wb-minwidth: 已等长替换 %d 处 minWidth:800 -> 480" % n)
+EOF
+}
+
 # ---------- 常驻拉起 ----------
 
 # 若面板配了 ZW_SHARED_DIR，容器内 /shared 已挂载；在桌面建一个 Shared 软链，
@@ -299,6 +336,7 @@ main() {
   prune_wechat_crashdumps
   ensure_a11y_bus
   seed_thunderbird_prefs
+  patch_workbuddy_minwidth
   start_github_proxy
   wait_app_ready
   relaunch_loop
