@@ -47,10 +47,11 @@ pub async fn bridge_save(_admin: AdminUser, Json(body): Json<Value>) -> ApiResul
         merged.insert(k, v);
     }
     let clean = crate::lan_bridge::sanitize_global(&Value::Object(merged))?;
+    // 先落盘再建网络：ensure_lan_network 读取的就是已保存配置（顺序反了会读到旧的 enabled=false）
+    let saved = crate::lan_bridge::global_save(&reg, &clean)?;
     if clean.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
         crate::lan_bridge::ensure_lan_network().await.map_err(ApiError::BadRequest)?;
     }
-    let saved = crate::lan_bridge::global_save(&reg, &clean)?;
     crate::journal::append_panel("INFO", &format!(
         "[lan-bridge] 桥接配置已更新（enabled={}，interface={}，subnet={}）",
         saved.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
