@@ -84,12 +84,14 @@ export function CreateUser({ instances, onClose, onDone }: { instances: AppWithS
   );
 }
 
-// App types available for creation. 知微当前支持 微信 / Chromium / QQ / GitHub / 自定义 五类；其余类型暂不开放。
+// App types available for creation. 知微当前支持 微信 / Chromium / QQ / GitHub / Thunderbird / WorkBuddy / 自定义 七类；其余类型暂不开放。
 const APP_OPTIONS: { type: AppKind; desc: string; ready: boolean }[] = [
   { type: 'wechat', desc: '默认', ready: true },
   { type: 'chromium', desc: '浏览器', ready: true },
   { type: 'qq', desc: '腾讯 QQ', ready: true },
   { type: 'github', desc: 'GitHub 网页版', ready: true },
+  { type: 'thunderbird', desc: '邮箱客户端', ready: true },
+  { type: 'workbuddy', desc: '腾讯 AI 办公台', ready: true },
   { type: 'custom', desc: '自定义启动命令', ready: true },
 ];
 
@@ -191,6 +193,14 @@ export function CreateInstance({ subs, onClose, onDone }: { subs: PanelAccount[]
         <div className="muted small">
           GitHub 应用用容器内 Chromium 打开 github.com，独立数据卷隔离账号；出口与账号管理可在应用设置中配置。
         </div>
+      )}
+      {appType === 'thunderbird' && (
+        <div className="muted small">
+          Thunderbird 为 Mozilla 官方邮件客户端，从官方下载安装到数据卷（约 70MB；ARM64 用 Debian 仓库版本）。
+        </div>
+      )}
+      {appType === 'workbuddy' && (
+        <div className="muted small">WorkBuddy 为腾讯官方 AI 办公台，安装包从腾讯官方下载并校验 SHA256（约 450MB，下载稍慢）。</div>
       )}
       <div className="field-label">允许访问的成员（系统管理员默认可访问全部）</div>
       <ChipMultiSelect

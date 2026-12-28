@@ -182,12 +182,205 @@ install_qq() {
   zw_deb_extract_commit >/dev/null
 }
 
+# ---------- Thunderbird（Mozilla 官方邮件客户端）----------
+# amd64：download.mozilla.org 官方 tar.xz（zh-CN），下载后用同版本 release 的 SHA256SUMS 校验；
+# arm64：Mozilla 不发布官方 Linux/arm64 包，改用 Debian bookworm 仓库 thunderbird deb
+#（apt-get download 拿官方签名包，解压到数据卷，补顶层软链统一二进制路径）。
+TB_LOCK="$STATE_DIR/.tb-install.lock"
+TB_VER_URL='https://product-details.mozilla.org/1.0/thunderbird_versions.json'
+TB_DL_URL='https://download.mozilla.org/?product=thunderbird-latest-ssl&os=linux64&lang=zh-CN'
+TB_UA='Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Thunderbird/140.0'
+
+log_tb() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$STATE_DIR/install.log" 2>/dev/null; }
+
+# tar.xz 原子落盘（tar 包不走 zw_deb_extract_commit，解压/替换逻辑与共用流水线等价）。
+tb_tar_commit() {
+  local tmp="$1" ver="$2"
+  zw_write_status extracting 92 '正在解压安装'
+  rm -rf /config/.zw-dl/tbx; mkdir -p /config/.zw-dl/tbx
+  if ! tar -xJf "$tmp" -C /config/.zw-dl/tbx || [ ! -x /config/.zw-dl/tbx/thunderbird/thunderbird ]; then
+    rm -rf /config/.zw-dl/tbx "$tmp"
+    zw_write_status error 0 '解压失败或安装包不完整，请再次点击安装（将重新下载）'
+    return 1
+  fi
+  zw_write_status installing 96 '正在安装'
+  rm -rf /config/thunderbird.old
+  [ -e /config/thunderbird ] && mv /config/thunderbird /config/thunderbird.old
+  mv /config/.zw-dl/tbx/thunderbird /config/thunderbird
+  rm -rf /config/thunderbird.old "$tmp"
+  zw_write_status done 100 '安装完成' "$ver"
+  pkill -f '/config/thunderbird/thunderbird' 2>/dev/null || true
+}
+
+install_thunderbird() {
+  local work tmp arch ver url sums want cur holder
+  work=/config/.zw-dl
+  tmp="$work/thunderbird.tar.xz"
+  arch="$(dpkg --print-architecture 2>/dev/null)"
+  holder="$(zw_acquire_lock "$TB_LOCK")" || { log_tb "已有安装进行中(pid=${holder:-?})，本次触发跳过"; return; }
+  trap 'rm -rf "'"$TB_LOCK"'" 2>/dev/null' EXIT
+  mkdir -p "$work"
+
+  if [ "$arch" = arm64 ]; then
+    zw_write_status downloading -1 '正在从 Debian 仓库获取 Thunderbird（arm64 无 Mozilla 官方包）'
+    if ! command -v apt-get >/dev/null 2>&1; then
+      zw_write_status error 0 '容器内没有 apt-get，无法安装 arm64 版 Thunderbird'
+      return
+    fi
+    (apt-get -o Acquire::Languages=none update -qq 2>/dev/null; cd "$work" && apt-get download thunderbird 2>/dev/null) || {
+      zw_write_status error 0 '从 Debian 仓库下载 Thunderbird 失败，请检查网络后重试'
+      return
+    }
+    local deb
+    deb="$(ls -t "$work"/thunderbird_*.deb 2>/dev/null | head -1)"
+    if [ -z "$deb" ]; then
+      zw_write_status error 0 'Debian 仓库没有返回 thunderbird 包，请稍后重试'
+      return
+    fi
+    ZWEC_TMP="$deb"
+    ZWEC_NEWDIR="$work/tbx"
+    ZWEC_DEST="/config/thunderbird"
+    ZWEC_BIN="usr/lib/thunderbird/thunderbird"
+    ZWEC_PROC="/config/thunderbird/usr/lib/thunderbird/thunderbird"
+    ZWEC_VERFILE=""
+    ZWEC_CLEANUP=""
+    ver="$(zw_deb_extract_commit)"
+    # deb 结构里二进制在 usr/lib 下，补顶层软链让 zw_app_binary 的统一路径生效。
+    [ -x /config/thunderbird/usr/lib/thunderbird/thunderbird ] && \
+      ln -sfn usr/lib/thunderbird/thunderbird /config/thunderbird/thunderbird
+    return
+  fi
+
+  # amd64：版本信息 → 官方 CDN 直链 → 同版本 SHA256SUMS 校验。
+  zw_write_status downloading -1 '正在获取 Thunderbird 最新版本信息'
+  ver="$(curl -fsSL --connect-timeout 20 --max-time 60 "$TB_VER_URL" 2>/dev/null | grep -o '"LATEST_THUNDERBIRD_VERSION": *"[^"]*"' | head -1 | cut -d'"' -f4)"
+  if [ -z "$ver" ]; then
+    zw_write_status error 0 '获取 Thunderbird 版本信息失败（连不上 Mozilla），请检查网络后重试'
+    return
+  fi
+  url="$(curl -fsSL -o /dev/null -w '%{url_effective}' --connect-timeout 20 --max-time 60 "$TB_DL_URL" 2>/dev/null)"
+  case "$url" in
+    https://*.tar.xz) ;;
+    *) zw_write_status error 0 '获取 Thunderbird 下载地址失败（Mozilla 下载入口无响应或改版），请稍后重试'; return ;;
+  esac
+  total="$(zw_content_length "$url" "$TB_UA")"
+  zw_ensure_space "$total" "$work" || return
+  zw_write_status downloading 0 "正在下载 Thunderbird ${ver}"
+  : > "$work/tb-curl.err"
+  zw_resume_download "$url" "$tmp" "$total" "$TB_UA" "正在下载 Thunderbird ${ver}" "$work/tb-curl.err"
+  if [ "$ZW_DL_RC" -ne 0 ]; then
+    zw_write_status error 0 '下载失败（下载中断或网络不可达，请检查网络后重试）'
+    return
+  fi
+  # 校验：release 目录的 SHA256SUMS 是 Mozilla 官方校验文件；拿不到或对不上都拒绝安装。
+  zw_write_status downloading 95 '正在校验安装包'
+  sums="$(curl -fsSL --connect-timeout 20 --max-time 60 \
+    "https://archive.mozilla.org/pub/thunderbird/releases/${ver}/SHA256SUMS" 2>/dev/null |
+    grep "linux-x86_64/zh-CN/thunderbird-${ver}.tar.xz" | awk '{print $1}')"
+  if [ -z "$sums" ]; then
+    rm -f "$tmp"
+    zw_write_status error 0 '无法获取 Mozilla 官方校验文件（SHA256SUMS），为安全起见未安装，请稍后重试'
+    return
+  fi
+  want="$(printf '%s' "$sums" | head -1)"
+  cur="$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')"
+  if [ "$cur" != "$want" ]; then
+    rm -f "$tmp"
+    zw_write_status error 0 '安装包校验失败（SHA256 不符），已清理，请再次点击安装重新下载'
+    return
+  fi
+  tb_tar_commit "$tmp" "$ver"
+}
+
+# ---------- WorkBuddy（腾讯官方 AI 办公台，Electron）----------
+# 清单取官网下载页同款接口 copilot.tencent.com/v2/update（按架构选 platform 参数），
+# 返回 version/url/sha256hash，三件套齐全后按 QQ 同一套 deb 流水线安装。
+WB_MANIFEST_URL="${WB_MANIFEST_URL:-https://copilot.tencent.com/v2/update}"
+WB_UA='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36'
+WB_LOCK="$STATE_DIR/.wb-install.lock"
+
+log_wb() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$STATE_DIR/install.log" 2>/dev/null; }
+
+wb_platform() {
+  case "$(dpkg --print-architecture 2>/dev/null)" in
+    amd64) printf '%s' workbuddy-linux-x64-deb ;;
+    arm64) printf '%s' workbuddy-linux-arm64-deb ;;
+    *) printf '%s' '' ;;
+  esac
+}
+
+# 拉清单，输出 "url|version|sha256"；失败返回 1。
+wb_latest() {
+  local p resp url ver sha
+  p="$(wb_platform)"
+  if [ -z "$p" ]; then
+    zw_write_status error 0 "WorkBuddy 官方只提供 x86_64 / arm64 版本，当前架构（$(dpkg --print-architecture 2>/dev/null)）不支持"
+    return 1
+  fi
+  resp="$(curl -fsSL --connect-timeout 20 --max-time 60 -A "$WB_UA" "${WB_MANIFEST_URL}?platform=${p}" 2>/dev/null)" || {
+    zw_write_status error 0 '获取 WorkBuddy 版本信息失败（连不上腾讯官方服务），请检查网络后重试'
+    return 1
+  }
+  url="$(printf '%s' "$resp" | grep -o '"url":"[^"]*"' | head -1 | cut -d'"' -f4)"
+  ver="$(printf '%s' "$resp" | grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4)"
+  sha="$(printf '%s' "$resp" | grep -o '"sha256hash":"[^"]*"' | head -1 | cut -d'"' -f4)"
+  case "$url" in
+    http*://*.deb) [ -n "$sha" ] && { printf '%s|%s|%s' "$url" "$ver" "$sha"; return 0; } ;;
+  esac
+  zw_write_status error 0 'WorkBuddy 官方清单格式异常（可能已改版），请把面板日志发给我们'
+  return 1
+}
+
+install_workbuddy() {
+  local work tmp cfg url ver sha total tmpsha rest holder
+  work=/config/.zw-dl
+  tmp="$work/workbuddy.deb"
+  holder="$(zw_acquire_lock "$WB_LOCK")" || { log_wb "已有安装进行中(pid=${holder:-?})，本次触发跳过"; return; }
+  trap 'rm -rf "'"$WB_LOCK"'" 2>/dev/null' EXIT
+  mkdir -p "$work"
+
+  zw_write_status downloading -1 '正在获取 WorkBuddy 最新版本信息'
+  cfg="$(wb_latest)" || return
+  url="${cfg%%|*}"; rest="${cfg#*|}"; ver="${rest%%|*}"; sha="${rest#*|}"
+
+  # 官方 sha256 只对同一个安装包有效；版本变了就重下，避免拿旧半包续传新版本。
+  [ "$(cat "$work/wb.url" 2>/dev/null)" = "$url" ] || rm -f "$tmp"
+  printf '%s' "$url" > "$work/wb.url"
+  total="$(zw_content_length "$url" "$WB_UA")"
+  zw_ensure_space "$total" "$work" || return
+
+  zw_write_status downloading 0 "正在下载 WorkBuddy ${ver}"
+  : > "$work/wb-curl.err"
+  zw_resume_download "$url" "$tmp" "$total" "$WB_UA" "正在下载 WorkBuddy ${ver}" "$work/wb-curl.err"
+  if [ "$ZW_DL_RC" -ne 0 ]; then
+    zw_write_status error 0 '下载失败（下载中断或网络不可达，请检查网络后重试）'
+    return
+  fi
+  zw_write_status downloading 95 '正在校验安装包'
+  tmpsha="$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')"
+  if [ "$tmpsha" != "$sha" ]; then
+    rm -f "$tmp"
+    zw_write_status error 0 '安装包校验失败（与官方 SHA256 不符），已清理，请再次点击安装重新下载'
+    return
+  fi
+  ZWEC_TMP="$tmp"
+  ZWEC_NEWDIR="$work/wbx"
+  ZWEC_DEST="/config/workbuddy"
+  ZWEC_BIN="opt/WorkBuddy/workbuddy"
+  ZWEC_PROC="/config/workbuddy/opt/WorkBuddy/workbuddy"
+  ZWEC_VERFILE=""
+  ZWEC_CLEANUP="$tmp $work/wb.url $work/wb-curl.err"
+  zw_deb_extract_commit >/dev/null
+}
+
 run_action() {
   case "$ACTION" in
     status) print_status ;;
     install | update)
       case "$APP" in
         qq) install_qq ;;
+        thunderbird) install_thunderbird ;;
+        workbuddy) install_workbuddy ;;
         chromium) zw_write_status done 100 'Chromium 随镜像就绪' ;;
         custom)
           if zw_is_installed; then zw_write_status done 100 '就绪'; else zw_write_status error 0 '请先在「数据卷」上传并配置自定义应用'; fi ;;

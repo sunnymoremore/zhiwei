@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::RwLock;
 
-const APP_KINDS: [&str; 5] = ["wechat", "chromium", "qq", "custom", "github"];
+const APP_KINDS: [&str; 7] = ["wechat", "chromium", "qq", "custom", "github", "thunderbird", "workbuddy"];
 
 fn iso_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -70,12 +70,14 @@ pub struct AppRecord {
 /// config 按应用 id 隔离。display 所有桌面应用都有；notify/ai/sched 目前只有微信有
 /// 可用的读取+发送链路；link = 微信（取链接）+ Chromium（打开目标）。
 pub fn app_has_feature(kind: &str, feature: &str) -> bool {
-    const FEATURES: [(&str, [&str; 5]); 5] = [
+    const FEATURES: [(&str, [&str; 5]); 7] = [
         ("wechat", ["display", "notify", "ai", "sched", "link"]),
         ("qq", ["display", "link", "", "", ""]),
         ("chromium", ["display", "link", "", "", ""]),
         ("custom", ["display", "", "", "", ""]),
         ("github", ["display", "link", "", "", ""]),
+        ("thunderbird", ["display", "", "", "", ""]),
+        ("workbuddy", ["display", "", "", "", ""]),
     ];
     FEATURES
         .iter()
@@ -441,6 +443,8 @@ fn auto_app_name(kind: &str, apps: &[AppRecord]) -> String {
         "chromium" => "Chromium",
         "qq" => "QQ",
         "github" => "GitHub",
+        "thunderbird" => "Thunderbird",
+        "workbuddy" => "WorkBuddy",
         "custom" => "自定义应用",
         _ => "微信",
     };

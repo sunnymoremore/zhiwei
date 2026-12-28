@@ -10,15 +10,24 @@
 
 zw_normalize_app() {
   case "${1:-wechat}" in
-    wechat | chromium | qq | github | custom) printf '%s' "$1" ;;
+    wechat | chromium | qq | github | thunderbird | workbuddy | custom) printf '%s' "$1" ;;
     *) printf '%s' wechat ;;
   esac
+}
+
+# Thunderbird 二进制路径：Mozilla tar.xz 解出 /config/thunderbird/thunderbird；
+# arm64 走 Debian deb 解出 usr/lib/thunderbird/thunderbird，安装时补顶层软链统一到前者。
+zw_tb_bin() {
+  if [ -x /config/thunderbird/thunderbird ]; then printf '%s' /config/thunderbird/thunderbird;
+  else printf '%s' /config/thunderbird/usr/lib/thunderbird/thunderbird; fi
 }
 
 zw_app_binary() {
   case "$(zw_normalize_app "$1")" in
     chromium | github) printf '%s' /usr/bin/chromium ;;
     qq) printf '%s' /config/qq/opt/QQ/qq ;;
+    thunderbird) zw_tb_bin ;;
+    workbuddy) printf '%s' /config/workbuddy/opt/WorkBuddy/workbuddy ;;
     custom) printf '%s' "${ZW_CUSTOM_BIN:-}" ;;
     *) printf '%s' /config/wechat/opt/wechat/wechat ;;
   esac
@@ -29,6 +38,8 @@ zw_app_display_name() {
     chromium) printf '%s' Chromium ;;
     github) printf '%s' GitHub ;;
     qq) printf '%s' QQ ;;
+    thunderbird) printf '%s' Thunderbird ;;
+    workbuddy) printf '%s' WorkBuddy ;;
     custom) printf '%s' 自定义应用 ;;
     *) printf '%s' 微信 ;;
   esac
@@ -64,6 +75,16 @@ zw_app_launch_cmd() {
       # --no-sandbox / --disable-gpu 与 Chromium 同理；--test-type 抑制 --no-sandbox 警告；
       # --force-device-scale-factor=1 针对同一 DPI 退化问题（新版 Chromium 内核），缺了它会在无 VNC 客户端时黑屏。
       printf '%s' '/config/qq/opt/QQ/qq --no-sandbox --test-type --disable-gpu --password-store=basic --force-device-scale-factor=1'
+      ;;
+    thunderbird)
+      # Thunderbird（Mozilla 官方邮件客户端）：app-ops.sh 下载 tar.xz（amd64）或 Debian deb（arm64）
+      # 解压到数据卷 /config/thunderbird。GTK 应用无需 --no-sandbox；profile 落 HOME=/config（数据卷）持久。
+      printf '%s' "$(zw_tb_bin)"
+      ;;
+    workbuddy)
+      # WorkBuddy（腾讯官方 AI 办公台，Electron）：app-ops.sh 下载官方 deb 解压到 /config/workbuddy。
+      # Electron 参数与 QQ 同一套踩坑收敛。
+      printf '%s' '/config/workbuddy/opt/WorkBuddy/workbuddy --no-sandbox --test-type --disable-gpu --password-store=basic --force-device-scale-factor=1'
       ;;
     custom)
       # 自定义应用的启动命令由面板写入 /config/.zw-app 的 ZW_CUSTOM_LAUNCH。

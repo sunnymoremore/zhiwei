@@ -242,6 +242,8 @@ export const APP_GLYPHS: Record<string, AppGlyph> = {
   chromium: { background: '#4285f4', shape: chromiumGlyph },
   github: { background: '#24292f', shape: githubGlyph },
   qq: { background: '#12b7f5', shape: labelGlyph('QQ', 17) },
+  thunderbird: { background: '#0053a4', shape: labelGlyph('邮', 22) },
+  workbuddy: { background: '#4f6ef7', shape: labelGlyph('W', 24) },
   xiaohongshu: { background: '#ff2442', shape: labelGlyph('书') },
   douyin: { background: '#111111', shape: labelGlyph('抖') },
   bilibili: { background: '#fb7299', shape: labelGlyph('B', 26) },

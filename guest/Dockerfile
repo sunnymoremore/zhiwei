@@ -34,6 +34,10 @@ ARG KASMVNC_SHA256_ARM64=b847429cbcf95736fdd5c3be682eea38cae4d689f012eec9c2d5f22
 ARG SING_BOX_VERSION=1.14.11
 ARG SING_BOX_SHA256_AMD64=4ee312005becc6cdb9315508f42238d2908eac62cde895d2000aa278ec7feeec
 ARG SING_BOX_SHA256_ARM64=ec4d676f4f92b6f75065eb9b8e5ea9a3f4181d0624ba1517b5bebd4409bf4182
+# GitHub 官方 CLI（gh）：烘进镜像供内置 GitHub 应用终端/自动化使用；下载按 SHA256 校验。
+ARG GH_VERSION=2.108.0
+ARG GH_SHA256_AMD64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
+ARG GH_SHA256_ARM64=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
 ARG TARGETARCH
 # 语义化版本由 CI 注入；供 OCI 元数据与"面板版本 API"使用。
 ARG APP_VERSION=dev
@@ -148,6 +152,23 @@ RUN set -eux; \
     install -m 755 "/tmp/sing-box-${SING_BOX_VERSION}-linux-${arch}/sing-box" /usr/local/bin/sing-box; \
     rm -rf "$sb" "/tmp/sing-box-${SING_BOX_VERSION}-linux-${arch}"; \
     sing-box version | grep -q "$SING_BOX_VERSION"
+
+# 第 5 层：烘入 GitHub 官方 CLI（gh）。Go 静态二进制，tar.gz 按 SHA256 校验后仅取 bin/gh。
+RUN set -eux; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      amd64) gsha="${GH_SHA256_AMD64}" ;; \
+      arm64) gsha="${GH_SHA256_ARM64}" ;; \
+      *) echo "不支持的架构：$arch" >&2; exit 1 ;; \
+    esac; \
+    ghtgz="/tmp/gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
+    curl -fsSL --retry 3 -o "$ghtgz" \
+      "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${arch}.tar.gz"; \
+    echo "${gsha}  ${ghtgz}" | sha256sum -c -; \
+    tar -xzf "$ghtgz" -C /tmp "gh_${GH_VERSION}_linux_${arch}/bin/gh"; \
+    install -m 755 "/tmp/gh_${GH_VERSION}_linux_${arch}/bin/gh" /usr/local/bin/gh; \
+    rm -rf "$ghtgz" "/tmp/gh_${GH_VERSION}_linux_${arch}"; \
+    gh --version | grep -q "$GH_VERSION"
 
 # 运行时脚本一次拷入；字体目录在会话 HOME=/config（数据卷）下，由 autostart 启动时创建。
 COPY webview-tune.mjs runtime-tune.mjs wechat-ops.sh app-ops.sh app-catalog.sh ops-common.sh bridge-svc.py tree-probe.py kasm-guard.sh zw-github-proxy-gen.sh zw-github-login.py /zw/

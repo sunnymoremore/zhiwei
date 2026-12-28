@@ -35,13 +35,15 @@ export interface ClipboardHistoryItem {
 }
 
 export type UpdatePhase = 'running' | 'stopped' | 'missing';
-export type AppKind = 'wechat' | 'chromium' | 'qq' | 'custom' | 'github';
+export type AppKind = 'wechat' | 'chromium' | 'qq' | 'custom' | 'github' | 'thunderbird' | 'workbuddy';
 export const APP_KIND_LABELS: Record<AppKind, string> = {
   wechat: '微信',
   chromium: 'Chromium',
   qq: 'QQ',
   custom: '自定义应用',
   github: 'GitHub',
+  thunderbird: 'Thunderbird',
+  workbuddy: 'WorkBuddy',
 };
 
 // App capability list (kept in sync with server core/store.ts): per-app menus are gated by app type.
@@ -54,6 +56,8 @@ export const APP_FEATURES: Record<AppKind, AppFeature[]> = {
   qq: ['display', 'link'],
   chromium: ['display', 'link'],
   github: ['display', 'link'],
+  thunderbird: ['display'],
+  workbuddy: ['display'],
   custom: ['display'],
 };
 export const appHasFeature = (t: AppKind | undefined, f: AppFeature): boolean => APP_FEATURES[t ?? 'wechat'].includes(f);
@@ -72,6 +76,13 @@ export const APP_PRESETS: Record<AppKind, AppPreset> = {
   chromium: { label: 'Chromium', needsInstall: false, enterHint: '浏览器已就绪，直接使用即可', updateLabel: '' },
   qq: { label: 'QQ', needsInstall: true, enterHint: '首次进入请用手机 QQ 扫码登录', updateLabel: '更新 QQ' },
   github: { label: 'GitHub', needsInstall: false, enterHint: '已就绪，打开 GitHub 网页版；可在设置里配置出口与账号', updateLabel: '' },
+  thunderbird: {
+    label: 'Thunderbird',
+    needsInstall: true,
+    enterHint: '首次进入请在 Thunderbird 里添加邮箱账户',
+    updateLabel: '更新 Thunderbird',
+  },
+  workbuddy: { label: 'WorkBuddy', needsInstall: true, enterHint: '首次进入请登录 WorkBuddy（腾讯账号）', updateLabel: '更新 WorkBuddy' },
   custom: { label: '自定义应用', needsInstall: true, enterHint: '', updateLabel: '更新' },
 };
 export const appPreset = (t?: AppKind): AppPreset => APP_PRESETS[t ?? 'wechat'] ?? APP_PRESETS.wechat;
