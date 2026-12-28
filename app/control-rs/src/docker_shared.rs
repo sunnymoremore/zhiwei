@@ -639,13 +639,19 @@ pub fn explicit_network() -> Option<String> {
         .clone()
 }
 pub const INSTANCE_NETWORK: &str = "zhiwei-instances";
-/// 应用容器统一注入的宿主别名：host-gateway 由 dockerd 解析为容器所在网络的网关 IP，
-/// 应用内访问 NAS 本机服务一律写 host.docker.internal（规避宿主 LAN IP 的 hairpin 丢包）。
-pub const HOST_GATEWAY_ALIAS: &str = "host.docker.internal:host-gateway";
-/// 应用专用网络固定子网：host-gateway 别名指向网关 IP，子网漂移会导致别名失效，创建时锁定。
+/// 应用容器统一注入的宿主别名：host.docker.internal → 应用专用网络网关 IP。
+/// 注意不能用 dockerd 的 host-gateway 关键字——它解析到 docker0 默认网桥地址（172.17.0.1），
+/// 从自定义网络容器访问同样被宿主 hairpin 丢包（NAS 实锤）；必须直接写 zhiwei-instances 的网关 IP。
+/// 子网已随 INSTANCE_NET_SUBNET 锁定，两者一致性由单测保证。
+pub const HOST_ALIAS_NAME: &str = "host.docker.internal";
+/// 应用专用网络固定子网：别名指向其网关 IP，子网漂移会导致别名失效，创建时锁定。
 pub const INSTANCE_NET_SUBNET: &str = "192.168.160.0/20";
 /// 应用专用网络固定网关（= INSTANCE_NET_SUBNET 的网关地址，也是 host.docker.internal 的实际落点）。
 pub const INSTANCE_NET_GATEWAY: &str = "192.168.160.1";
+/// extra_hosts 注入项（host:ip 格式）。
+pub fn host_alias_entry() -> String {
+    format!("{HOST_ALIAS_NAME}:{INSTANCE_NET_GATEWAY}")
+}
 
 fn self_id_from_mounts() -> Option<String> {
     if let Ok(m) = std::fs::read_to_string("/proc/self/mountinfo") {
@@ -1046,12 +1052,13 @@ mod docker_host_tests {
         assert_eq!(parse_docker_host("  tcp://guard:2375  "), DockerEndpoint::Http("guard:2375".into()));
     }
     #[test]
-    fn host_gateway_alias_and_fixed_subnet() {
-        use super::{HOST_GATEWAY_ALIAS, INSTANCE_NET_GATEWAY, INSTANCE_NET_SUBNET};
-        // 别名必须是 Docker extra_hosts 的 host:特殊值 格式，dockerd 用 host-gateway 关键字解析
-        let (name, target) = HOST_GATEWAY_ALIAS.split_once(':').expect("alias must be host:value");
+    fn host_alias_and_fixed_subnet() {
+        use super::{host_alias_entry, INSTANCE_NET_GATEWAY, INSTANCE_NET_SUBNET};
+        // 别名必须是 host:ip 格式且指向应用专用网络网关（host-gateway 关键字会解析到 docker0，hairpin 丢包不可用）
+        let entry = host_alias_entry();
+        let (name, target) = entry.split_once(':').expect("alias must be host:ip");
         assert_eq!(name, "host.docker.internal");
-        assert_eq!(target, "host-gateway");
+        assert_eq!(target, INSTANCE_NET_GATEWAY);
         // 固定子网与网关必须配套，且网关恰为子网内首个地址（别名实际落点）
         let (base, bits) = INSTANCE_NET_SUBNET.split_once('/').expect("subnet must be cidr");
         assert_eq!(bits, "20");

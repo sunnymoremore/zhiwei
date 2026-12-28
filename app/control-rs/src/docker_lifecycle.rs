@@ -100,7 +100,7 @@ async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), Strin
         network_mode: net.clone(),
         // 统一注入宿主别名：应用内访问 NAS 本机服务一律写 host.docker.internal（经 docker 网关 IP，
         // 规避宿主 LAN IP 的 hairpin 丢包；host-gateway 由 dockerd 解析为该容器网络的网关地址）。
-        extra_hosts: Some(vec![crate::docker_shared::HOST_GATEWAY_ALIAS.into()]),
+        extra_hosts: Some(vec![crate::docker_shared::host_alias_entry()]),
         security_opt: Some(vec!["seccomp=unconfined".into()]),
         shm_size: Some(SHM_SIZE),
         restart_policy: Some(bollard::models::RestartPolicy {
