@@ -9,10 +9,14 @@ import { IcShield, IcChevronRight, IcPlus } from '../glyphs';
 import { GridName, StateWord, PenMark } from '../widgets';
 import { Icon } from './icons';
 import { appStatusOf } from './appStatus';
+import { filterAppInstances, useAppFilter } from './appFilter';
+import { AppFilterSelect } from './AppFilterSelect';
 
 export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => void; onChangePassword: () => void }) {
   const { user } = useAuth();
   const { instances, loaded } = useInstances();
+  const [filterMode] = useAppFilter();
+  const visibleInstances = filterAppInstances(instances, filterMode);
   const nav = useNavigate();
   const isAdmin = user?.role === 'admin';
   const isViewer = user?.role === 'viewer';
@@ -68,18 +72,21 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
 
         <div className="section-row">
           <h2 className="section-title">我的应用</h2>
-          {isAdmin && (
-            <span className="section-row-actions">
-              <button type="button" className="btn-text btn-text-icon" onClick={() => nav('/admin?create=app')}>
-                <IcPlus size={16} />
-                新建应用
-              </button>
-              <button type="button" className="btn-text btn-text-icon" onClick={() => nav('/admin')}>
-                系统管理
-                <IcChevronRight size={16} />
-              </button>
-            </span>
-          )}
+          <span className="section-row-actions">
+            <AppFilterSelect className="home-filter-select" />
+            {isAdmin && (
+              <>
+                <button type="button" className="btn-text btn-text-icon" onClick={() => nav('/admin?create=app')}>
+                  <IcPlus size={16} />
+                  新建应用
+                </button>
+                <button type="button" className="btn-text btn-text-icon" onClick={() => nav('/admin')}>
+                  系统管理
+                  <IcChevronRight size={16} />
+                </button>
+              </>
+            )}
+          </span>
         </div>
 
         {loaded && instances.length === 0 ? (
@@ -95,9 +102,14 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
               </button>
             )}
           </div>
+        ) : loaded && visibleInstances.length === 0 ? (
+          <div className="empty-state">
+            <div className="empty-title">当前筛选下没有应用</div>
+            <div className="empty-sub">共 {instances.length} 个应用被筛选隐藏，可切换筛选口径查看。</div>
+          </div>
         ) : (
           <div className="inst-grid" role="group" aria-label="我的应用">
-            {instances.map((inst) => (
+            {visibleInstances.map((inst) => (
               <HomeEntry key={inst.id} inst={inst} isAdmin={isAdmin} isViewer={isViewer} />
             ))}
           </div>
