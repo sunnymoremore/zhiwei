@@ -70,7 +70,10 @@ export async function sendRawFile(url: string, file: Blob, onProgress?: SharePro
         else reject(new Error('上传结果未知（收到的不是面板的响应），请刷新页面后检查'));
         return;
       }
-      reject(new Error(data?.error || shareHttpError(xhr.status)));
+      const err = new Error(data?.error || shareHttpError(xhr.status)) as Error & { status?: number; data?: any };
+      err.status = xhr.status;
+      err.data = data;
+      reject(err);
     };
     xhr.onerror = () => reject(new Error('上传失败：连接中断（网络断开，或反向代理限制了上传大小 / 时长）'));
     xhr.onabort = () => reject(new Error('上传已取消'));

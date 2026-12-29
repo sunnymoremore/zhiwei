@@ -16,6 +16,7 @@ interface Props {
 }
 
 type SaveState = '' | 'saving' | 'saved' | 'conflict' | 'fail';
+type ConflictCurrent = { mtime?: number; size?: number } | null;
 
 export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose }: Props) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -29,18 +30,22 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
   const fpRef = useRef<{ mtime: number; size: number } | null>(null);
   const forceRef = useRef(false);
   const dirtyRef = useRef(false);
+  const lastExportRef = useRef<Blob | null>(null);
   const handshakeTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendOpenRef = useRef<() => void>(() => {});
+  const [reloadKey, setReloadKey] = useState(0);
   const [phase, setPhase] = useState<'load' | 'editor' | 'error'>('load');
   const [error, setError] = useState('');
   const [saveState, setSaveState] = useState<SaveState>('');
   const [conflictHint, setConflictHint] = useState('');
+  const [conflictCurrent, setConflictCurrent] = useState<ConflictCurrent>(null);
 
   /** 把编辑器导出的文件写回面板（expect 指纹冲突保护；force 时跳过校验）。 */
   const writeBack = useCallback(
     async (file: Blob) => {
+      lastExportRef.current = file;
       const force = forceRef.current;
       forceRef.current = false;
       setSaveState('saving');
@@ -52,12 +57,16 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
         }
         setSaveState('saved');
         setConflictHint('');
+        setConflictCurrent(null);
         dirtyRef.current = false;
-      } catch (e) {
+      } catch (e: any) {
         const msg = e instanceof Error ? e.message : String(e);
-        if (/409|冲突/.test(msg)) {
+        // sendRawFile 把 HTTP 409 挂到 err.status；文案含「其他端修改 / 强制覆盖」也视为冲突
+        // （旧实现只匹配 /409|冲突/，而后端中文提示不含这两个词，导致冲突被误判成普通保存失败、强制覆盖按钮不显示）。
+        if (e?.status === 409 || /其他端修改|409|冲突|强制覆盖/.test(msg)) {
           setSaveState('conflict');
           setConflictHint(msg);
+          setConflictCurrent(e?.data?.current ?? null);
         } else {
           setSaveState('fail');
           setConflictHint(msg);
@@ -77,7 +86,53 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
     idleTimer.current = setTimeout(save, 8000);
   }, [save]);
 
-  // 拉取指纹与文件字节
+  /** 重新加载服务端最新版本：重建 iframe 并重新拉指纹与字节，丢弃本次未写回的编辑。 */
+  const reloadLatest = useCallback(() => {
+    if (idleTimer.current) clearTimeout(idleTimer.current);
+    readyRef.current = false;
+    openedSentRef.current = false;
+    openAttemptsRef.current = 0;
+    pendingRef.current = null;
+    dirtyRef.current = false;
+    lastExportRef.current = null;
+    forceRef.current = false;
+    setConflictHint('');
+    setConflictCurrent(null);
+    setSaveState('');
+    setPhase('load');
+    setReloadKey((k) => k + 1);
+  }, []);
+
+  /** 冲突时把当前编辑另存为新文件，既保住我的修改也不覆盖服务端最新版本。 */
+  const saveAsCopy = useCallback(async () => {
+    const file = lastExportRef.current;
+    if (!file) return;
+    const dot = name.lastIndexOf('.');
+    const base = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : '';
+    const stamp = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+    const copyName = `${base}（冲突副本 ${stamp}）${ext}`;
+    setSaveState('saving');
+    try {
+      const r = await api.saveTextFile(id, copyName, file, scope);
+      if (r && typeof r === 'object' && 'fingerprint' in r) {
+        const f = (r as { fingerprint?: { mtime: number; size: number } | null }).fingerprint;
+        if (f) fpRef.current = { mtime: f.mtime, size: f.size };
+      } else if (conflictCurrent?.mtime && conflictCurrent?.size) {
+        // 编辑器仍指向原文件，把指纹对齐到服务端当前版本，避免后续自动保存反复冲突
+        fpRef.current = { mtime: conflictCurrent.mtime, size: conflictCurrent.size };
+      }
+      setSaveState('saved');
+      setConflictHint(`本次编辑已另存为「${copyName}」，未覆盖服务端文件`);
+      setConflictCurrent(null);
+      dirtyRef.current = false;
+    } catch (e: any) {
+      setSaveState('fail');
+      setConflictHint(e instanceof Error ? e.message : String(e));
+    }
+  }, [id, name, scope, conflictCurrent]);
+
+  // 拉取指纹与文件字节（reloadKey 变化时重跑）
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -105,7 +160,7 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
     return () => {
       alive = false;
     };
-  }, [id, name, scope, url]);
+  }, [id, name, scope, url, reloadKey]);
 
   // 编辑器消息协议
   useEffect(() => {
@@ -204,6 +259,15 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
     );
   }
 
+  const serverInfo =
+    conflictCurrent && typeof conflictCurrent.mtime === 'number'
+      ? `（服务端当前版本：${new Date(conflictCurrent.mtime * 1000).toLocaleString('zh-CN')}，${conflictCurrent.size ?? '?'} 字节）`
+      : '';
+  const conflictTip =
+    '「其他端」可能是同一文件的另一标签页、微信/NAS 文件管理/SMB 直接改写，或另一台设备。' +
+    'xlsx/docx 为二进制格式，无法自动逐格比对差异：建议先「另存为副本」保住本次修改，' +
+    '再决定「重新加载最新版本」或「强制覆盖」（覆盖前会自动备份服务端当前版本，可在文件历史中恢复）。';
+
   return (
     <div className="office-embed-wrap">
       <div className="office-embed-bar">
@@ -213,20 +277,46 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
         <span className={`muted small${saveState === 'fail' || saveState === 'conflict' ? ' danger-text' : ''}`}>
           {phase === 'load' && !saveState && '正在打开文件…（首次使用需加载编辑器引擎，弱网较慢请耐心等待）'}
           {saveState === 'saving' && '保存中…'}
-          {saveState === 'saved' && '已保存'}
-          {saveState === 'conflict' && `冲突：${conflictHint}`}
+          {saveState === 'saved' && conflictHint}
+          {saveState === 'saved' && !conflictHint && '已保存'}
+          {saveState === 'conflict' && `冲突：${conflictHint}${serverInfo}`}
           {saveState === 'fail' && `保存失败：${conflictHint}`}
         </span>
         {saveState === 'conflict' && (
+          <>
+            <button type="button" className="btn small" onClick={reloadLatest} title="丢弃本次修改，加载服务端最新版本">
+              重新加载
+            </button>
+            <button
+              type="button"
+              className="btn small"
+              disabled={!lastExportRef.current}
+              onClick={() => void saveAsCopy()}
+              title="把本次编辑另存为新文件，不覆盖服务端当前版本"
+            >
+              另存为副本
+            </button>
+            <button
+              type="button"
+              className="btn small btn-primary"
+              onClick={() => {
+                forceRef.current = true;
+                save();
+              }}
+              title="用本次编辑覆盖服务端当前版本（覆盖前会自动备份）"
+            >
+              强制覆盖
+            </button>
+          </>
+        )}
+        {saveState === 'fail' && (
           <button
             type="button"
             className="btn small"
-            onClick={() => {
-              forceRef.current = true;
-              save();
-            }}
+            disabled={!lastExportRef.current}
+            onClick={() => lastExportRef.current && void writeBack(lastExportRef.current)}
           >
-            强制覆盖
+            重试保存
           </button>
         )}
         {onClose && (
@@ -235,8 +325,20 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
           </button>
         )}
       </div>
+      {saveState === 'conflict' && (
+        <div className="muted small" style={{ padding: '4px 12px', lineHeight: 1.5 }}>
+          {conflictTip}
+        </div>
+      )}
       {phase !== 'editor' && <div className="center-screen muted small">{phase === 'load' ? '正在打开文档…' : ''}</div>}
-      <iframe ref={iframeRef} src={EDITOR_IFRAME_SRC} title={`编辑 ${name}`} className="office-embed-frame" allow="clipboard-write" />
+      <iframe
+        key={reloadKey}
+        ref={iframeRef}
+        src={EDITOR_IFRAME_SRC}
+        title={`编辑 ${name}`}
+        className="office-embed-frame"
+        allow="clipboard-write"
+      />
     </div>
   );
 }

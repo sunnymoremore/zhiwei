@@ -279,13 +279,85 @@ async fn run_install(job_id: &str) -> Result<(), String> {
     if !editor_installed() {
         return Err("解包完成但 editor.html 缺失（镜像结构变化？）".into());
     }
+    // 3.5) 补丁：embed 模式下把编辑器左上角「保存」按钮从 showSaveFilePicker（客户端地址选择器）
+    //       改为 document:saved 回传面板写回 zhiwei/NAS（见 patch_embed_save）。
+    patch_embed_save(&dest);
     set_job(job_id, "done", &format!("安装完成（{count} 个文件）"), None);
     Ok(())
+}
+
+/// 上游 ranuts/document 的 embed 模式只接管了 postMessage 的 document:save 命令，
+/// 编辑器左上角自带「保存」按钮仍走本地保存处理器（ue → showSaveFilePicker），
+/// 会弹出客户端（浏览器所在电脑）的地址选择器而不是写回 zhiwei。
+/// 这里对入口包做幂等字符串补丁：embed 模式下直接把导出的 File 以 document:saved 发回父页面，
+/// 返回 'written' 让编辑器标记已保存。上游镜像若改版导致匹配不到，安全跳过不阻断安装。
+fn patch_embed_save(root: &std::path::Path) {
+    const OLD: &str = "function rn(){le(),e(async e=>{let t=s();if(!t)return`unavailable`;let n=w()?.fileName||e.name;return ue(t,e,`Document`,{rememberTarget:ce(n)===ce(e.name)})}),";
+    const NEW: &str = "function rn(){le(),e(async e=>{if(z){B(`document:saved`,{file:e,fileName:e.name,mimeType:e.type,size:e.size,dirty:E()});return`written`}let t=s();if(!t)return`unavailable`;let n=w()?.fileName||e.name;return ue(t,e,`Document`,{rememberTarget:ce(n)===ce(e.name)})}),";
+    let assets = root.join("assets");
+    let entries = match std::fs::read_dir(&assets) {
+        Ok(e) => e,
+        Err(_) => return,
+    };
+    let mut patched_name: Option<String> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = match path.file_name().and_then(|s| s.to_str()) {
+            Some(n) => n,
+            None => continue,
+        };
+        if !(name.starts_with("editor-") && name.ends_with(".js")) {
+            continue;
+        }
+        patched_name = Some(name.to_string());
+        let Ok(src) = std::fs::read_to_string(&path) else { continue };
+        if src.contains("if(z){B(`document:saved`") {
+            break; // 已打过补丁（幂等）
+        }
+        if src.contains(OLD) {
+            let patched = src.replacen(OLD, NEW, 1);
+            if std::fs::write(&path, patched).is_ok() {
+                crate::journal::append_panel("INFO", "[office-editor] 已补丁 embed 模式保存按钮：回传面板而非客户端地址选择器");
+            }
+            break;
+        }
+        crate::journal::append_panel("WARN", "[office-editor] 未匹配到上游保存处理器，embed 保存按钮补丁已跳过（镜像可能升级）");
+        return;
+    }
+    // 静态 JS 走 30 天长缓存；入口 HTML 带 no-cache，给 script src 加版本参数即可让浏览器拉取补丁后的 JS。
+    if let (Some(name), Ok(src)) = (patched_name, std::fs::read_to_string(root.join("editor.html"))) {
+        let old = format!("src=\"./assets/{name}\"");
+        let new = format!("src=\"./assets/{name}?v=zw-save\"");
+        if src.contains(&old) {
+            let _ = std::fs::write(root.join("editor.html"), src.replacen(&old, &new, 1));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patch_embed_save_rewrites_local_save_handler() {
+        let dir = std::env::temp_dir().join(format!("zw-editor-patch-test-{}", std::process::id()));
+        let assets = dir.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+        let js = assets.join("editor-test.js");
+        std::fs::write(
+            &js,
+            "var x=1;function rn(){le(),e(async e=>{let t=s();if(!t)return`unavailable`;let n=w()?.fileName||e.name;return ue(t,e,`Document`,{rememberTarget:ce(n)===ce(e.name)})}),y()}",
+        )
+        .unwrap();
+        patch_embed_save(&dir);
+        let out = std::fs::read_to_string(&js).unwrap();
+        assert!(out.contains("if(z){B(`document:saved`"));
+        assert_eq!(out.matches("if(z){B(`document:saved`").count(), 1);
+        // 幂等：再跑一次不产生二次替换
+        patch_embed_save(&dir);
+        assert_eq!(std::fs::read_to_string(&js).unwrap(), out);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn editor_installed_missing_by_default_in_tests() {

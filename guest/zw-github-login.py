@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码 / 登录态探测 / 切号登出（仅容器回环 CDP，stdin 传入凭据）。
+"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码 / 登录态探测 / 原生多账号切换（仅容器回环 CDP，stdin 传入凭据）。
 
 契约：stdin 为 JSON
   {"action": "fill"|"probe"|"open-login", "username": "...", "password": "...", "submit": false|true,
-   "otp": "123456"|"", "logoutFirst": false|true, "port": 9222}
-  action 缺省 = "fill"（填账号密码）；"probe" 探测 GitHub 页面登录态；"open-login" 打开 github.com/login。
-  logoutFirst=true：多账号切换——先把当前 GitHub 会话登出（github.com/logout 点确认）再进登录页，
-  随后按 username/password 正常填入；otp 提交（otp_only）时忽略 logoutFirst，不打断验证流程。
+   "otp": "123456"|"", "switchAccount": false|true, "port": 9222}
+  action 缺省 = "fill"（填账号密码）；"probe" 探测 GitHub 页面登录态；"open-login" 打开登录页。
+  switchAccount=true：走 GitHub 原生多账号机制——优先头像菜单里的账号切换器免密切换已存会话；
+  目标账号尚未在浏览器登录时，导航 /login?add_account=1 填表登录并保留现有会话，绝不调用 github.com/logout。
+  otp 提交（otp_only）时忽略 switchAccount，不打断验证流程。
 stdout 为 JSON {"ok": bool, "needsOtp": bool?, "detail": "..."}。
 submit=true 时若页面跳到 GitHub 双因子验证（Google Authenticator / TOTP），
 带 otp 则自动填入并提交；不带 otp 则返回 needsOtp=true 让前端弹框要求手动输入。
@@ -24,6 +25,8 @@ import urllib.parse
 import urllib.request
 
 OTP_SELECTOR = 'input[name="app_otp"], #app_otp, input[name="otp"], input[autocomplete="one-time-code"]'
+# GitHub 原生「添加/切换账号」入口：显示登录表单且保留现有会话（普通 /login 在已登录态会直接重定向首页）
+ADD_ACCOUNT_URL = "https://github.com/login?add_account=1&return_to=https%3A%2F%2Fgithub.com%2F"
 
 
 def emit(obj, code=0):
@@ -175,19 +178,50 @@ LOGIN_STATE_JS = """(() => {
            loginPage: /\\/(login|session)(\\/|$)|two-factor/.test(location.href) };
 })()"""
 
-# 登出确认页（GET github.com/logout）：点表单里的 Sign out 提交 POST /logout。
-LOGOUT_CLICK_JS = """(() => {
-  const form = document.querySelector('form[action="/logout"]');
-  if (!form) return { ok: false, detail: '未找到登出确认表单', url: location.href };
-  const btn = form.querySelector('button[type="submit"], button, input[type="submit"]');
-  if (!btn) return { ok: false, detail: '未找到登出按钮', url: location.href };
-  btn.click();
-  return { ok: true, url: location.href };
+# GitHub 原生账号切换：点头像菜单 → 点「Switch account」→ 在弹层里找目标账号并点击。
+# 全程不登出当前会话；命中即免密切换，未命中由调用方回退到 /login?add_account=1 填表。
+SWITCH_ACCOUNT_JS = """(async () => {
+  const target = __TARGET__.toLowerCase();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const avatar = document.querySelector('button[data-login][aria-haspopup="menu"]');
+  if (!avatar) return { ok: false, reason: 'no-avatar' };
+  avatar.click();
+  let switcher = null;
+  for (let i = 0; i < 12; i++) {
+    await sleep(150);
+    switcher = document.querySelector('[data-telemetry-action="global.user_menu.open_account_switcher"]');
+    if (switcher) break;
+  }
+  if (!switcher) return { ok: false, reason: 'no-switcher' };
+  switcher.click();
+  for (let i = 0; i < 16; i++) {
+    await sleep(150);
+    const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button, a'));
+    const visible = items.filter((el) => el.offsetParent !== null);
+    // 优先按 data-login 精确匹配（GitHub 切换器项常带该属性）
+    let hit = visible.find((el) => (el.getAttribute('data-login') || '').toLowerCase() === target);
+    if (!hit) {
+      hit = visible.find((el) => {
+        const t = (el.textContent || '').trim().toLowerCase();
+        return (t === target || t.startsWith(target + ' ') || t.includes('@' + target)) &&
+          !/sign out|logout|profile|settings|switch account/i.test(t);
+      });
+    }
+    if (hit) {
+      hit.click();
+      return { ok: true, clicked: (hit.textContent || '').trim().slice(0, 80) };
+    }
+  }
+  return { ok: false, reason: 'target-not-in-switcher' };
 })()"""
 
 
 def js_literal(s):
     return json.dumps(s, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def build_switch_js(username):
+    return SWITCH_ACCOUNT_JS.replace("__TARGET__", js_literal(username))
 
 
 def build_js(username, password, submit, otp_selector):
@@ -212,7 +246,7 @@ def build_js(username, password, submit, otp_selector):
   setVal(u, {u});
   setVal(p, {p});
   if ({s}) {{
-    const form = document.querySelector('form[action="/session"]') || u.form;
+    const form = document.querySelector('form[action*="/session"]') || u.form;
     if (!form) return {{ ok: false, detail: '未找到登录表单，已填入账号密码，请手动点 Sign in' }};
     if (typeof form.requestSubmit === 'function') form.requestSubmit();
     else form.submit();
@@ -267,13 +301,17 @@ def main():
                 state["hasGithubTab"] = True
                 state["ok"] = True
                 emit(state)
-            # open-login：有 GitHub 标签就原地把当前标签导航到登录页；没有则新开一个标签。
+            # open-login：已登录时走 add_account=1（普通 /login 会重定向首页），否则普通登录页
+            login_url = "https://github.com/login"
             if tab:
                 cdp = CdpClient(tab["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
-                cdp.navigate("https://github.com/login")
+                st = cdp.evaluate(LOGIN_STATE_JS)
+                if st.get("loggedIn"):
+                    login_url = ADD_ACCOUNT_URL
+                cdp.navigate(login_url)
             else:
                 req = urllib.request.Request(
-                    f"http://127.0.0.1:{port}/json/new?https://github.com/login", method="PUT")
+                    f"http://127.0.0.1:{port}/json/new?{urllib.parse.quote(login_url, safe='')}", method="PUT")
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 with opener.open(req, timeout=5) as r:
                     r.read()
@@ -288,9 +326,10 @@ def main():
     otp_only = bool(otp) and not username and not password
     if not otp_only and (not username or not password):
         emit({"ok": False, "detail": "该账号未保存密码，请先在 GitHub 设置里填写账号密码"}, 1)
-    # —— 多账号切换：先把当前 GitHub 会话登出再进登录页（otp 提交不走这里） ——
-    logout_first = bool(data.get("logoutFirst")) and not otp_only
-    if logout_first:
+
+    # —— 多账号切换：优先 GitHub 头像菜单账号切换器；未命中则 add_account=1 填表（保留当前会话，绝不登出）——
+    switch_account = (bool(data.get("switchAccount")) or bool(data.get("logoutFirst"))) and not otp_only
+    if switch_account:
         try:
             t0 = http_json(port, "/json/list")
             tab0 = find_github_tab(t0)
@@ -298,14 +337,17 @@ def main():
                 c0 = CdpClient(tab0["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
                 st = c0.evaluate(LOGIN_STATE_JS)
                 if st.get("loggedIn"):
-                    c0.navigate("https://github.com/logout")
+                    sw = c0.evaluate(build_switch_js(username))
+                    if sw.get("ok"):
+                        time.sleep(1.5)
+                        st2 = c0.evaluate(LOGIN_STATE_JS)
+                        if (st2.get("user") or "").lower() == username.lower():
+                            emit({"ok": True, "detail": f"已通过 GitHub 账号切换器免密切换到 {username}"})
+                    # 目标账号不在浏览器已存会话中：原生 add_account=1 保留当前会话并显示登录表单
+                    c0.navigate(ADD_ACCOUNT_URL)
                     time.sleep(1.2)
-                    c0.evaluate(LOGOUT_CLICK_JS)
-                    time.sleep(1.2)
-                    c0.navigate("https://github.com/login")
-                    time.sleep(0.8)
         except Exception:
-            # 登出链路失败不阻断：继续走登录流程，页面若仍在会话中会自然显示已登录
+            # 切换链路异常不阻断：继续走登录表单流程
             pass
     try:
         targets = http_json(port, "/json/list")

@@ -156,7 +156,8 @@ pub async fn account_login(
     check_github_app(&s, &id)?;
     let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
     // 先探测登录态：页面已登录就不重复填账号密码（2FA 验证码提交除外，避免打断验证流程）。
-    // force=true（多账号切换）例外：已登录也继续，guest 脚本会先登出当前会话再用选中账号登录。
+    // force=true（多账号切换）例外：已登录也继续，guest 脚本走 GitHub 原生多账号机制
+    // （优先头像菜单账号切换器免密切换，否则 /login?add_account=1 填表，绝不强制登出当前会话）。
     let otp_only = body.get("otp").and_then(|v| v.as_str()).map(|v| !v.trim().is_empty()).unwrap_or(false);
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     if !otp_only {
@@ -172,7 +173,7 @@ pub async fn account_login(
                     "detail": format!("该页面已登录 {}，无需重复登录", user),
                 }))));
             }
-            crate::journal::append_panel("INFO", &format!("[github] 应用 {} 已登录 {}，按切号请求先登出再登录", id, user));
+            crate::journal::append_panel("INFO", &format!("[github] 应用 {} 已登录 {}，按切号请求走 GitHub 原生账号切换", id, user));
         }
     }
     let acc = s.github.account_secret(&id, &aid).ok_or_else(|| ApiError::NotFound("账号不存在".into()))?;
@@ -196,7 +197,7 @@ pub async fn account_login(
             otp = crate::github_config::totp_code(secret, chrono::Utc::now().timestamp()).unwrap_or_default();
         }
     }
-    let payload = json!({ "username": username, "password": password, "submit": submit, "otp": otp, "logoutFirst": force }).to_string();
+    let payload = json!({ "username": username, "password": password, "submit": submit, "otp": otp, "switchAccount": force }).to_string();
     let out = crate::docker_shared::exec_capture_stdin(
         &inst.container_name,
         &["python3", "/zw/zw-github-login.py"],

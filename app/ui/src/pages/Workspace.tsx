@@ -1415,7 +1415,7 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
             {/* GitHub 应用：管理员在顶栏一键登录（填账号密码 / 2FA 自动 / 打开登录页） */}
             {isGithubApp && isAdmin && id && (
               <Suspense fallback={null}>
-                <GithubQuickLogin id={id} toast={toast} onOpenSettings={() => openSettingsTab('github')} />
+                <GithubQuickLogin id={id} toast={toast} />
               </Suspense>
             )}
             {isAdmin && functionalTabs.length > 0 && (

@@ -1,7 +1,8 @@
 // GitHub 应用顶部工具栏「一键登录」：多账号管理 + 按账号一键填入/一键提交/一键切换。
 // 密码与可选 2FA 密钥只在服务端 0600 保存，经 stdin 送进 guest 的 CDP 脚本；前端只拿到操作结果，不接触明文。
-// 账号可在下拉卡片里直接添加（也可去 GitHub 设置页管理）；已登录其他账号时提供「切换到此账号」——
-// 服务端先把当前 GitHub 会话登出（github.com/logout 点确认）再用选中账号登录（GitHub 一个浏览器会话只保持一个登录态）。
+// 账号可在下拉卡片里直接添加；已登录其他账号时提供「切换到此账号」——
+// 走 GitHub 原生多账号机制：优先用头像菜单里的账号切换器免密切换已存会话，
+// 若目标账号尚未在浏览器登录，则打开 /login?add_account=1 表单填入（保留现有会话，绝不强制登出）。
 // 若页面进入双因子验证且账号未保存 TOTP 密钥，弹框要求手动输入 Google Authenticator 的 6 位码。
 // 打开面板自动探测 GitHub 页面登录态（已登录显示用户名），未登录时可直接打开登录页；一键登录前服务端也会先探测，已登录则不重复填入。
 // 入口形态：应用顶部工具栏按钮 + 下拉卡片（v1.3.0 反馈：悬浮球拖动坐标基于视口而定位父级是桌面画布，
@@ -12,7 +13,7 @@ import { api, type GithubPublicAccount } from '../../client';
 type Toast = (msg: string, kind?: 'ok' | 'error' | 'info') => void;
 type LoginState = { ok: boolean; loggedIn: boolean; user?: string } | null;
 
-export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; toast: Toast; onOpenSettings: () => void }) {
+export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<GithubPublicAccount[] | null>(null);
   const [aid, setAid] = useState('');
@@ -21,7 +22,7 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
   const [otp, setOtp] = useState('');
   const [loginState, setLoginState] = useState<LoginState>(null);
   const [openingLogin, setOpeningLogin] = useState(false);
-  // 多账号：下拉卡片内直接添加账号 + 已登录时一键切换（自动登出当前会话再用选中账号登录）
+  // 多账号：下拉卡片内直接添加账号 + 已登录时一键切换（走 GitHub 原生账号切换器 / add_account=1，不登出当前会话）
   const [addMode, setAddMode] = useState(false);
   const [nu, setNu] = useState('');
   const [np, setNp] = useState('');
@@ -182,7 +183,7 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
               ) : (
                 <div className="muted small">
                   {loginState?.ok && loginState.loggedIn
-                    ? `已登录 ${loginState.user || 'GitHub 账号'}；选择其他账号可一键切换（会先自动登出当前账号）。`
+                    ? `已登录 ${loginState.user || 'GitHub 账号'}；选择其他账号可一键切换（保留 GitHub 已存会话，无需登出）。`
                     : '选择账号后自动填入 GitHub 登录页（未登录可点上方「打开登录页」）：'}
                 </div>
               )}
@@ -206,7 +207,7 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
                   ))}
                 </select>
               )}
-              {/* 已登录且选中的是另一个账号：一键切换（后端先登出当前会话再登录） */}
+              {/* 已登录且选中的是另一个账号：走 GitHub 原生账号切换（不登出当前会话） */}
               {accounts.length > 0 && loginState?.ok && loginState.loggedIn && needOtp === false && (
                 (accounts.find((a) => a.id === aid)?.username || '').toLowerCase() !==
                 (loginState.user || '').toLowerCase() ? (
@@ -216,7 +217,7 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
                     disabled={busy}
                     onClick={() => void run(true, undefined, true)}
                   >
-                    {busy ? '切换中…' : '切换到此账号（自动登出）'}
+                    {busy ? '切换中…' : '切换到此账号'}
                   </button>
                 ) : null
               )}
@@ -329,9 +330,6 @@ export function GithubQuickLogin({ id, toast, onOpenSettings }: { id: string; to
                     }}
                   >
                     ＋ 添加账号
-                  </button>
-                  <button type="button" className="btn-text" onClick={onOpenSettings}>
-                    GitHub 设置
                   </button>
                 </div>
               )}

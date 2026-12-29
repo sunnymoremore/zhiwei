@@ -265,7 +265,7 @@ fn parse_find_output(out: &str) -> Vec<TransferFile> {
             let name = parts.next()?.to_string();
             let size = parts.next().unwrap_or("0").parse().unwrap_or(0);
             let mtime_f = parts.next().unwrap_or("0").parse::<f64>().unwrap_or(0.0);
-            Some(TransferFile { name, size, mtime: mtime_f.round() as i64 })
+            Some(TransferFile { name, size, mtime: mtime_f.floor() as i64 })
         })
         .collect();
     // mtime 降序，其次按名字（对齐 sort：b.mtime - a.mtime || a.name.localeCompare）
@@ -457,7 +457,9 @@ fn backup_file_path(scope: &str, name: &str, ts: i64) -> Result<String, String> 
     Ok(format!("{}/{name}.bak-{ts}", backup_scope_dir(scope)?))
 }
 
-/// 当前文件指纹（stat 整数秒 mtime + size，与列表 %T@ 四舍五入口径一致）。
+/// 当前文件指纹（stat 整数秒 mtime + size，与列表 %T@ 截断取整口径完全一致）。
+/// 注意：列表解析用 floor 而非 round——若列表 round、此处 %Y 截断，mtime 小数 >=0.5 的文件
+/// 每次打开编辑都会带上比实际大 1 秒的 expect_mtime，保存必然误报 409「其他端修改」。
 pub async fn file_fingerprint(container: &str, scope: &str, name: &str) -> Option<FileFingerprint> {
     if !safe_name(name) {
         return None;
@@ -558,6 +560,17 @@ mod tests {
         assert!(!base.contains('/'), "tar 项名必须无路径分隔: {base}");
         assert!(base.starts_with("part-"));
         assert_eq!(stage, format!("/tmp/{base}"));
+    }
+
+    #[test]
+    fn list_mtime_floor_matches_stat_y_fingerprint() {
+        // %T@ 小数 >= 0.5 时若用 round，列表 mtime 会比 stat %Y（整秒截断）大 1 秒，
+        // 前端打开编辑后首次保存必然 409 假冲突「文件已被其他端修改」。
+        let list = super::parse_find_output("a.xlsx\t1234\t1735500000.75\n");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "a.xlsx");
+        assert_eq!(list[0].size, 1234);
+        assert_eq!(list[0].mtime, 1735500000);
     }
 
     #[test]
