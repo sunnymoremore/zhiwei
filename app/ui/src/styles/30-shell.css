@@ -478,6 +478,14 @@
   padding: 6px 2px;
   margin: -6px 0;
 }
+/* [v1.3.0 fix] 一键登录下拉卡片(.gh-login-card)从 52px 工具栏向下伸出约 340px，
+   会被这里的 overflow-x:auto 裁剪（overflow-x 非 visible 时另一轴也被强制成 auto），
+   表现为「点一键登录没反应」——卡片其实渲染了但被画布 iframe 盖住的裁剪区吞掉。
+   展开时放开裁剪：卡片完整浮在画布上；收起后按钮排布恢复横向滑动行为。 */
+.ws-actions:has(.gh-login-card) {
+  overflow: visible;
+  overscroll-behavior-x: auto;
+}
 .ws-actions::-webkit-scrollbar {
   display: none;
 }
@@ -679,6 +687,8 @@
   position: relative;
   display: flex;
   align-items: center;
+  /* 保险：压过画布(.iv-stage, z auto)，下拉卡片随父级 stacking context 浮在 iframe 之上 */
+  z-index: 5;
 }
 .gh-login-card {
   position: absolute;
