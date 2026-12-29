@@ -187,7 +187,11 @@ export function InstanceAdminCard({
                 可升级
               </span>
             )}
-            {!createFailed && <span>可访问 {userCount} 人</span>}
+            {!createFailed && (
+              <span title="系统管理员默认可访问全部应用；此处仅统计显式授权的子账户">
+                {userCount > 0 ? `管理员 + ${userCount} 人` : '仅管理员'}
+              </span>
+            )}
           </div>
           <p className={'app-card-note' + (createFailed && !acting ? ' is-fail' : '')}>{sub}</p>
           {createFailed && !acting && prov?.hint && <p className="app-card-hint">{prov.hint}</p>}

@@ -327,6 +327,9 @@ relaunch_loop() {
     fi
     echo "[autostart] 启动 ${APP_NAME}: ${APP_LAUNCH}"
     cleanup_chromium_metrics
+    # 每次拉起前重铺：TB / Betterbird 首次运行会在启动后才生成新 profile（如 9tcztdro.default-default），
+    # 仅在 boot 阶段 seed 会漏掉它；此函数对其它应用是零开销 no-op。
+    seed_thunderbird_prefs
     started=$(date +%s)
     launch_once
     cleanup_chromium_metrics
