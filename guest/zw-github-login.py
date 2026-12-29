@@ -183,10 +183,11 @@ LOGIN_STATE_JS = """(() => {
 # GitHub 原生账号切换：点头像菜单 → 点「Switch account」→ 在弹层里找目标账号并点击。
 # 全程不登出当前会话、绝不填表输密码；命中即免密切换，未命中收集切换器可见账号列表供提示。
 SWITCH_ACCOUNT_JS = """(async () => {
-  const target = (__TARGET__ || '').toLowerCase();
+  const target = (__TARGET__ || '').trim().toLowerCase();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const avatar = document.querySelector('button[data-login][aria-haspopup="menu"]');
   if (!avatar) return { ok: false, reason: 'no-avatar', available: [] };
+  const current = (avatar.getAttribute('data-login') || '').trim().toLowerCase();
   avatar.click();
   let switcher = null;
   for (let i = 0; i < 12; i++) {
@@ -196,27 +197,28 @@ SWITCH_ACCOUNT_JS = """(async () => {
   }
   if (!switcher) return { ok: false, reason: 'no-switcher', available: [] };
   switcher.click();
+  // GitHub 账号切换器菜单项精确选择器（实测带该 telemetry 标记，文本即真实 GitHub 用户名）
+  const CHOICE = '[data-telemetry-action="global.user_menu.switch_account"]';
   for (let i = 0; i < 16; i++) {
     await sleep(150);
-    const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button, a'));
-    const visible = items.filter((el) => el.offsetParent !== null);
-    const cands = visible.map((el) => ({
-      el, dl: (el.getAttribute('data-login') || '').trim(), t: (el.textContent || '').trim(),
-    })).filter((x) => x.dl || (x.t && !/sign out|logout|profile|settings|switch account|another account/i.test(x.t)));
-    const available = Array.from(new Set(cands.map((x) => x.dl || x.t.split(/[\\s@]/)[0]).filter(Boolean))).slice(0, 20);
-    // 优先按 data-login 精确匹配（GitHub 切换器项常带该属性），再按文本/邮箱匹配
-    let hit = cands.find((x) => x.dl.toLowerCase() === target);
-    if (!hit) {
-      hit = cands.find((x) => {
-        const t = x.t.toLowerCase();
-        return (t === target || t.startsWith(target + ' ') || t.includes('@' + target)) &&
-          !/sign out|logout|profile|settings|switch account/i.test(t);
-      });
-    }
+    const items = Array.from(document.querySelectorAll(CHOICE)).filter((el) => el.offsetParent !== null);
+    const names = items.map((el) => {
+      const dl = (el.getAttribute('data-login') || '').trim();
+      const t = (el.textContent || '').trim().split(/[\\s@]/)[0];
+      return (dl || t || '').toLowerCase();
+    }).filter(Boolean);
+    if (current) names.push(current);
+    const available = Array.from(new Set(names)).slice(0, 20);
+    const hit = items.find((el) => {
+      const dl = (el.getAttribute('data-login') || '').trim().toLowerCase();
+      const t = (el.textContent || '').trim().toLowerCase();
+      return (dl && dl === target) || t === target || t.startsWith(target + ' ') || t.includes('@' + target);
+    });
     if (hit) {
-      hit.el.click();
-      return { ok: true, clicked: (hit.t || hit.dl).slice(0, 80), available };
+      hit.click();
+      return { ok: true, clicked: (hit.textContent || hit.getAttribute('data-login') || '').trim().slice(0, 80), available };
     }
+    if (items.length > 0 && i >= 3) return { ok: false, reason: 'target-not-in-switcher', available };
     if (i === 15) return { ok: false, reason: 'target-not-in-switcher', available };
   }
   return { ok: false, reason: 'target-not-in-switcher', available: [] };
