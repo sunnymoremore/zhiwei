@@ -91,6 +91,7 @@ const APP_OPTIONS: { type: AppKind; desc: string; ready: boolean }[] = [
   { type: 'qq', desc: '腾讯 QQ', ready: true },
   { type: 'github', desc: 'GitHub 网页版', ready: true },
   { type: 'thunderbird', desc: '邮箱客户端', ready: true },
+  { type: 'betterbird', desc: '邮箱客户端（Thunderbird 精修版）', ready: true },
   { type: 'workbuddy', desc: '腾讯 AI 办公台', ready: true },
   { type: 'custom', desc: '自定义启动命令', ready: true },
 ];
@@ -197,6 +198,11 @@ export function CreateInstance({ subs, onClose, onDone }: { subs: PanelAccount[]
       {appType === 'thunderbird' && (
         <div className="muted small">
           Thunderbird 为 Mozilla 官方邮件客户端，从官方下载安装到数据卷（约 70MB；ARM64 用 Debian 仓库版本）。
+        </div>
+      )}
+      {appType === 'betterbird' && (
+        <div className="muted small">
+          Betterbird 为 Thunderbird 精修分支（多行列表 / 反向会话 / 更强搜索），从官方下载安装到数据卷（约 80MB，仅 x64）。
         </div>
       )}
       {appType === 'workbuddy' && (

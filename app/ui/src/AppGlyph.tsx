@@ -12,6 +12,7 @@ const DEFAULT_GLYPH: Record<AppKind, string> = {
   github: 'github',
   qq: 'qq',
   thunderbird: 'thunderbird',
+  betterbird: 'betterbird',
   workbuddy: 'workbuddy',
   custom: 'app',
 };
@@ -23,6 +24,7 @@ export const APP_GLYPH_CHOICES: { key: string; label: string }[] = [
   { key: 'github', label: 'GitHub' },
   { key: 'qq', label: 'QQ' },
   { key: 'thunderbird', label: 'Thunderbird' },
+  { key: 'betterbird', label: 'Betterbird' },
   { key: 'workbuddy', label: 'WorkBuddy' },
   { key: 'xiaohongshu', label: '小红书' },
   { key: 'douyin', label: '抖音' },

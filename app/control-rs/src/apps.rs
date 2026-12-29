@@ -11,7 +11,7 @@ use serde_json::json;
 use std::sync::RwLock;
 
 /// 应用类型白名单（单一来源；routes_apps 等处直接引用，避免多份清单漂移）。
-pub const APP_KINDS: [&str; 7] = ["wechat", "chromium", "qq", "custom", "github", "thunderbird", "workbuddy"];
+pub const APP_KINDS: [&str; 8] = ["wechat", "chromium", "qq", "custom", "github", "thunderbird", "betterbird", "workbuddy"];
 
 fn iso_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -71,13 +71,14 @@ pub struct AppRecord {
 /// config 按应用 id 隔离。display 所有桌面应用都有；notify/ai/sched 目前只有微信有
 /// 可用的读取+发送链路；link = 微信（取链接）+ Chromium（打开目标）。
 pub fn app_has_feature(kind: &str, feature: &str) -> bool {
-    const FEATURES: [(&str, [&str; 5]); 7] = [
+    const FEATURES: [(&str, [&str; 5]); 8] = [
         ("wechat", ["display", "notify", "ai", "sched", "link"]),
         ("qq", ["display", "link", "", "", ""]),
         ("chromium", ["display", "link", "", "", ""]),
         ("custom", ["display", "", "", "", ""]),
         ("github", ["display", "link", "", "", ""]),
         ("thunderbird", ["display", "", "", "", ""]),
+        ("betterbird", ["display", "", "", "", ""]),
         ("workbuddy", ["display", "", "", "", ""]),
     ];
     FEATURES
@@ -445,6 +446,7 @@ fn auto_app_name(kind: &str, apps: &[AppRecord]) -> String {
         "qq" => "QQ",
         "github" => "GitHub",
         "thunderbird" => "Thunderbird",
+        "betterbird" => "Betterbird",
         "workbuddy" => "WorkBuddy",
         "custom" => "自定义应用",
         _ => "微信",

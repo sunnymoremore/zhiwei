@@ -10,7 +10,7 @@
 
 zw_normalize_app() {
   case "${1:-wechat}" in
-    wechat | chromium | qq | github | thunderbird | workbuddy | custom) printf '%s' "$1" ;;
+    wechat | chromium | qq | github | thunderbird | betterbird | workbuddy | custom) printf '%s' "$1" ;;
     *) printf '%s' wechat ;;
   esac
 }
@@ -29,6 +29,7 @@ zw_app_binary() {
     chromium | github) printf '%s' /usr/bin/chromium ;;
     qq) printf '%s' /config/qq/opt/QQ/qq ;;
     thunderbird) zw_tb_bin ;;
+    betterbird) printf '%s' /config/betterbird/betterbird ;;
     workbuddy) printf '%s' /config/workbuddy/opt/WorkBuddy/workbuddy ;;
     custom) printf '%s' "${ZW_CUSTOM_BIN:-}" ;;
     *) printf '%s' /config/wechat/opt/wechat/wechat ;;
@@ -41,6 +42,7 @@ zw_app_display_name() {
     github) printf '%s' GitHub ;;
     qq) printf '%s' QQ ;;
     thunderbird) printf '%s' Thunderbird ;;
+    betterbird) printf '%s' Betterbird ;;
     workbuddy) printf '%s' WorkBuddy ;;
     custom) printf '%s' 自定义应用 ;;
     *) printf '%s' 微信 ;;
@@ -82,6 +84,11 @@ zw_app_launch_cmd() {
       # Thunderbird（Mozilla 官方邮件客户端）：app-ops.sh 下载 tar.xz（amd64）或 Debian deb（arm64）
       # 解压到数据卷 /config/thunderbird。GTK 应用无需 --no-sandbox；profile 落 HOME=/config（数据卷）持久。
       printf '%s' "$(zw_tb_bin)"
+      ;;
+    betterbird)
+      # Betterbird（Thunderbird 精修分支，153 ESR 同底子）：app-ops.sh 下载官方 tar.xz（仅 x64）
+      # 解压到数据卷 /config/betterbird。与 TB 共享 profile 机制（~/.thunderbird，见 seed_thunderbird_prefs）。
+      printf '%s' /config/betterbird/betterbird
       ;;
     workbuddy)
       # WorkBuddy（腾讯官方 AI 办公台，Electron）：app-ops.sh 下载官方 deb 解压到 /config/workbuddy。

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { APP_FEATURES, APP_PRESETS, appHasFeature, appPreset, type AppKind } from '../client.js';
 
-const TYPES: AppKind[] = ['wechat', 'chromium', 'qq', 'custom', 'github', 'thunderbird', 'workbuddy'];
+const TYPES: AppKind[] = ['wechat', 'chromium', 'qq', 'custom', 'github', 'thunderbird', 'betterbird', 'workbuddy'];
 
 describe('前端应用能力矩阵', () => {
   it('覆盖全部应用类型', () => {
@@ -31,6 +31,7 @@ describe('前端应用能力矩阵', () => {
     expect(appPreset('wechat').needsInstall).toBe(true);
     expect(appPreset('qq').needsInstall).toBe(true);
     expect(appPreset('thunderbird').needsInstall).toBe(true);
+    expect(appPreset('betterbird').needsInstall).toBe(true);
     expect(appPreset('workbuddy').needsInstall).toBe(true);
     expect(appPreset(undefined).label).toBe('微信');
   });

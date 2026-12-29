@@ -292,6 +292,75 @@ install_thunderbird() {
   tb_tar_commit "$tmp" "$ver"
 }
 
+# ---------- Betterbird（Thunderbird 精修分支，153 ESR 同底子）----------
+# 仅官方 Linux Archive（tar.xz，x64）——无 arm64 官方包（NAS x86 主力场景不受影响）。
+# 版本锚定 ESR-bb 系列，SHA256 从官方 sha256-<major>.txt 清单按文件名匹配，拿不到或对不上都拒绝安装。
+# profile 与 Thunderbird 完全兼容（共用 ~/.thunderbird 机制，seed_thunderbird_prefs 同样生效）。
+BB_VER='153.9.0esr-bb15'
+BB_URL="https://www.betterbird.eu/downloads/LinuxArchive/betterbird-${BB_VER}.en-US.linux-x86_64.tar.xz"
+BB_SUMS_URL='https://www.betterbird.eu/downloads/sha256-153.txt'
+BB_LOCK="$STATE_DIR/.bb-install.lock"
+BB_UA='Mozilla/5.0 (X11; Linux x86_64; rv:153.0) Gecko/20100101 Betterbird/153.0'
+
+log_bb() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$STATE_DIR/install.log" 2>/dev/null; }
+
+bb_tar_commit() {
+  local tmp="$1"
+  zw_write_status extracting 92 '正在解压安装'
+  rm -rf /config/.zw-dl/bbx; mkdir -p /config/.zw-dl/bbx
+  if ! tar -xJf "$tmp" -C /config/.zw-dl/bbx || [ ! -x /config/.zw-dl/bbx/betterbird/betterbird ]; then
+    rm -rf /config/.zw-dl/bbx "$tmp"
+    zw_write_status error 0 '解压失败或安装包不完整，请再次点击安装（将重新下载）'
+    return 1
+  fi
+  zw_write_status installing 96 '正在安装'
+  rm -rf /config/betterbird.old
+  [ -e /config/betterbird ] && mv /config/betterbird /config/betterbird.old
+  mv /config/.zw-dl/bbx/betterbird /config/betterbird
+  rm -rf /config/betterbird.old "$tmp"
+  zw_write_status done 100 '安装完成' "$BB_VER"
+  pkill -f '/config/betterbird/betterbird' 2>/dev/null || true
+}
+
+install_betterbird() {
+  local work tmp arch sums want cur total holder
+  work=/config/.zw-dl
+  tmp="$work/betterbird.tar.xz"
+  arch="$(dpkg --print-architecture 2>/dev/null)"
+  holder="$(zw_acquire_lock "$BB_LOCK")" || { log_bb "已有安装进行中(pid=${holder:-?})，本次触发跳过"; return; }
+  trap 'rm -rf "'"$BB_LOCK"'" 2>/dev/null' EXIT
+  mkdir -p "$work"
+  if [ "$arch" != amd64 ]; then
+    zw_write_status error 0 "Betterbird 官方仅提供 x64 安装包（当前架构 $arch），暂无法安装"
+    return
+  fi
+  zw_write_status downloading 0 "正在下载 Betterbird ${BB_VER}"
+  total="$(zw_content_length "$BB_URL" "$BB_UA")"
+  zw_ensure_space "$total" "$work" || return
+  : > "$work/bb-curl.err"
+  zw_resume_download "$BB_URL" "$tmp" "$total" "$BB_UA" "正在下载 Betterbird ${BB_VER}" "$work/bb-curl.err"
+  if [ "$ZW_DL_RC" -ne 0 ]; then
+    zw_write_status error 0 '下载失败（下载中断或网络不可达，请检查网络后重试）'
+    return
+  fi
+  zw_write_status downloading 95 '正在校验安装包'
+  sums="$(curl -fsSL --connect-timeout 20 --max-time 60 "$BB_SUMS_URL" 2>/dev/null |
+    grep "betterbird-${BB_VER}.en-US.linux-x86_64.tar.xz" | awk '{print $1}')"
+  if [ -z "$sums" ]; then
+    rm -f "$tmp"
+    zw_write_status error 0 '无法获取 Betterbird 官方校验文件（SHA256 清单），为安全起见未安装，请稍后重试'
+    return
+  fi
+  want="$(printf '%s' "$sums" | head -1)"
+  cur="$(sha256sum "$tmp" 2>/dev/null | awk '{print $1}')"
+  if [ "$cur" != "$want" ]; then
+    rm -f "$tmp"
+    zw_write_status error 0 '安装包校验失败（SHA256 不符），已清理，请再次点击安装重新下载'
+    return
+  fi
+  bb_tar_commit "$tmp"
+}
+
 # ---------- WorkBuddy（腾讯官方 AI 办公台，Electron）----------
 # 清单取官网下载页同款接口 copilot.tencent.com/v2/update（按架构选 platform 参数），
 # 返回 version/url/sha256hash，三件套齐全后按 QQ 同一套 deb 流水线安装。
@@ -380,6 +449,7 @@ run_action() {
       case "$APP" in
         qq) install_qq ;;
         thunderbird) install_thunderbird ;;
+        betterbird) install_betterbird ;;
         workbuddy) install_workbuddy ;;
         chromium) zw_write_status done 100 'Chromium 随镜像就绪' ;;
         custom)

@@ -153,7 +153,8 @@ ensure_a11y_bus() {
 # user.js——老实例的历史 profile（如 xxx.default-release）会被 TB 启动时自行恢复并
 # 以 [Install] 段锁定为默认（实测），只写预建 profile 会落空。
 seed_thunderbird_prefs() {
-  [ "$APP_TYPE" = thunderbird ] || return 0
+  case "$APP_TYPE" in thunderbird | betterbird) ;; *) return 0 ;; esac
+  # Betterbird 是 TB 精修分支，profile 机制与目录（~/.thunderbird）完全一致，user.js 同样生效。
   local tb_dir=/config/.thunderbird ini prof
   ini="$tb_dir/profiles.ini"
   mkdir -p "$tb_dir"
@@ -188,7 +189,7 @@ user_pref("toolkit.telemetry.enabled", false);
 user_pref("datareporting.healthreport.uploadEnabled", false);
 EOF
   done
-  echo "[autostart] Thunderbird 预置配置已就位（全部 profile user.js）"
+  echo "[autostart] $APP_TYPE 预置配置已就位（全部 profile user.js）"
 }
 
 # ---------- WorkBuddy 主窗口 minWidth 收敛（移动端适配根治） ----------

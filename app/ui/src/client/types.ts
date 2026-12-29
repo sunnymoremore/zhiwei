@@ -35,7 +35,7 @@ export interface ClipboardHistoryItem {
 }
 
 export type UpdatePhase = 'running' | 'stopped' | 'missing';
-export type AppKind = 'wechat' | 'chromium' | 'qq' | 'custom' | 'github' | 'thunderbird' | 'workbuddy';
+export type AppKind = 'wechat' | 'chromium' | 'qq' | 'custom' | 'github' | 'thunderbird' | 'betterbird' | 'workbuddy';
 export const APP_KIND_LABELS: Record<AppKind, string> = {
   wechat: '微信',
   chromium: 'Chromium',
@@ -43,6 +43,7 @@ export const APP_KIND_LABELS: Record<AppKind, string> = {
   custom: '自定义应用',
   github: 'GitHub',
   thunderbird: 'Thunderbird',
+  betterbird: 'Betterbird',
   workbuddy: 'WorkBuddy',
 };
 
@@ -57,6 +58,7 @@ export const APP_FEATURES: Record<AppKind, AppFeature[]> = {
   chromium: ['display', 'link'],
   github: ['display', 'link'],
   thunderbird: ['display'],
+  betterbird: ['display'],
   workbuddy: ['display'],
   custom: ['display'],
 };
@@ -81,6 +83,12 @@ export const APP_PRESETS: Record<AppKind, AppPreset> = {
     needsInstall: true,
     enterHint: '首次进入请在 Thunderbird 里添加邮箱账户',
     updateLabel: '更新 Thunderbird',
+  },
+  betterbird: {
+    label: 'Betterbird',
+    needsInstall: true,
+    enterHint: '首次进入请在 Betterbird 里添加邮箱账户（profile 与 Thunderbird 兼容）',
+    updateLabel: '更新 Betterbird',
   },
   workbuddy: { label: 'WorkBuddy', needsInstall: true, enterHint: '首次进入请登录 WorkBuddy（腾讯账号）', updateLabel: '更新 WorkBuddy' },
   custom: { label: '自定义应用', needsInstall: true, enterHint: '', updateLabel: '更新' },
