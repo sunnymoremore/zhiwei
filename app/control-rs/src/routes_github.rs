@@ -144,8 +144,11 @@ pub async fn open_login(
     Ok((no_store(), Json(result)))
 }
 
-/// 在 GitHub 登录页一键填入账号密码 / 一键提交登录 / 双因子验证码。
+/// 在 GitHub 登录页一键填入账号密码 / 一键提交登录 / 双因子验证码 / 原生头像免密切号。
 /// 密码与 TOTP 密钥只经 docker exec stdin 送进 guest 的 CDP 辅助脚本，不进命令行、环境变量、日志或前端响应。
+/// force=true（切号）：走 GitHub 头像菜单账号切换器免密切换，按登录后绑定的 githubUser（回退 username）
+/// 匹配，绝不填表输密码；若目标不在浏览器已存会话中返回 noSavedSession 与可切换账号列表。
+/// 一键登录成功后 guest 回传真实 GitHub 用户名，后端绑定到该账号记录（githubUser），供后续切号匹配。
 /// 若页面进入 2FA 且未配置自动 TOTP 密钥，返回 `needsOtp: true` 让前端弹框要求手动输入 6 位码。
 pub async fn account_login(
     State(s): State<Arc<AppState>>,
@@ -156,8 +159,8 @@ pub async fn account_login(
     check_github_app(&s, &id)?;
     let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
     // 先探测登录态：页面已登录就不重复填账号密码（2FA 验证码提交除外，避免打断验证流程）。
-    // force=true（多账号切换）例外：已登录也继续，guest 脚本走 GitHub 原生多账号机制
-    // （优先头像菜单账号切换器免密切换，否则 /login?add_account=1 填表，绝不强制登出当前会话）。
+    // force=true（多账号切换）例外：已登录也继续，guest 脚本走 GitHub 原生头像账号切换器免密切换
+    // （按绑定的 githubUser 匹配，不填表、不输密码、绝不强制登出当前会话）。
     let otp_only = body.get("otp").and_then(|v| v.as_str()).map(|v| !v.trim().is_empty()).unwrap_or(false);
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
     if !otp_only {
@@ -173,13 +176,16 @@ pub async fn account_login(
                     "detail": format!("该页面已登录 {}，无需重复登录", user),
                 }))));
             }
-            crate::journal::append_panel("INFO", &format!("[github] 应用 {} 已登录 {}，按切号请求走 GitHub 原生账号切换", id, user));
+            crate::journal::append_panel("INFO", &format!("[github] 应用 {} 已登录 {}，按切号请求走 GitHub 头像切换器免密切换", id, user));
         }
     }
     let acc = s.github.account_secret(&id, &aid).ok_or_else(|| ApiError::NotFound("账号不存在".into()))?;
     let username = acc.get("username").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let github_user = acc.get("githubUser").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let password = acc.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if password.is_empty() {
+    let switch_mode = force && !otp_only;
+    // 切号走头像切换器免密，不依赖保存的密码；一键填入才需要密码。
+    if !switch_mode && password.is_empty() {
         return Err(ApiError::BadRequest("该账号未保存密码，请先在 GitHub 设置里填写账号密码".into()));
     }
     let submit = body.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -197,7 +203,14 @@ pub async fn account_login(
             otp = crate::github_config::totp_code(secret, chrono::Utc::now().timestamp()).unwrap_or_default();
         }
     }
-    let payload = json!({ "username": username, "password": password, "submit": submit, "otp": otp, "switchAccount": force }).to_string();
+    let payload = json!({
+        "username": username,
+        "password": password,
+        "submit": submit,
+        "otp": otp,
+        "switchAccount": switch_mode,
+        "targetUser": github_user,
+    }).to_string();
     let out = crate::docker_shared::exec_capture_stdin(
         &inst.container_name,
         &["python3", "/zw/zw-github-login.py"],
@@ -208,6 +221,10 @@ pub async fn account_login(
     .map_err(|e| ApiError::BadRequest(format!("一键登录执行失败：{e}")))?;
     let result: Value = serde_json::from_str(out.trim())
         .unwrap_or_else(|_| json!({ "ok": false, "detail": "一键登录返回格式异常" }));
+    // 切号目标不在浏览器已存会话：按 200 返回让前端明确提示「先手动登录一次」，不当作执行错误。
+    if result.get("noSavedSession").and_then(|v| v.as_bool()) == Some(true) {
+        return Ok((no_store(), Json(result)));
+    }
     // 2FA 需要用户输入 6 位验证码：不是错误，按 200 返回让前端弹框。
     if result.get("needsOtp").and_then(|v| v.as_bool()) == Some(true) {
         return Ok((no_store(), Json(result)));
@@ -216,5 +233,40 @@ pub async fn account_login(
         let detail = result.get("detail").and_then(|v| v.as_str()).unwrap_or("一键登录失败");
         return Err(ApiError::BadRequest(detail.to_string()));
     }
-    Ok((no_store(), Json(result)))
+    // 登录 / 切号成功后绑定真实 GitHub 用户名到账号记录（供后续切号按真实用户名匹配头像切换器）。
+    let mut response = result;
+    if let Some(real_user) = response.get("user").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Ok(Some(bound)) = s.github.account_bind_github_user(&id, &aid, real_user) {
+            response["boundUser"] = json!(bound.get("githubUser").and_then(|v| v.as_str()).unwrap_or(""));
+        }
+    }
+    Ok((no_store(), Json(response)))
+}
+
+/// POST 把当前 GitHub 浏览器已登录的真实用户名绑定到选中的面板账号。
+/// 场景：用户自己在登录页输入账号密码登录后，面板里自定义的账号名与 GitHub 真实用户名对不上，
+/// 通过本接口读取页面 meta[user-login] 并写入账号记录 githubUser，后续切号按真实用户名匹配头像切换器。
+pub async fn account_bind_current(
+    State(s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Path((id, aid)): Path<(String, String)>,
+) -> ApiResult<([(header::HeaderName, &'static str); 1], Json<Value>)> {
+    check_github_app(&s, &id)?;
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    let state = guest_probe(&s, &inst).await;
+    if state.get("loggedIn").and_then(|v| v.as_bool()) != Some(true) {
+        return Err(ApiError::BadRequest("GitHub 尚未登录，请先在浏览器登录页输入账号密码登录一次".into()));
+    }
+    let user = state.get("user").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let bound = s.github.account_bind_github_user(&id, &aid, &user)?
+        .ok_or_else(|| ApiError::BadRequest("未获取到有效的 GitHub 用户名，或账号不存在".into()))?;
+    let bound_user = bound.get("githubUser").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    crate::journal::append_panel("INFO", &format!("[github] 应用 {} 账号 {} 绑定真实 GitHub 用户名 {}", id, aid, bound_user));
+    Ok((no_store(), Json(json!({
+        "ok": true,
+        "user": user,
+        "boundUser": bound_user,
+        "account": bound,
+        "detail": format!("已绑定 GitHub 真实用户名 {}，后续切号将按此名称匹配", bound_user),
+    }))))
 }

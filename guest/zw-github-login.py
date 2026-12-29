@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码 / 登录态探测 / 原生多账号切换（仅容器回环 CDP，stdin 传入凭据）。
+"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码 / 登录态探测 / 原生免密切换（仅容器回环 CDP，stdin 传入凭据）。
 
 契约：stdin 为 JSON
   {"action": "fill"|"probe"|"open-login", "username": "...", "password": "...", "submit": false|true,
-   "otp": "123456"|"", "switchAccount": false|true, "port": 9222}
-  action 缺省 = "fill"（填账号密码）；"probe" 探测 GitHub 页面登录态；"open-login" 打开登录页。
-  switchAccount=true：走 GitHub 原生多账号机制——优先头像菜单里的账号切换器免密切换已存会话；
-  目标账号尚未在浏览器登录时，导航 /login?add_account=1 填表登录并保留现有会话，绝不调用 github.com/logout。
+   "otp": "123456"|"", "switchAccount": false|true, "targetUser": "真实GitHub用户名", "port": 9222}
+  action 缺省 = "fill"；"probe" 探测登录态；"open-login" 仅打开登录页。
+  fill：自动确保 GitHub 登录页已打开（无需先手动点「打开登录页」），再填入账号密码；
+        submit=true 提交后探测真实 GitHub 用户名经 user 字段回传，供后端绑定到账号记录。
+  switchAccount=true：严格走 GitHub 头像菜单账号切换器免密切换，按 targetUser（登录后绑定的真实
+        用户名，缺省回退 username）匹配；绝不填表、绝不输入账号密码、绝不调用 github.com/logout。
+        目标不在浏览器已存会话时返回 noSavedSession 与可切换账号列表，提示先手动登录一次。
   otp 提交（otp_only）时忽略 switchAccount，不打断验证流程。
-stdout 为 JSON {"ok": bool, "needsOtp": bool?, "detail": "..."}。
-submit=true 时若页面跳到 GitHub 双因子验证（Google Authenticator / TOTP），
-带 otp 则自动填入并提交；不带 otp 则返回 needsOtp=true 让前端弹框要求手动输入。
+stdout 为 JSON {"ok": bool, "needsOtp": bool?, "user": "...", "detail": "..."}。
 安全红线：凭据从 stdin 读取，绝不进命令行参数、环境变量、日志或错误文本。
 """
 
@@ -27,6 +28,7 @@ import urllib.request
 OTP_SELECTOR = 'input[name="app_otp"], #app_otp, input[name="otp"], input[autocomplete="one-time-code"]'
 # GitHub 原生「添加/切换账号」入口：显示登录表单且保留现有会话（普通 /login 在已登录态会直接重定向首页）
 ADD_ACCOUNT_URL = "https://github.com/login?add_account=1&return_to=https%3A%2F%2Fgithub.com%2F"
+LOGIN_URL = "https://github.com/login"
 
 
 def emit(obj, code=0):
@@ -179,12 +181,12 @@ LOGIN_STATE_JS = """(() => {
 })()"""
 
 # GitHub 原生账号切换：点头像菜单 → 点「Switch account」→ 在弹层里找目标账号并点击。
-# 全程不登出当前会话；命中即免密切换，未命中由调用方回退到 /login?add_account=1 填表。
+# 全程不登出当前会话、绝不填表输密码；命中即免密切换，未命中收集切换器可见账号列表供提示。
 SWITCH_ACCOUNT_JS = """(async () => {
-  const target = __TARGET__.toLowerCase();
+  const target = (__TARGET__ || '').toLowerCase();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const avatar = document.querySelector('button[data-login][aria-haspopup="menu"]');
-  if (!avatar) return { ok: false, reason: 'no-avatar' };
+  if (!avatar) return { ok: false, reason: 'no-avatar', available: [] };
   avatar.click();
   let switcher = null;
   for (let i = 0; i < 12; i++) {
@@ -192,28 +194,36 @@ SWITCH_ACCOUNT_JS = """(async () => {
     switcher = document.querySelector('[data-telemetry-action="global.user_menu.open_account_switcher"]');
     if (switcher) break;
   }
-  if (!switcher) return { ok: false, reason: 'no-switcher' };
+  if (!switcher) return { ok: false, reason: 'no-switcher', available: [] };
   switcher.click();
   for (let i = 0; i < 16; i++) {
     await sleep(150);
     const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="option"], button, a'));
     const visible = items.filter((el) => el.offsetParent !== null);
-    // 优先按 data-login 精确匹配（GitHub 切换器项常带该属性）
-    let hit = visible.find((el) => (el.getAttribute('data-login') || '').toLowerCase() === target);
+    const cands = visible.map((el) => ({
+      el, dl: (el.getAttribute('data-login') || '').trim(), t: (el.textContent || '').trim(),
+    })).filter((x) => x.dl || (x.t && !/sign out|logout|profile|settings|switch account|another account/i.test(x.t)));
+    const available = Array.from(new Set(cands.map((x) => x.dl || x.t.split(/[\\s@]/)[0]).filter(Boolean))).slice(0, 20);
+    // 优先按 data-login 精确匹配（GitHub 切换器项常带该属性），再按文本/邮箱匹配
+    let hit = cands.find((x) => x.dl.toLowerCase() === target);
     if (!hit) {
-      hit = visible.find((el) => {
-        const t = (el.textContent || '').trim().toLowerCase();
+      hit = cands.find((x) => {
+        const t = x.t.toLowerCase();
         return (t === target || t.startsWith(target + ' ') || t.includes('@' + target)) &&
           !/sign out|logout|profile|settings|switch account/i.test(t);
       });
     }
     if (hit) {
-      hit.click();
-      return { ok: true, clicked: (hit.textContent || '').trim().slice(0, 80) };
+      hit.el.click();
+      return { ok: true, clicked: (hit.t || hit.dl).slice(0, 80), available };
     }
+    if (i === 15) return { ok: false, reason: 'target-not-in-switcher', available };
   }
-  return { ok: false, reason: 'target-not-in-switcher' };
+  return { ok: false, reason: 'target-not-in-switcher', available: [] };
 })()"""
+
+FORM_READY_JS = """(() => !!(document.querySelector('#login_field, input[name="login"], input[autocomplete="username"]')
+  && document.querySelector('#password, input[name="password"], input[autocomplete="current-password"]')))()"""
 
 
 def js_literal(s):
@@ -275,6 +285,40 @@ def build_otp_js(otp, otp_selector):
 }})()"""
 
 
+def ensure_login_page(port):
+    """自动确保 GitHub 登录页已打开：有 github 标签原地导航，无标签新开。已登录态走 add_account=1 保留会话。
+    返回登录页 tab（含 webSocketDebuggerUrl）。"""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    targets = http_json(port, "/json/list")
+    tab = find_github_tab(targets)
+    if tab and tab.get("webSocketDebuggerUrl"):
+        cdp = CdpClient(tab["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
+        try:
+            st = cdp.evaluate(LOGIN_STATE_JS)
+        except Exception:
+            st = {}
+        url = ADD_ACCOUNT_URL if st.get("loggedIn") else LOGIN_URL
+        cdp.navigate(url)
+        for _ in range(10):
+            time.sleep(0.5)
+            try:
+                if cdp.evaluate(FORM_READY_JS):
+                    break
+            except Exception:
+                break
+        return find_login_page(http_json(port, "/json/list")) or tab
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/json/new?{urllib.parse.quote(LOGIN_URL, safe='')}", method="PUT")
+    with opener.open(req, timeout=5) as r:
+        r.read()
+    for _ in range(10):
+        time.sleep(0.5)
+        page = find_login_page(http_json(port, "/json/list"))
+        if page and page.get("webSocketDebuggerUrl"):
+            return page
+    return None
+
+
 def main():
     try:
         data = json.loads(sys.stdin.read())
@@ -301,59 +345,56 @@ def main():
                 state["hasGithubTab"] = True
                 state["ok"] = True
                 emit(state)
-            # open-login：已登录时走 add_account=1（普通 /login 会重定向首页），否则普通登录页
-            login_url = "https://github.com/login"
-            if tab:
-                cdp = CdpClient(tab["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
-                st = cdp.evaluate(LOGIN_STATE_JS)
-                if st.get("loggedIn"):
-                    login_url = ADD_ACCOUNT_URL
-                cdp.navigate(login_url)
-            else:
-                req = urllib.request.Request(
-                    f"http://127.0.0.1:{port}/json/new?{urllib.parse.quote(login_url, safe='')}", method="PUT")
-                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                with opener.open(req, timeout=5) as r:
-                    r.read()
-            emit({"ok": True, "detail": "已打开 GitHub 登录页，可一键填入账号密码"})
+            ensure_login_page(port)
+            emit({"ok": True, "detail": "已打开 GitHub 登录页，可一键填入账号密码或手动输入"})
         except Exception as e:
             emit({"ok": False, "detail": f"{action} 失败：{type(e).__name__}"}, 1)
 
     username = "".join(ch for ch in str(data.get("username") or "") if ch.isprintable())
     password = "".join(ch for ch in str(data.get("password") or "") if ch.isprintable())
+    target_user = "".join(ch for ch in str(data.get("targetUser") or "") if ch.isprintable())
     otp = "".join(ch for ch in str(data.get("otp") or "") if ch.isascii() and ch.isalnum())[:16]
     submit = bool(data.get("submit")) or bool(otp)
     otp_only = bool(otp) and not username and not password
-    if not otp_only and (not username or not password):
-        emit({"ok": False, "detail": "该账号未保存密码，请先在 GitHub 设置里填写账号密码"}, 1)
 
-    # —— 多账号切换：优先 GitHub 头像菜单账号切换器；未命中则 add_account=1 填表（保留当前会话，绝不登出）——
+    # —— 多账号切换：严格走 GitHub 头像菜单账号切换器免密切换，绝不填表、绝不输密码、绝不登出 ——
     switch_account = (bool(data.get("switchAccount")) or bool(data.get("logoutFirst"))) and not otp_only
     if switch_account:
+        target = (target_user or username).strip().lower()
         try:
             t0 = http_json(port, "/json/list")
             tab0 = find_github_tab(t0)
-            if tab0 and tab0.get("webSocketDebuggerUrl"):
-                c0 = CdpClient(tab0["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
-                st = c0.evaluate(LOGIN_STATE_JS)
-                if st.get("loggedIn"):
-                    sw = c0.evaluate(build_switch_js(username))
-                    if sw.get("ok"):
-                        time.sleep(1.5)
-                        st2 = c0.evaluate(LOGIN_STATE_JS)
-                        if (st2.get("user") or "").lower() == username.lower():
-                            emit({"ok": True, "detail": f"已通过 GitHub 账号切换器免密切换到 {username}"})
-                    # 目标账号不在浏览器已存会话中：原生 add_account=1 保留当前会话并显示登录表单
-                    c0.navigate(ADD_ACCOUNT_URL)
-                    time.sleep(1.2)
-        except Exception:
-            # 切换链路异常不阻断：继续走登录表单流程
-            pass
+            if not tab0 or not tab0.get("webSocketDebuggerUrl"):
+                emit({"ok": False, "noSavedSession": True, "available": [],
+                      "detail": "当前未打开 GitHub 页面，无法切换账号"})
+            c0 = CdpClient(tab0["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
+            st = c0.evaluate(LOGIN_STATE_JS)
+            if not st.get("loggedIn"):
+                emit({"ok": False, "noSavedSession": True, "available": [],
+                      "detail": "GitHub 当前未登录，请先登录一次再切换账号"})
+            sw = c0.evaluate(build_switch_js(target))
+            if sw.get("ok"):
+                time.sleep(1.5)
+                st2 = c0.evaluate(LOGIN_STATE_JS)
+                actual = st2.get("user") or ""
+                emit({"ok": True, "switched": True, "user": actual,
+                      "detail": f"已通过 GitHub 头像切换器免密切换到 {actual or target}（无需输入密码）"})
+            avail = sw.get("available") or []
+            hint = ("；当前可切换账号：" + " / ".join(str(x) for x in avail[:8])) if avail else ""
+            emit({"ok": False, "noSavedSession": True, "available": avail,
+                  "detail": f"该账号不在 GitHub 浏览器已登录会话中，请先在浏览器手动登录一次（切换不自动输入密码）{hint}"})
+        except Exception as e:
+            emit({"ok": False, "noSavedSession": True,
+                  "detail": f"账号切换器调用失败：{type(e).__name__}"}, 1)
+
+    if not otp_only and (not username or not password):
+        emit({"ok": False, "detail": "该账号未保存密码，请先在 GitHub 设置里填写账号密码"}, 1)
+
+    # —— 一键登录：自动确保登录页已打开，填入账号密码 / 提交 / 探测真实用户名回传供绑定 ——
     try:
-        targets = http_json(port, "/json/list")
-        page = find_login_page(targets)
+        page = ensure_login_page(port)
         if not page or not page.get("webSocketDebuggerUrl"):
-            emit({"ok": False, "detail": "当前未打开 GitHub 登录页，请先点 Sign in 进入登录页"}, 1)
+            emit({"ok": False, "detail": "无法打开 GitHub 登录页，请检查浏览器出口代理"}, 1)
         cdp = CdpClient(page["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
         if otp_only:
             result = cdp.evaluate(build_otp_js(otp, OTP_SELECTOR))
@@ -371,8 +412,24 @@ def main():
                         break
         if result.get("needsOtp"):
             emit({"ok": False, "needsOtp": True, "detail": str(result.get("detail") or "请输入双因子验证码")}, 0)
-        emit(result if result.get("ok") is False else {"ok": True, "detail": str(result.get("detail") or "已完成")},
-             0 if result.get("ok") else 1)
+        if result.get("ok") is False:
+            emit(result, 1)
+        # 探测真实 GitHub 用户名，供后端绑定到该账号记录
+        real_user = ""
+        if submit:
+            for _ in range(6):
+                time.sleep(0.6)
+                try:
+                    st = cdp.evaluate(LOGIN_STATE_JS)
+                except Exception:
+                    continue
+                if st.get("loggedIn") and st.get("user"):
+                    real_user = str(st["user"])
+                    break
+        out = {"ok": True, "detail": str(result.get("detail") or "已完成")}
+        if real_user:
+            out["user"] = real_user
+        emit(out, 0)
     except Exception as e:
         # 只回传错误类别，绝不拼接 stdin 凭据
         emit({"ok": False, "detail": f"一键填入失败：{type(e).__name__}"}, 1)

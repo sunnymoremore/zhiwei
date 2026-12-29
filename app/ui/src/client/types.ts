@@ -108,6 +108,8 @@ export interface GithubProxyConfig {
 export interface GithubPublicAccount {
   id: string;
   username: string;
+  /** 登录后从 GitHub 页面绑定的真实用户名，用于后续按头像切换器精确切号；空=未绑定 */
+  githubUser: string;
   note: string;
   passwordSet: boolean;
   totpSet: boolean;

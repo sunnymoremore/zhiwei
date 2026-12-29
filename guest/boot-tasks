@@ -144,7 +144,10 @@ ensure_a11y_bus() {
 # ---------- Thunderbird 现代化默认配置（user.js 每次启动强制覆盖） ----------
 # 用户痛点：默认表格视图+默认密度观感老派，且「全部标为已读」这类批量动作入口藏得深。
 # 预置 prefs 解决：
-#   · 卡片视图 + 紧凑密度 + 垂直三栏布局：观感对齐现代邮件客户端；
+#   · 卡片视图 + 紧凑密度 + 经典两栏布局：观感对齐现代邮件客户端，且适配手机窄屏；
+#     （Vertical 三栏并排 mail.pane_config.dynamic=2 在手机 588px 竖屏下把文件夹栏/列表/正文
+#      挤成三列，文件夹名与正文右缘被裁切；Classic=0 只分「文件夹栏 + 右侧列表/正文上下」
+#      两列，消除横向裁切，正文在下方横跨右侧完整可见，桌面宽屏同样适用）
 #   · 显示即标记已读（0 延迟）：替代手动批量「全选→标记已读」；
 #   · 关启动页 / 默认客户端检查 / 首启账户推荐弹窗 / 年度捐赠横幅 / 遥测上报，
 #     压掉「老产品碎嘴感」。
@@ -178,7 +181,7 @@ EOF
 // zhiwei 面板预置：现代化观感 + 免打扰（每次启动覆盖同名 pref）
 user_pref("mail.threadpane.listview", "cards");
 user_pref("mail.uidensity", 0);
-user_pref("mail.pane_config.dynamic", 2);
+user_pref("mail.pane_config.dynamic", 0);
 user_pref("mailnews.mark_message_read.auto", true);
 user_pref("mailnews.mark_message_read.delay", false);
 user_pref("mailnews.start_page.enabled", false);

@@ -695,13 +695,29 @@ const githubApi = {
   githubAccountDelete: (id: string, aid: string) =>
     sendRequest<{ ok: boolean }>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'DELETE' }),
   githubAccountLogin: (id: string, aid: string, submit: boolean, otp?: string, force = false) =>
-    sendRequest<{ ok: boolean; needsOtp?: boolean; alreadyLoggedIn?: boolean; user?: string; detail: string }>(
+    sendRequest<{
+      ok: boolean;
+      needsOtp?: boolean;
+      alreadyLoggedIn?: boolean;
+      noSavedSession?: boolean;
+      switched?: boolean;
+      available?: string[];
+      user?: string;
+      boundUser?: string;
+      detail: string;
+    }>(
       `/api/apps/${id}/github/accounts/${aid}/login`,
       {
         method: 'POST',
-        // force=true：多账号切换——服务端先登出当前会话再用该账号登录（body 里其余字段保持与既有契约一致）
+        // force=true：走 GitHub 头像菜单账号切换器免密切换已存会话，绝不填表输密码
         body: JSON.stringify({ submit, ...(otp ? { otp } : {}), ...(force ? { force: true } : {}) }),
       },
+    ),
+  // 把当前 GitHub 浏览器已登录的真实用户名绑定到指定面板账号（解决自定义名与真实用户名对不上）
+  githubAccountBindCurrent: (id: string, aid: string) =>
+    sendRequest<{ ok: boolean; user: string; boundUser: string; detail: string }>(
+      `/api/apps/${id}/github/accounts/${aid}/bind`,
+      { method: 'POST' },
     ),
   // 探测 guest 浏览器里 GitHub 页面的登录态（meta[user-login]），面板据此显示已登录用户名
   githubLoginStatus: (id: string) =>

@@ -114,6 +114,24 @@ fn account_username(a: &Value) -> String {
         .collect()
 }
 
+/// 清理 GitHub 真实用户名（登录后经 meta[user-login] 绑定）；空=未绑定。
+/// GitHub 用户名规则：1~39 位字母/数字/单连字符，首尾不可为连字符，不可连续连字符。
+fn sanitize_github_user(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.len() > 39
+        || !s.bytes().all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-'))
+        || s.starts_with('-')
+        || s.ends_with('-')
+        || s.contains("--")
+    {
+        return None;
+    }
+    Some(s.to_ascii_lowercase())
+}
+
 /// 规范化 Base32（Google Authenticator 设置密钥）：去空格与连字符、转大写，校验字符集与长度。
 fn sanitize_totp_secret(raw: &str) -> ApiResult<String> {
     let s: String = raw
@@ -187,6 +205,11 @@ fn sanitize_account(raw: &Value, existing: Option<&Value>) -> ApiResult<Value> {
         return Err(ApiError::BadRequest("请填写账号".into()));
     }
     let note = text("note", 300);
+    // githubUser：登录后从 GitHub 页面真实用户名绑定；仅接受合法用户名，非法值视为未绑定（不覆盖既有绑定）。
+    let github_user = match as_str(raw.get("githubUser")) {
+        Some(v) => sanitize_github_user(v).unwrap_or_else(|| as_str(base.get("githubUser")).unwrap_or("").to_string()),
+        None => as_str(base.get("githubUser")).unwrap_or("").to_string(),
+    };
     let password = if raw.get("clearPassword").and_then(|v| v.as_bool()).unwrap_or(false) {
         String::new()
     } else {
@@ -236,6 +259,7 @@ fn sanitize_account(raw: &Value, existing: Option<&Value>) -> ApiResult<Value> {
     Ok(json!({
         "id": id,
         "username": username,
+        "githubUser": github_user,
         "password": password,
         "totpSecret": totp_secret,
         "note": note,
@@ -248,6 +272,7 @@ fn public_account(a: &Value) -> Value {
     json!({
         "id": as_str(a.get("id")).unwrap_or(""),
         "username": account_username(a),
+        "githubUser": as_str(a.get("githubUser")).unwrap_or(""),
         "note": as_str(a.get("note")).unwrap_or(""),
         "passwordSet": !as_str(a.get("password")).unwrap_or("").is_empty(),
         "totpSet": !as_str(a.get("totpSecret")).unwrap_or("").is_empty(),
@@ -388,6 +413,23 @@ impl GithubConfig {
         Ok(Some(public_account(&acc)))
     }
 
+    /// 登录成功后把 GitHub 真实用户名绑定到账号记录：仅改 githubUser/updatedAt，密码与 TOTP 原样保留。
+    /// 返回脱敏记录，供前端展示「已绑定 GitHub: xxx」；后续切号按该值匹配头像切换器。
+    pub fn account_bind_github_user(&self, id: &str, aid: &str, user: &str) -> ApiResult<Option<Value>> {
+        let Some(clean) = sanitize_github_user(user) else {
+            return Ok(None);
+        };
+        let mut list = self.accounts_raw(id);
+        let Some(idx) = list.iter().position(|a| as_str(a.get("id")) == Some(aid)) else {
+            return Ok(None);
+        };
+        list[idx]["githubUser"] = json!(clean);
+        list[idx]["updatedAt"] = json!(now_iso());
+        let public = public_account(&list[idx]);
+        self.save_accounts(id, list)?;
+        Ok(Some(public))
+    }
+
     pub fn account_delete(&self, id: &str, aid: &str) -> ApiResult<bool> {
         let mut list = self.accounts_raw(id);
         let Some(idx) = list.iter().position(|a| as_str(a.get("id")) == Some(aid)) else {
@@ -491,6 +533,28 @@ mod tests {
         assert_eq!(priv_rec["password"], "pw-xyz");
         assert!(c.account_secret("a1", "missing").is_none());
         assert!(c.accounts_public("a1").to_string().contains("pw-xyz") == false);
+    }
+
+    #[test]
+    fn github_user_binding_validates_and_never_leaks_secret() {
+        let c = cfg();
+        let a = c.account_create("a1", &json!({"username": "公司号", "password": "pw-xyz", "note": "别名"})).unwrap();
+        let aid = a["id"].as_str().unwrap();
+        assert_eq!(a["githubUser"], json!(""), "未登录前未绑定真实用户名");
+        // 非法用户名不绑定
+        assert!(c.account_bind_github_user("a1", aid, "--bad--").unwrap().is_none());
+        assert!(c.account_bind_github_user("a1", aid, "has space").unwrap().is_none());
+        // 合法真实用户名绑定，大小写归一
+        let b = c.account_bind_github_user("a1", aid, "SunnyMoreMore").unwrap().unwrap();
+        assert_eq!(b["githubUser"], json!("sunnymoremore"));
+        assert_eq!(b["username"], json!("公司号"));
+        assert_eq!(c.account_secret("a1", aid).unwrap()["password"], json!("pw-xyz"), "绑定不影响密码");
+        assert!(!c.accounts_public("a1").to_string().contains("pw-xyz"));
+        // 编辑其他字段不丢绑定
+        let d = c.account_update("a1", aid, &json!({"note": "新备注"})).unwrap().unwrap();
+        assert_eq!(d["githubUser"], json!("sunnymoremore"));
+        assert_eq!(c.account_secret("a1", aid).unwrap()["githubUser"], json!("sunnymoremore"));
+        assert!(c.account_bind_github_user("a1", "missing", "octocat").unwrap().is_none());
     }
 
     #[test]

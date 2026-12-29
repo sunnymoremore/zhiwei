@@ -209,10 +209,11 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
       <div className="ai-block">
         <div className="ai-section-title">账号密码</div>
         <div className="files-hint" style={{ marginBottom: 10 }}>
-          只需填写账号、密码，备注与 2FA 密钥可选。账号密码与 2FA 密钥仅保存在面板本地（0600
+          只需填写账号、密码，备注与 2FA 密钥可选。密码与 2FA 密钥仅保存在面板本地（0600
           权限，仅管理员可见），不会回传到页面、接口响应或日志；编辑时留空表示保持不变。保存后可在 GitHub
-          应用桌面右上角点「一键登录」，选择账号一键填入或提交登录（需先打开 GitHub 登录页）；开启双因子时支持手动输入 6 位码或保存 TOTP
-          密钥全自动。
+          应用桌面右上角点「一键登录」，直接打开登录页自己输入账号密码，或对已保存密码的账号自动填入 / 自动登录
+          （无需先手动打开登录页）；切换账号走 GitHub 头像菜单免密切换。若面板自定义名与 GitHub 真实用户名不一致，
+          登录后可把真实用户名绑定到该账号，后续切号按绑定名匹配。
         </div>
         {accounts === null ? (
           <div className="files-hint">正在读取账号…</div>
@@ -225,6 +226,7 @@ export function GithubSettings({ id, isAdmin, toast }: { id: string; isAdmin: bo
                 <div className="sched-item-main">
                   <b className="sched-target">{a.username}</b>
                   <span className="tag tag-muted">{a.passwordSet ? '密码已保存' : '未设密码'}</span>
+                  {a.githubUser && <span className="tag tag-muted">GitHub: {a.githubUser}</span>}
                   {a.totpSet && <span className="tag tag-muted">2FA 已配置</span>}
                 </div>
                 {a.note && <div className="sched-content">{a.note}</div>}
