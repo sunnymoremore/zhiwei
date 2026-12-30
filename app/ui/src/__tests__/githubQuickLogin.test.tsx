@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-// GitHub 桌面「一键登录」：打开登录页自己输入 + 已保存账号自动填入（密码始终留在服务端）+ 头像免密切号 + 真实用户名绑定。
+// GitHub 桌面「一键登录」v1.3.0 三区布局（对齐 GitHub 原生行为）：
+// 状态区（已登录 + 登出 / 未登录 + 打开登录页）+ 账号列表（切换/登录/绑定/当前）+ 添加账号。
+// 密码始终留在服务端，前端请求体不含密码。
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GithubQuickLogin } from '../pages/desktop/GithubQuickLogin';
+import { __clearProbeCacheForTests, GithubQuickLogin } from '../pages/desktop/GithubQuickLogin';
 
 const fetchMock = vi.fn();
 const toast = vi.fn();
@@ -12,6 +14,7 @@ function json(data: unknown) {
 }
 
 beforeEach(() => {
+  __clearProbeCacheForTests();
   toast.mockReset();
   fetchMock.mockReset();
   fetchMock.mockImplementation((url: string, init?: RequestInit) => {
@@ -40,10 +43,10 @@ afterEach(() => {
 });
 
 describe('GithubQuickLogin', () => {
-  it('点「打开登录页自己登录」直接调 open-login，无需先手动打开登录页再点一键登录', async () => {
+  it('未登录时显示「GitHub 未登录」与「打开登录页自己登录」，点击直接调 open-login', async () => {
     render(<GithubQuickLogin id="app1" toast={toast} />);
     fireEvent.click(screen.getByText('一键登录'));
-    await waitFor(() => expect(screen.getByLabelText('选择登录账号')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('GitHub 未登录')).toBeTruthy());
     fireEvent.click(screen.getByText('打开登录页自己登录'));
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/github/open-login'))).toBe(true));
     const call = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/github/open-login'));
@@ -51,53 +54,7 @@ describe('GithubQuickLogin', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining('已在浏览器打开 GitHub 登录页'), 'ok'));
   });
 
-  it('「自动登录」只提交 submit=true，不传账号密码', async () => {
-    render(<GithubQuickLogin id="app1" toast={toast} />);
-    fireEvent.click(screen.getByText('一键登录'));
-    await waitFor(() => expect(screen.getByLabelText('选择登录账号')).toBeTruthy());
-    fireEvent.click(screen.getByText('自动登录'));
-    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/login'))).toBe(true));
-    const post = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/login'));
-    expect(JSON.parse(String(post![1].body))).toEqual({ submit: true });
-    expect(String(post![1].body)).not.toContain('password');
-    expect(toast).toHaveBeenCalledWith('已填入账号密码并提交登录', 'ok');
-  });
-
-  it('「自动填入」只提交 submit=false', async () => {
-    render(<GithubQuickLogin id="app1" toast={toast} />);
-    fireEvent.click(screen.getByText('一键登录'));
-    await waitFor(() => expect(screen.getByLabelText('选择登录账号')).toBeTruthy());
-    fireEvent.click(screen.getByText('自动填入'));
-    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/login'))).toBe(true));
-    const post = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/login'));
-    expect(JSON.parse(String(post![1].body))).toEqual({ submit: false });
-  });
-
-  it('服务端返回 needsOtp 时弹框要求输入 6 位码，再以 otp 提交', async () => {
-    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-      if (url.endsWith('/github/accounts') && !init?.method) {
-        return Promise.resolve(
-          json({ accounts: [{ id: 'acc1', username: 'octocat', githubUser: '', note: '', passwordSet: true, totpSet: false, updatedAt: '' }] }),
-        );
-      }
-      const body = init?.body ? JSON.parse(String(init.body)) : {};
-      if (body.otp) return Promise.resolve(json({ ok: true, detail: '已填入账号密码与双因子验证码并提交登录' }));
-      return Promise.resolve(json({ ok: false, needsOtp: true, detail: '需要双因子验证码，请输入 Google Authenticator 的 6 位码' }));
-    });
-    render(<GithubQuickLogin id="app1" toast={toast} />);
-    fireEvent.click(screen.getByText('一键登录'));
-    await waitFor(() => expect(screen.getByLabelText('选择登录账号')).toBeTruthy());
-    fireEvent.click(screen.getByText('自动登录'));
-    await waitFor(() => expect(screen.getByLabelText('双因子验证码')).toBeTruthy());
-    fireEvent.change(screen.getByLabelText('双因子验证码'), { target: { value: '123456' } });
-    fireEvent.click(screen.getByText('提交验证码'));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('已填入账号密码与双因子验证码并提交登录', 'ok'));
-    const post = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/login')).pop();
-    expect(JSON.parse(String(post![1].body))).toEqual({ submit: true, otp: '123456' });
-    expect(String(post![1].body)).not.toContain('password');
-  });
-
-  it('探测到已登录时显示用户名，且命中 alreadyLoggedIn 时提示无需重复登录', async () => {
+  it('已登录时状态区显示用户名与「登出」按钮，点击调 logout 接口', async () => {
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (url.endsWith('/github/accounts') && !init?.method) {
         return Promise.resolve(
@@ -107,8 +64,8 @@ describe('GithubQuickLogin', () => {
       if (url.endsWith('/github/login-status')) {
         return Promise.resolve(json({ ok: true, loggedIn: true, user: 'octocat' }));
       }
-      if (url.includes('/github/accounts/acc1/login')) {
-        return Promise.resolve(json({ ok: true, alreadyLoggedIn: true, user: 'octocat', detail: '该页面已登录 octocat，无需重复登录' }));
+      if (url.endsWith('/github/logout')) {
+        return Promise.resolve(json({ ok: true, detail: '已登出当前 GitHub 账号（其他已存会话保留，可随时切换回来）' }));
       }
       return Promise.resolve(json({ ok: true }));
     });
@@ -116,40 +73,16 @@ describe('GithubQuickLogin', () => {
     fireEvent.click(screen.getByText('一键登录'));
     await waitFor(() => expect(screen.getByText(/✓ 已登录/)).toBeTruthy());
     expect(screen.getByText('octocat', { selector: '.gh-login-state strong' })).toBeTruthy();
-    fireEvent.click(screen.getByText('自动登录'));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('该页面已登录 octocat，无需重复登录', 'info'));
-    expect(screen.queryByLabelText('双因子验证码')).toBeNull();
+    expect(screen.getByText('登出', { selector: '.gh-login-state button' })).toBeTruthy();
+    // 当前登录账号所在行显示「当前」徽标，无切换按钮
+    expect(screen.getByText('当前', { selector: '.gh-login-row-acts span' })).toBeTruthy();
+    expect(screen.queryByText('切换')).toBeNull();
+    fireEvent.click(screen.getByText('登出'));
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/github/logout') && c[1]?.method === 'POST')).toBe(true));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining('已登出当前 GitHub 账号'), 'ok'));
   });
 
-  it('未登录时状态栏提供「打开登录页」入口，点击后调 open-login', async () => {
-    render(<GithubQuickLogin id="app1" toast={toast} />);
-    fireEvent.click(screen.getByText('一键登录'));
-    await waitFor(() => expect(screen.getByText('GitHub 未登录')).toBeTruthy());
-    fireEvent.click(screen.getByText('打开登录页', { selector: '.gh-login-state button' }));
-    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/github/open-login'))).toBe(true));
-  });
-
-  it('下拉卡片可直接添加账号（密码可留空），保存后调 create 接口并刷新列表', async () => {
-    render(<GithubQuickLogin id="app1" toast={toast} />);
-    fireEvent.click(screen.getByText('一键登录'));
-    await waitFor(() => expect(screen.getByLabelText('选择登录账号')).toBeTruthy());
-    fireEvent.click(screen.getByText('＋ 添加账号'));
-    fireEvent.change(screen.getByLabelText('GitHub 用户名'), { target: { value: 'hubot' } });
-    fireEvent.change(screen.getByLabelText('备注'), { target: { value: '个人号' } });
-    fireEvent.click(screen.getByText('保存账号'));
-    await waitFor(() =>
-      expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/github/accounts') && c[1]?.method === 'POST')).toBe(true),
-    );
-    const post = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/github/accounts') && c[1]?.method === 'POST');
-    const body = JSON.parse(String(post![1].body));
-    expect(body.username).toBe('hubot');
-    expect(body.note).toBe('个人号');
-    expect(body.password).toBeUndefined();
-    await waitFor(() => expect(toast).toHaveBeenCalledWith('已添加账号 hubot，可自动登录或打开登录页手动登录', 'ok'));
-    expect(screen.getByText('＋ 添加账号')).toBeTruthy();
-  });
-
-  it('按绑定的 githubUser 精确匹配切号（force=true，免密）；下拉展示绑定名，不再提供 GitHub 设置按钮', async () => {
+  it('已登录时其他账号行显示「切换」，点击走头像切换器免密切换（force=true，请求体不含密码）', async () => {
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (url.endsWith('/github/accounts') && !init?.method) {
         return Promise.resolve(
@@ -164,7 +97,7 @@ describe('GithubQuickLogin', () => {
       if (url.endsWith('/github/login-status')) {
         return Promise.resolve(json({ ok: true, loggedIn: true, user: 'sunnymoremore' }));
       }
-      if (url.includes('/login')) {
+      if (url.includes('/accounts/acc2/login')) {
         return Promise.resolve(json({ ok: true, switched: true, user: 'hubot', detail: '已通过 GitHub 头像切换器免密切换到 hubot（无需输入密码）' }));
       }
       return Promise.resolve(json({ ok: true }));
@@ -172,60 +105,23 @@ describe('GithubQuickLogin', () => {
     render(<GithubQuickLogin id="app1" toast={toast} />);
     fireEvent.click(screen.getByText('一键登录'));
     await waitFor(() => expect(screen.getByText('sunnymoremore', { selector: '.gh-login-state strong' })).toBeTruthy());
-    // 下拉显示绑定真实名；无密码账号不展示自动填入/自动登录
-    expect(screen.getByRole('option', { name: /公司号A.*GitHub:sunnymoremore/ })).toBeTruthy();
-    expect(screen.queryByText('自动登录')).toBeNull();
-    // 默认选中就是当前登录账号：不显示切换按钮
-    expect(screen.queryByText('切换到此账号')).toBeNull();
-    fireEvent.change(screen.getByLabelText('选择登录账号'), { target: { value: 'acc2' } });
-    fireEvent.click(screen.getByText('切换到此账号'));
+    // 账号行展示绑定真实名；当前账号标「当前」，另一账号给「切换」
+    expect(screen.getByText(/⇄ sunnymoremore/)).toBeTruthy();
+    expect(screen.getByText(/⇄ hubot/)).toBeTruthy();
+    expect(screen.getByText('当前', { selector: '.gh-login-row-acts span' })).toBeTruthy();
+    fireEvent.click(screen.getByText('切换'));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('已通过 GitHub 头像切换器免密切换到 hubot（无需输入密码）', 'ok'));
-    const post = fetchMock.mock.calls.filter((c) => String(c[0]).endsWith('/login')).pop();
+    const post = fetchMock.mock.calls.find((c) => String(c[0]).includes('/accounts/acc2/login'));
     expect(JSON.parse(String(post![1].body))).toEqual({ submit: true, force: true });
-    expect(screen.queryByText('GitHub 设置')).toBeNull();
+    expect(String(post![1].body)).not.toContain('password');
   });
 
-  it('切号目标不在浏览器已存会话时提示先手动登录一次，并列出可切换账号，不弹密码流程', async () => {
-    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-      if (url.endsWith('/github/accounts') && !init?.method) {
-        return Promise.resolve(
-          json({
-            accounts: [
-              { id: 'acc1', username: '公司号A', githubUser: 'sunnymoremore', note: '', passwordSet: true, totpSet: false, updatedAt: '' },
-              { id: 'acc2', username: '个人号B', githubUser: 'notloggedin', note: '', passwordSet: true, totpSet: false, updatedAt: '' },
-            ],
-          }),
-        );
-      }
-      if (url.endsWith('/github/login-status')) {
-        return Promise.resolve(json({ ok: true, loggedIn: true, user: 'sunnymoremore' }));
-      }
-      if (url.includes('/login')) {
-        return Promise.resolve(json({
-          ok: false,
-          noSavedSession: true,
-          available: ['sunnymoremore', 'otheracc'],
-          detail: '该账号不在 GitHub 浏览器已登录会话中，请先在浏览器手动登录一次（切换不自动输入密码）；当前可切换账号：sunnymoremore / otheracc',
-        }));
-      }
-      return Promise.resolve(json({ ok: true }));
-    });
-    render(<GithubQuickLogin id="app1" toast={toast} />);
-    fireEvent.click(screen.getByText('一键登录'));
-    await waitFor(() => expect(screen.getByText('sunnymoremore', { selector: '.gh-login-state strong' })).toBeTruthy());
-    fireEvent.change(screen.getByLabelText('选择登录账号'), { target: { value: 'acc2' } });
-    fireEvent.click(screen.getByText('切换到此账号'));
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining('请先在浏览器手动登录一次'), 'info'));
-    await waitFor(() => expect(screen.getByText(/当前浏览器可切换账号：sunnymoremore \/ otheracc/)).toBeTruthy());
-    expect(screen.queryByLabelText('双因子验证码')).toBeNull();
-  });
-
-  it('登录后可将真实 GitHub 用户名绑定到所选账号（自定义名与真实名对不上时）', async () => {
+  it('绑定名与当前登录名不符的账号行提供「绑定」按钮修正，点击调 bind 接口', async () => {
     let bound = false;
     fetchMock.mockImplementation((url: string, init?: RequestInit) => {
       if (url.endsWith('/github/accounts') && !init?.method) {
         return Promise.resolve(json({
-          accounts: [{ id: 'acc1', username: '公司号A', githubUser: bound ? 'sunnymoremore' : '', note: '', passwordSet: false, totpSet: false, updatedAt: '' }],
+          accounts: [{ id: 'acc1', username: '公司号A', githubUser: bound ? 'sunnymoremore' : 'wrongname', note: '', passwordSet: false, totpSet: false, updatedAt: '' }],
         }));
       }
       if (url.endsWith('/github/login-status')) {
@@ -239,10 +135,96 @@ describe('GithubQuickLogin', () => {
     });
     render(<GithubQuickLogin id="app1" toast={toast} />);
     fireEvent.click(screen.getByText('一键登录'));
-    await waitFor(() => expect(screen.getByText('把当前登录用户名绑定到所选账号')).toBeTruthy());
-    fireEvent.click(screen.getByText('把当前登录用户名绑定到所选账号'));
+    await waitFor(() => expect(screen.getByText('sunnymoremore', { selector: '.gh-login-state strong' })).toBeTruthy());
+    // 历史错绑（wrongname ≠ 当前登录名 sunnymoremore）→ 行内出现「绑定」修正按钮
+    const bindBtn = await waitFor(() => screen.getByText('绑定', { selector: '.gh-login-row-acts button' }));
+    fireEvent.click(bindBtn);
     await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/github/accounts/acc1/bind'))).toBe(true));
     await waitFor(() => expect(toast).toHaveBeenCalledWith('已绑定 GitHub 真实用户名 sunnymoremore，后续切号将按此名称匹配', 'ok'));
-    await waitFor(() => expect(screen.getByText(/✓ 已绑定 GitHub 真实用户名 sunnymoremore/)).toBeTruthy());
+    // 重绑后行内变为「当前」徽标
+    await waitFor(() => expect(screen.getByText('当前', { selector: '.gh-login-row-acts span' })).toBeTruthy());
+  });
+
+  it('未登录时保存过密码的账号行显示「登录」，请求体只含 submit=true', async () => {
+    render(<GithubQuickLogin id="app1" toast={toast} />);
+    fireEvent.click(screen.getByText('一键登录'));
+    await waitFor(() => expect(screen.getByText('GitHub 未登录')).toBeTruthy());
+    fireEvent.click(screen.getByText('登录', { selector: '.gh-login-row-acts button' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/accounts/acc1/login'))).toBe(true));
+    const post = fetchMock.mock.calls.find((c) => String(c[0]).includes('/accounts/acc1/login'));
+    expect(JSON.parse(String(post![1].body))).toEqual({ submit: true });
+    expect(String(post![1].body)).not.toContain('password');
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('已填入账号密码并提交登录', 'ok'));
+  });
+
+  it('服务端返回 needsOtp 时弹出验证码输入，再以 otp 提交；noSavedSession 时提示手动登录并列出可切换账号', async () => {
+    fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.endsWith('/github/accounts') && !init?.method) {
+        return Promise.resolve(
+          json({
+            accounts: [
+              { id: 'acc1', username: '公司号A', githubUser: 'sunnymoremore', note: '', passwordSet: true, totpSet: false, updatedAt: '' },
+              { id: 'acc2', username: '个人号B', githubUser: 'notloggedin', note: '', passwordSet: true, totpSet: false, updatedAt: '' },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith('/github/login-status')) {
+        return Promise.resolve(json({ ok: true, loggedIn: false }));
+      }
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (String(url).includes('/accounts/acc2/login')) {
+        if (body.otp) return Promise.resolve(json({ ok: true, detail: '已填入账号密码与双因子验证码并提交登录' }));
+        return Promise.resolve(json({ ok: false, needsOtp: true, detail: '需要双因子验证码，请输入 Google Authenticator 的 6 位码' }));
+      }
+      if (String(url).includes('/accounts/acc1/login')) {
+        return Promise.resolve(json({
+          ok: false,
+          noSavedSession: true,
+          available: ['sunnymoremore', 'otheracc'],
+          detail: '该账号不在 GitHub 浏览器已登录会话中，请先在浏览器手动登录一次（切换不自动输入密码）；当前可切换账号：sunnymoremore / otheracc',
+        }));
+      }
+      return Promise.resolve(json({ ok: true }));
+    });
+    render(<GithubQuickLogin id="app1" toast={toast} />);
+    fireEvent.click(screen.getByText('一键登录'));
+    await waitFor(() => expect(screen.getByText('GitHub 未登录')).toBeTruthy());
+    // acc1 切号失败：目标不在已存会话 → 提示手动登录 + 可切换账号列表，不弹验证码
+    const rows = document.querySelectorAll('.gh-login-row');
+    expect(rows.length).toBe(2);
+    fireEvent.click(screen.getAllByText('登录', { selector: '.gh-login-row-acts button' })[0]);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining('请先在浏览器手动登录一次'), 'info'));
+    await waitFor(() => expect(screen.getByText(/当前浏览器可切换账号：sunnymoremore \/ otheracc/)).toBeTruthy());
+    expect(screen.queryByLabelText('双因子验证码')).toBeNull();
+    // acc2 自动登录触发 2FA：弹验证码输入，提交带 otp（点击第二行账号的登录按钮）
+    fireEvent.click(screen.getAllByText('登录', { selector: '.gh-login-row-acts button' })[1]);
+    await waitFor(() => expect(screen.getByLabelText('双因子验证码')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('双因子验证码'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByText('提交验证码'));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('已填入账号密码与双因子验证码并提交登录', 'ok'));
+    const post = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/accounts/acc2/login')).pop();
+    expect(JSON.parse(String(post![1].body))).toEqual({ submit: true, otp: '123456' });
+    expect(String(post![1].body)).not.toContain('password');
+  });
+
+  it('下拉卡片可直接添加账号（密码可留空），保存后调 create 接口并刷新列表', async () => {
+    render(<GithubQuickLogin id="app1" toast={toast} />);
+    fireEvent.click(screen.getByText('一键登录'));
+    await waitFor(() => expect(screen.getByText('GitHub 未登录')).toBeTruthy());
+    fireEvent.click(screen.getByText('＋ 添加账号'));
+    fireEvent.change(screen.getByLabelText('GitHub 用户名'), { target: { value: 'hubot' } });
+    fireEvent.change(screen.getByLabelText('备注'), { target: { value: '个人号' } });
+    fireEvent.click(screen.getByText('保存账号'));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/github/accounts') && c[1]?.method === 'POST')).toBe(true),
+    );
+    const post = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/github/accounts') && c[1]?.method === 'POST');
+    const body = JSON.parse(String(post![1].body));
+    expect(body.username).toBe('hubot');
+    expect(body.note).toBe('个人号');
+    expect(body.password).toBeUndefined();
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('已添加账号 hubot', 'ok'));
+    expect(screen.getByText('＋ 添加账号')).toBeTruthy();
   });
 });

@@ -144,6 +144,38 @@ pub async fn open_login(
     Ok((no_store(), Json(result)))
 }
 
+/// POST 登出当前 GitHub 账号：调 guest CDP 脚本（action=logout），打开 /logout 确认页并点 Sign out。
+/// 与 GitHub 原生登出一致：只结束当前活动会话，其他已存会话保留在浏览器账号切换器中。
+pub async fn logout(
+    State(s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Path(id): Path<String>,
+) -> ApiResult<([(header::HeaderName, &'static str); 1], Json<Value>)> {
+    check_github_app(&s, &id)?;
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    let payload = json!({ "action": "logout", "port": 9222 }).to_string();
+    let out = crate::docker_shared::exec_capture_stdin(
+        &inst.container_name,
+        &["python3", "/zw/zw-github-login.py"],
+        "abc",
+        payload.into_bytes(),
+    )
+    .await
+    .map_err(|e| ApiError::BadRequest(format!("登出执行失败：{e}")))?;
+    let result: Value = serde_json::from_str(out.trim())
+        .unwrap_or_else(|_| json!({ "ok": false, "detail": "登出返回格式异常" }));
+    if result.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        let detail = result
+            .get("detail")
+            .and_then(|v| v.as_str())
+            .unwrap_or("登出失败")
+            .to_string();
+        return Err(ApiError::BadRequest(detail));
+    }
+    crate::journal::append_panel("INFO", &format!("[github] 应用 {} 已登出当前 GitHub 账号", id));
+    Ok((no_store(), Json(result)))
+}
+
 /// 在 GitHub 登录页一键填入账号密码 / 一键提交登录 / 双因子验证码 / 原生头像免密切号。
 /// 密码与 TOTP 密钥只经 docker exec stdin 送进 guest 的 CDP 辅助脚本，不进命令行、环境变量、日志或前端响应。
 /// force=true（切号）：走 GitHub 头像菜单账号切换器免密切换，按登录后绑定的 githubUser（回退 username）

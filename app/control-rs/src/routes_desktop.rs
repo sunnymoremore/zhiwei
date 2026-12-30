@@ -673,6 +673,26 @@ pub async fn pilot_viewers(
     Ok(Json(serde_json::json!({ "current": cur, "frozen": frozen })))
 }
 
+/// POST /api/apps/{id}/pilot/viewers/leave —— 页面离开/关闭时主动释放 viewer（pagehide 用 keepalive 发送）。
+/// 清掉 current 与本页的 superseded 记录，避免外部链接反复进出后提示「有多个窗口打开」。
+pub async fn pilot_viewer_leave(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    if let Some(v) = viewer_of(&headers, &q) {
+        crate::remote_viewers::leave(&id, &v);
+        crate::pilot::forget_superseded(&id, &v);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// POST /api/apps/{id}/pilot/grab（强夺）
 pub async fn pilot_grab(
     State(s): State<Arc<AppState>>,

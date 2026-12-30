@@ -15,7 +15,6 @@ export default function FileViewPage() {
   const navigate = useNavigate();
   const [size, setSize] = useState(0);
   const [embedReady, setEmbedReady] = useState<boolean | null>(null); // null=判定中
-  const [closed, setClosed] = useState(false);
   const id = params.get('app') || '';
   const name = params.get('name') || '';
   const scope = params.get('scope') === 'shared' ? 'shared' : 'desktop';
@@ -47,23 +46,21 @@ export default function FileViewPage() {
     };
   }, [isOffice]);
 
-  // /file-view 是独立的全屏标签页（由 rel=noopener 打开，window.opener 为 null）。
-  // 关闭时只尝试关闭本标签页，绝不 navigate('/i/:id')：那会让这个标签页变成第二个工作台并抢占 VNC 通道。
+  // /file-view 是独立全屏标签页。手机浏览器常不允许脚本 window.close() 关闭此标签页，
+  // 以前先 setClosed(true) 会直接显示「已关闭，请直接关闭此标签页」死胡同页。
+  // 现在：先通知来源工作台让出桌面（避免两条 VNC 链接互相抢占），再尝试 window.close()；
+  // 若浏览器未关闭（代码继续执行），直接回到对应应用界面 /i/:id，不再停留在死胡同提示页。
   const handleClose = () => {
-    setClosed(true);
+    try {
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage({ type: 'zhiwei:file-view-return', appId: id }, window.location.origin);
+      }
+    } catch {
+      /* 跨源或 opener 已关闭：忽略 */
+    }
     window.close();
+    navigate(id ? `/i/${encodeURIComponent(id)}` : '/', { replace: true });
   };
-
-  if (closed) {
-    return (
-      <div className="center-screen">
-        <div className="muted small">已关闭，请直接关闭此标签页。</div>
-        <button type="button" className="btn" style={{ marginTop: 12 }} onClick={() => window.close()}>
-          关闭标签页
-        </button>
-      </div>
-    );
-  }
 
   if (!id || !name) {
     return (

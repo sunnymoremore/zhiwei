@@ -211,6 +211,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/apps/{id}/github/accounts/{aid}/bind", post(routes_github::account_bind_current))
         .route("/api/apps/{id}/github/login-status", get(routes_github::login_status))
         .route("/api/apps/{id}/github/open-login", post(routes_github::open_login))
+        .route("/api/apps/{id}/github/logout", post(routes_github::logout))
         .route("/api/admin/lan-bridge", get(routes_lan::bridge_get).put(routes_lan::bridge_save))
         .route("/api/admin/apps/{id}/network", get(routes_lan::app_network_get).patch(routes_lan::app_network_save))
         .route("/api/apps/{id}/auto-reply/config", get(routes_ai_app::auto_reply_config_get).post(routes_ai_app::auto_reply_config_post))
@@ -236,6 +237,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/apps/{id}/pilot", get(routes_desktop::pilot_get))
         .route("/api/apps/{id}//pilot", get(routes_desktop::pilot_get))
         .route("/api/apps/{id}/pilot/viewers", get(routes_desktop::pilot_viewers))
+        .route("/api/apps/{id}/pilot/viewers/leave", post(routes_desktop::pilot_viewer_leave))
         .route("/api/apps/{id}/pilot/grab", post(routes_desktop::pilot_grab))
         // 前端 controlTake 调 /pilot/take（强制接管，语义同 grab）；Node 也只有 grab，故 take→grab 别名。
         .route("/api/apps/{id}/pilot/take", post(routes_desktop::pilot_grab))

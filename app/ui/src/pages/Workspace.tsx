@@ -833,6 +833,37 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [showVnc, id, soundOn, superseded, audioBridgeOn]);
 
+  // 页面离开/关闭时主动释放 viewer 登记（含从飞牛 Docker 容器链接进入后关闭的场景）：
+  // 仅靠 WS 断开触发 release 不够及时，且 superseded 冻结记录不会清；keepalive 在 pagehide 时仍可送达，
+  // 避免反复进出后误报「该桌面正在其他窗口显示 / 另有 N 个已冻结的旧窗口」。
+  useEffect(() => {
+    if (!id) return;
+    const releaseViewer = () => {
+      void api.desktopViewerLeave(id, true);
+    };
+    window.addEventListener('pagehide', releaseViewer);
+    return () => {
+      window.removeEventListener('pagehide', releaseViewer);
+      releaseViewer(); // 路由切换离开本应用时同样释放
+    };
+  }, [id]);
+
+  // /file-view 内置编辑器关闭且当前浏览器无法 window.close() 时，会退回本应用标签页并通知本页让出桌面，
+  // 避免同一标签页重新打开 /i/:id 后与这里形成两条 VNC 链接互相抢占。
+  useEffect(() => {
+    const appId = id;
+    if (!appId) return;
+    const onMsg = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      if (e.data?.type === 'zhiwei:file-view-return' && e.data?.appId === appId) {
+        void api.desktopViewerLeave(appId, true);
+        nav('/', { replace: true });
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [id, nav]);
+
   // Let "clicking the desktop canvas" also un-suspend audio: the browser autoplay policy suspends AudioContext until a user gesture resumes it; but the audio bridge's
   // gesture listener is bound to the parent window, while users click the desktop inside the same-origin iframe and events don't bubble up → "clicking the canvas did nothing, had to flip the Sound
   // toggle off and on". This adds a gesture listener inside the iframe: clicking the desktop or pressing a key calls resumePlayback() to resume playback.

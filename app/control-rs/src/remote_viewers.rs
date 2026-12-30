@@ -11,6 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::task::AbortHandle;
 
 const SUPERSEDED_KEEP: usize = 32;
+/// 冻结页面提示保留时长（10 分钟）：超过后认为该旧窗口已关闭，避免反复进出累积「另有 N 个已冻结的旧窗口」。
+const FROZEN_TTL_MS: u64 = 10 * 60 * 1000;
 
 #[derive(Clone)]
 pub struct ReplacedBy {
@@ -142,6 +144,20 @@ pub fn release(inst: &str, viewer: &str) {
     }
 }
 
+/// 页面离开/关闭时主动释放：除 release 的当前摘除外，还清掉该 viewer 自己作为「已冻结旧窗口」的记录，
+/// 并顺带清理过期的冻结记录，避免多次进入后冻结窗口数不断累积。
+pub fn leave(inst: &str, viewer: &str) {
+    let mut r = reg().lock().unwrap();
+    if r.current.get(inst).map(|c| c.id == viewer).unwrap_or(false) {
+        r.current.remove(inst);
+    }
+    if let Some(m) = r.superseded.get_mut(inst) {
+        m.remove(viewer);
+        let now = now_ms();
+        m.retain(|_, rep| now.saturating_sub(rep.at) <= FROZEN_TTL_MS);
+    }
+}
+
 /// 该应用当前是否有人在看桌面（近似 Node isUserActive：自动开链接时避免抢占正在操作用户的焦点）。
 pub fn has_viewer(inst: &str) -> bool {
     reg().lock().unwrap().current.contains_key(inst)
@@ -159,12 +175,15 @@ pub fn describe(inst: &str) -> Option<ViewerInfo> {
 }
 
 /// 该应用已被顶替、但页面可能仍开着的 viewer 列表（label=顶替者的设备标签，since_ms=被顶替时间）。
+/// 仅返回 FROZEN_TTL_MS 内的记录：过期视为已关闭，避免旧窗口计数无限累积。
 pub fn frozen(inst: &str) -> Vec<ViewerInfo> {
     let r = reg().lock().unwrap();
+    let now = now_ms();
     r.superseded
         .get(inst)
         .map(|m| {
             m.iter()
+                .filter(|(_, rep)| now.saturating_sub(rep.at) <= FROZEN_TTL_MS)
                 .map(|(id, rep)| ViewerInfo { id: id.clone(), label: rep.by.clone(), username: String::new(), since_ms: rep.at })
                 .collect()
         })
@@ -283,5 +302,28 @@ mod tests {
         release(inst, "vB");
         assert!(describe(inst).is_none());
         assert_eq!(frozen(inst).len(), 1);
+        // 冻结页主动离开：清掉自己作为旧窗口的记录，不再计入 frozen
+        leave(inst, "vA");
+        assert!(frozen(inst).is_empty());
+    }
+
+    #[tokio::test]
+    async fn leave_clears_current_and_frozen() {
+        let inst = "testinst0004";
+        release(inst, "vLeaveA");
+        release(inst, "vLeaveB");
+        bind(inst, "vLeaveA", "admin", "Chrome", dummy_handle());
+        bind(inst, "vLeaveB", "admin", "iPhone", dummy_handle());
+        assert_eq!(describe(inst).map(|v| v.id), Some("vLeaveB".into()));
+        assert_eq!(frozen(inst).len(), 1);
+        // 当前页离开：current 清掉，自己的 frozen 记录清掉；被顶替的 vLeaveA 页面可能仍开着，其冻结记录保留（TTL 兜底）
+        leave(inst, "vLeaveB");
+        assert!(describe(inst).is_none());
+        assert_eq!(frozen(inst).len(), 1, "被顶替的旧窗口记录保留，等待 TTL 或其主动离开");
+        assert!(is_superseded(inst, "vLeaveA").is_some(), "旧页重连仍应被拒，防止反踢");
+        assert!(is_superseded(inst, "vLeaveB").is_none(), "离开者的冻结记录已清");
+        // 被顶替页也离开：冻结记录随之清掉
+        leave(inst, "vLeaveA");
+        assert!(frozen(inst).is_empty());
     }
 }

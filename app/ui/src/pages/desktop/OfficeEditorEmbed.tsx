@@ -3,6 +3,7 @@
 // 取代跨域深链方案：不再依赖 NAS 应用深链与 FN Connect 边缘代理，局域网与远程（隧道子域名）一致可用。
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../client';
+import { isTouchCapableDevice } from '../../touchInput';
 import { buildInlineUrl } from './filePreviewUrl';
 import { EDITOR_IFRAME_SRC, isEditorEvent, makeCommand } from './officeEditorProtocol';
 
@@ -41,6 +42,62 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
   const [saveState, setSaveState] = useState<SaveState>('');
   const [conflictHint, setConflictHint] = useState('');
   const [conflictCurrent, setConflictCurrent] = useState<ConflictCurrent>(null);
+
+  // 移动端键盘开关：与 Workspace 一致——触屏默认「关」，点击编辑器输入区不自动弹软键盘；
+  // 需要输入时点右下角悬浮「键盘」按钮开启。桌面端恒「开」（保持原行为）。
+  const [showTouchToggle] = useState(isTouchCapableDevice);
+  const [kbdMode, setKbdMode] = useState<'on' | 'off'>(() => (isTouchCapableDevice() ? 'off' : 'on'));
+  const kbdModeRef = useRef(kbdMode);
+  kbdModeRef.current = kbdMode;
+  const [kbLift, setKbLift] = useState(0);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const onResize = () => setKbLift(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
+    onResize();
+    vv.addEventListener('resize', onResize);
+    return () => vv.removeEventListener('resize', onResize);
+  }, []);
+  // 把键盘模式同步进同源 iframe：关→可输入元素 inputmode=none + 失焦，并在 focusin 捕获阶段拦截阻止弹键盘；
+  // 开→移除 inputmode 并聚焦编辑器输入区唤出软键盘。iframe 每次重建(reloadKey)都要重装拦截。
+  const applyKbdMode = useCallback((mode: 'on' | 'off') => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc) return;
+    doc.documentElement.dataset.zwKbd = mode;
+    doc.querySelectorAll<HTMLElement>('input, textarea, [contenteditable]').forEach((el) => {
+      if (mode === 'off') el.setAttribute('inputmode', 'none');
+      else el.removeAttribute('inputmode');
+    });
+    if (mode === 'off') {
+      const active = doc.activeElement as HTMLElement | null;
+      if (active && active !== doc.body) active.blur();
+      iframeRef.current?.blur();
+    } else {
+      const first = doc.querySelector<HTMLElement>('[contenteditable="true"], textarea, input:not([type="hidden"])');
+      first?.focus({ preventScroll: true });
+    }
+  }, []);
+  const installKbdGuard = useCallback(() => {
+    const doc = iframeRef.current?.contentDocument;
+    if (!doc) return;
+    doc.addEventListener(
+      'focusin',
+      (e) => {
+        if (kbdModeRef.current === 'off') {
+          const t = e.target as HTMLElement | null;
+          if (t && (t.matches('input, textarea, [contenteditable]') || t.isContentEditable)) {
+            t.setAttribute('inputmode', 'none');
+            t.blur();
+          }
+        }
+      },
+      true,
+    );
+    applyKbdMode(kbdModeRef.current);
+  }, [applyKbdMode]);
+  useEffect(() => {
+    applyKbdMode(kbdMode);
+  }, [kbdMode, phase, reloadKey, applyKbdMode]);
 
   /** 把编辑器导出的文件写回面板（expect 指纹冲突保护；force 时跳过校验）。 */
   const writeBack = useCallback(
@@ -338,7 +395,20 @@ export default function OfficeEditorEmbed({ id, name, scope, url, size, onClose 
         title={`编辑 ${name}`}
         className="office-embed-frame"
         allow="clipboard-write"
+        onLoad={installKbdGuard}
       />
+      {showTouchToggle && (
+        <button
+          type="button"
+          className={'btn kbd-fab' + (kbdMode === 'on' ? ' btn-primary' : '')}
+          style={{ bottom: kbLift > 0 ? kbLift + 10 : 20 }}
+          aria-pressed={kbdMode === 'on'}
+          title={kbdMode === 'on' ? '收起键盘' : '弹出键盘以便输入'}
+          onClick={() => setKbdMode((m) => (m === 'on' ? 'off' : 'on'))}
+        >
+          键盘
+        </button>
+      )}
     </div>
   );
 }

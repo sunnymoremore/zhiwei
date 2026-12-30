@@ -7,15 +7,13 @@ import { api } from '../client';
 import { InstanceIcon } from '../AppGlyph';
 import { Icon } from './icons';
 import { appStatusOf } from './appStatus';
-import { filterAppInstances, useAppFilter } from './appFilter';
-import { AppFilterSelect } from './AppFilterSelect';
 
 export function Sidebar({ collapsed, onToggleCollapsed }: { collapsed: boolean; onToggleCollapsed: () => void }) {
   const { user, logout } = useAuth();
   const { confirm } = useUI();
   const { instances } = useInstances();
-  const [filterMode] = useAppFilter();
-  const visibleInstances = filterAppInstances(instances, filterMode);
+  // v1.3.0 反馈：侧栏应用列表固定只显示在线应用，不再提供筛选下拉
+  const visibleInstances = instances.filter((i) => appStatusOf(i).cls === 'st-on');
   const nav = useNavigate();
   const loc = useLocation();
   const isAdmin = user?.role === 'admin';
@@ -50,12 +48,10 @@ export function Sidebar({ collapsed, onToggleCollapsed }: { collapsed: boolean; 
         </button>
       </nav>
 
-      <div className="sb-section sb-section-filter">
-        <span>应用</span>
-        <AppFilterSelect className="sb-filter-select" />
-      </div>
       <div className="sb-list">
-        {visibleInstances.length === 0 && <div className="sb-empty">{instances.length === 0 ? '暂无可用应用' : '当前筛选下无应用'}</div>}
+        {visibleInstances.length === 0 && (
+          <div className="sb-empty">{instances.length === 0 ? '暂无可用应用' : '暂无在线应用'}</div>
+        )}
         {visibleInstances.map((inst) => {
           const on = loc.pathname === `/i/${inst.id}`;
           const st = appStatusOf(inst);

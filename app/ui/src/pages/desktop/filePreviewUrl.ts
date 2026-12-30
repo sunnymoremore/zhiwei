@@ -12,10 +12,12 @@ export function buildFileViewUrl(id: string, name: string, scope: 'desktop' | 's
 export function openFileViewInNewTab(id: string, name: string, scope: 'desktop' | 'shared' = 'desktop', edit = false): void {
   // 用 anchor 点击方式开新标签页：window.open(url, '_blank', 'noopener') 按规范恒返回 null，
   // 会误判为被拦截而降级 window.location.assign，导致原页面也跟着跳转（v1.2.0-snapshot 实测问题）。
+  // 同源面板保留 opener（rel=opener）：/file-view 关闭时可通知来源工作台让出 VNC 桌面，
+  // 避免手机端 window.close() 失效后退回 /i/:id 形成两条 VNC 链接互相抢占。
   const a = document.createElement('a');
   a.href = buildFileViewUrl(id, name, scope, edit);
   a.target = '_blank';
-  a.rel = 'noopener noreferrer';
+  a.rel = 'opener';
   document.body.appendChild(a);
   a.click();
   a.remove();

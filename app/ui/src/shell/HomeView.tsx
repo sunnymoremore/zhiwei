@@ -9,18 +9,20 @@ import { IcShield, IcChevronRight, IcPlus } from '../glyphs';
 import { GridName, StateWord, PenMark } from '../widgets';
 import { Icon } from './icons';
 import { appStatusOf } from './appStatus';
-import { filterAppInstances, useAppFilter } from './appFilter';
-import { AppFilterSelect } from './AppFilterSelect';
+import { filterAppInstances, type HomeStatFilter } from './appFilter';
 
 export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => void; onChangePassword: () => void }) {
   const { user } = useAuth();
   const { instances, loaded } = useInstances();
-  const [filterMode] = useAppFilter();
-  const visibleInstances = filterAppInstances(instances, filterMode);
+  // v1.3.0 反馈：主页筛选由顶部状态统计栏目点击驱动（应用=全部 / 在线 / 离线-其它），不再提供下拉框；
+  // 再点一次当前统计取消筛选。侧栏应用列表固定只显示在线应用。
+  const [statFilter, setStatFilter] = useState<HomeStatFilter>('all');
+  const visibleInstances = filterAppInstances(instances, statFilter);
   const nav = useNavigate();
   const isAdmin = user?.role === 'admin';
   const isViewer = user?.role === 'viewer';
   const online = instances.filter((i) => appStatusOf(i).cls === 'st-on').length;
+  const toggleStat = (mode: HomeStatFilter) => setStatFilter((m) => (m === mode ? 'all' : mode));
 
   return (
     <div className="ws-page">
@@ -37,21 +39,39 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
           {isAdmin && <span className="tag">系统管理员</span>}
         </h1>
 
-        {/* App overview stat strip: counts readable at a glance, replacing a sentence that says only two things */}
+        {/* App overview stat strip: counts readable at a glance; clickable to filter the grid below */}
         {loaded && instances.length > 0 && (
-          <div className="home-stats" role="group" aria-label="应用概览">
-            <div className="stat-cell">
+          <div className="home-stats" role="group" aria-label="应用状态筛选：点击统计筛选下方应用">
+            <button
+              type="button"
+              className={'stat-cell' + (statFilter === 'all' ? ' on' : '')}
+              aria-pressed={statFilter === 'all'}
+              title="显示全部应用"
+              onClick={() => toggleStat('all')}
+            >
               <span className="stat-num">{instances.length}</span>
               <span className="stat-label">应用</span>
-            </div>
-            <div className="stat-cell">
+            </button>
+            <button
+              type="button"
+              className={'stat-cell' + (statFilter === 'on' ? ' on' : '')}
+              aria-pressed={statFilter === 'on'}
+              title="只显示在线应用"
+              onClick={() => toggleStat('on')}
+            >
               <span className="stat-num stat-num-on">{online}</span>
               <span className="stat-label">在线</span>
-            </div>
-            <div className="stat-cell">
+            </button>
+            <button
+              type="button"
+              className={'stat-cell' + (statFilter === 'off' ? ' on' : '')}
+              aria-pressed={statFilter === 'off'}
+              title="只显示离线 / 其它状态应用"
+              onClick={() => toggleStat('off')}
+            >
               <span className="stat-num">{instances.length - online}</span>
               <span className="stat-label">离线 / 其它</span>
-            </div>
+            </button>
           </div>
         )}
 
@@ -71,9 +91,15 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
         )}
 
         <div className="section-row">
-          <h2 className="section-title">我的应用</h2>
+          <h2 className="section-title">
+            我的应用
+            {statFilter !== 'all' && (
+              <button type="button" className="btn-text" onClick={() => setStatFilter('all')}>
+                （已按{statFilter === 'on' ? '在线' : '离线 / 其它'}筛选，取消）
+              </button>
+            )}
+          </h2>
           <span className="section-row-actions">
-            <AppFilterSelect className="home-filter-select" />
             {isAdmin && (
               <>
                 <button type="button" className="btn-text btn-text-icon" onClick={() => nav('/admin?create=app')}>
@@ -105,7 +131,7 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
         ) : loaded && visibleInstances.length === 0 ? (
           <div className="empty-state">
             <div className="empty-title">当前筛选下没有应用</div>
-            <div className="empty-sub">共 {instances.length} 个应用被筛选隐藏，可切换筛选口径查看。</div>
+            <div className="empty-sub">点击上方状态统计（应用 / 在线 / 离线-其它）可切换或取消筛选。</div>
           </div>
         ) : (
           <div className="inst-grid" role="group" aria-label="我的应用">

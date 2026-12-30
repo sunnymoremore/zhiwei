@@ -450,6 +450,14 @@ const pilotApi = {
       `/api/apps/${id}/pilot/viewers`,
       { headers: viewerHeader },
     ),
+  // 页面离开/关闭时主动释放 viewer（keepalive 保证在 pagehide 时仍能发出），避免反复进出累积冻结窗口。
+  desktopViewerLeave: (id: string, keepalive = false) =>
+    fetch(`/api/apps/${id}/pilot/viewers/leave`, {
+      method: 'POST',
+      headers: viewerHeader,
+      credentials: 'same-origin',
+      keepalive,
+    }).catch(() => {}),
   // kind=key means real keyboard input (AI auto-reply briefly yields to it); mouse clicks/scrolling only renew control and do not block auto-reply.
   controlBeat: (id: string, kind?: 'key' | 'mouse') =>
     sendRequest<{ mine: boolean; holder: string }>(`/api/apps/${id}//pilot/beat`, {
@@ -729,6 +737,9 @@ const githubApi = {
     sendRequest<{ ok: boolean; navigated?: boolean; opened?: boolean }>(`/api/apps/${id}/github/open-login`, {
       method: 'POST',
     }),
+  // 登出当前 GitHub 账号（与 GitHub 原生 Sign out 一致；其他已存会话保留在账号切换器中）
+  githubLogout: (id: string) =>
+    sendRequest<{ ok: boolean; detail: string }>(`/api/apps/${id}/github/logout`, { method: 'POST' }),
 };
 
 export const api = {

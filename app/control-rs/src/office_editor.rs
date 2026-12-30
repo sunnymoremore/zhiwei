@@ -282,6 +282,9 @@ async fn run_install(job_id: &str) -> Result<(), String> {
     // 3.5) 补丁：embed 模式下把编辑器左上角「保存」按钮从 showSaveFilePicker（客户端地址选择器）
     //       改为 document:saved 回传面板写回 zhiwei/NAS（见 patch_embed_save）。
     patch_embed_save(&dest);
+    // v1.3.0 B1/B2: 字库别名（方正 GB23/GBK 修 docx 字形重叠）+ 编辑器启动骨架，均幂等
+    let _ = patch_allfonts(&dest);
+    let _ = patch_boot_loading(&dest);
     set_job(job_id, "done", &format!("安装完成（{count} 个文件）"), None);
     Ok(())
 }
@@ -371,3 +374,123 @@ mod tests {
         assert!(EDITOR_IMAGE.starts_with("ghcr.io/ranuts/document"));
     }
 }
+
+/// 方正 GB23/GBK 系列字库别名（B1）：AllFonts.js 缺名时 wasm 回退选型度量不匹配，docx 渲染字形重叠。
+/// 与既有别名机制一致：向 __fonts_infos 追加条目（269=仿宋/宋体/楷体族合并字体，267=黑体族）。
+pub fn patch_allfonts(editor_dir: &std::path::Path) -> std::io::Result<()> {
+    let p = editor_dir.join("sdkjs").join("common").join("AllFonts.js");
+    let s = std::fs::read_to_string(&p)?;
+    if s.contains("__zw_alias__") {
+        return Ok(()); // 已打补丁
+    }
+    let anchor = "window[\"__fonts_infos\"] = [";
+    let Some(pos) = s.find(anchor) else {
+        eprintln!("[office-editor] AllFonts.js 结构变化，跳过字库别名补丁");
+        return Ok(());
+    };
+    let insert_at = pos + anchor.len();
+    let add = concat!(
+        "\n// zhw alias v3 (__zw_alias__): 方正 GB23/GBK 系列缺字体会导致 wasm 渲染字形重叠\n",
+        "[\"\\u65b9\\u6b63\\u4eff\\u5b8b_GB23\",269,0,-1,-1,-1,-1,-1,-1],",
+        "\n[\"\\u65b9\\u6b63\\u4eff\\u5b8b_GBK\",269,0,-1,-1,-1,-1,-1,-1],",
+        "\n[\"\\u65b9\\u6b63\\u6977\\u4f53_GB23\",269,0,-1,-1,-1,-1,-1,-1],",
+        "\n[\"\\u65b9\\u6b63\\u6977\\u4f53_GBK\",269,0,-1,-1,-1,-1,-1,-1],",
+        "\n[\"\\u65b9\\u6b63\\u4e66\\u5b8b_GB23\",269,0,-1,-1,-1,-1,-1,-1],",
+        "\n[\"\\u65b9\\u6b63\\u4e66\\u5b8b_GBK\",269,0,-1,-1,-1,-1,-1,-1],",
+        "\n[\"\\u65b9\\u6b63\\u9ed1\\u4f53_GB23\",267,0,-1,-1,-1,-1,-1,-1],",
+        "\n[\"\\u65b9\\u6b63\\u9ed1\\u4f53_GBK\",267,0,-1,-1,-1,-1,-1,-1],",
+    );
+    let mut out = String::with_capacity(s.len() + add.len());
+    out.push_str(&s[..insert_at]);
+    out.push_str(add);
+    out.push_str(&s[insert_at..]);
+    let out = out.replace(
+        "window[\"__all_fonts_js_version__\"] = 2;",
+        "window[\"__all_fonts_js_version__\"] = 3;",
+    );
+    std::fs::write(&p, out)?;
+    println!("[office-editor] AllFonts.js 已注入方正 GB23/GBK 字库别名");
+    Ok(())
+}
+
+/// 编辑器启动骨架（B2）：editor.html 无加载 UI，JS/wasm 解析期间白屏。
+/// 部署 assets/zw-boot.js（外部文件原因：CSP script-src 'self' 不允许新增 inline script），
+/// 并在 editor.html 注入骨架节点与引用。
+pub fn patch_boot_loading(editor_dir: &std::path::Path) -> std::io::Result<()> {
+    // 1) zw-boot.js
+    let boot = editor_dir.join("assets").join("zw-boot.js");
+    std::fs::create_dir_all(boot.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "no parent"))?)?;
+    std::fs::write(&boot, ZW_BOOT_JS)?;
+
+    // 2) editor.html 注入（幂等）
+    let p = editor_dir.join("editor.html");
+    let s = std::fs::read_to_string(&p)?;
+    if s.contains("zw-boot") {
+        return Ok(());
+    }
+    let target = "  <body>\n    <div id=\"app\">";
+    let Some(pos) = s.find(target) else {
+        eprintln!("[office-editor] editor.html 结构变化，跳过启动骨架补丁");
+        return Ok(());
+    };
+    let frag = format!(
+        "    <!-- zw-boot loading skeleton (v1.3.0): 编辑器 JS/wasm 解析期间的加载占位 -->\n\
+         \x20   <style>\n\
+         \x20     #zw-boot {{ position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #ffffff; z-index: 9999; transition: opacity 0.25s ease; }}\n\
+         \x20     @media (prefers-color-scheme: dark) {{ #zw-boot {{ background: #141414; }} }}\n\
+         \x20     html[data-ran-theme=\"dark\"] #zw-boot, html[theme=\"dark\"] #zw-boot {{ background: #141414; }}\n\
+         \x20     #zw-boot .zw-boot-spinner {{ width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(128,128,128,0.25); border-top-color: #4a7dbc; animation: zwboot 0.9s linear infinite; }}\n\
+         \x20     #zw-boot .zw-boot-tip {{ font: 13px/1.5 system-ui, -apple-system, sans-serif; color: #888; }}\n\
+         \x20     @keyframes zwboot {{ to {{ transform: rotate(360deg); }} }}\n\
+         \x20   </style>\n\
+         \x20   <script src=\"./assets/zw-boot.js\" defer></script>\n\
+         \x20 <body>\n\
+         \x20   <div id=\"zw-boot\">\n\
+         \x20     <div class=\"zw-boot-spinner\"></div>\n\
+         \x20     <div class=\"zw-boot-tip\">正在加载编辑器…</div>\n\
+         \x20   </div>\n\
+         \x20   <div id=\"app\">"
+    );
+    let out = s.replacen(target, &frag, 1);
+    std::fs::write(&p, out)?;
+    println!("[office-editor] editor.html 已注入启动骨架");
+    Ok(())
+}
+
+pub const ZW_BOOT_JS: &str = r#"// 编辑器启动骨架（v1.3.0 B2）：editor.html 本身无加载 UI，JS/wasm 解析期间白屏。
+// 本文件在 #app 下注入「正在加载编辑器…」骨架，检测到 #iframe 内容挂载（或 2 分钟兜底）后淡出移除。
+// 外部文件原因：editor.html 的 CSP script-src 'self' 不允许新增 inline script。
+(function () {
+  function boot() {
+    var el = document.getElementById('zw-boot');
+    if (!el) return;
+    var gone = false;
+    var hide = function () {
+      if (gone) return;
+      gone = true;
+      el.style.opacity = '0';
+      setTimeout(function () { el.remove(); }, 300);
+    };
+    var tries = 0;
+    var timer = setInterval(function () {
+      tries++;
+      var box = document.getElementById('iframe');
+      var app = document.getElementById('app');
+      var filled =
+        (box && (box.childElementCount > 0 || (box.textContent || '').trim().length > 0)) ||
+        (app && app.childElementCount > 1);
+      if (filled) { hide(); clearInterval(timer); return; }
+      if (tries === 150 && el.textContent.indexOf('仍在加载') < 0) {
+        var tip = el.querySelector('.zw-boot-tip');
+        if (tip) tip.textContent = '首次加载较大，仍在加载…';
+      }
+      if (tries > 600) { hide(); clearInterval(timer); }
+    }, 200);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+"#;

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码 / 登录态探测 / 原生免密切换（仅容器回环 CDP，stdin 传入凭据）。
+"""GitHub 登录页一键填入 / 一键登录 / 双因子验证码 / 登录态探测 / 原生免密切换 / 登出当前账号（仅容器回环 CDP，stdin 传入凭据）。
 
 契约：stdin 为 JSON
-  {"action": "fill"|"probe"|"open-login", "username": "...", "password": "...", "submit": false|true,
+  {"action": "fill"|"probe"|"open-login"|"logout", "username": "...", "password": "...", "submit": false|true,
    "otp": "123456"|"", "switchAccount": false|true, "targetUser": "真实GitHub用户名", "port": 9222}
-  action 缺省 = "fill"；"probe" 探测登录态；"open-login" 仅打开登录页。
+  action 缺省 = "fill"；"probe" 探测登录态；"open-login" 仅打开登录页；"logout" 登出当前活动账号。
   fill：自动确保 GitHub 登录页已打开（无需先手动点「打开登录页」），再填入账号密码；
         submit=true 提交后探测真实 GitHub 用户名经 user 字段回传，供后端绑定到账号记录。
+        用户名探测只在「已离开登录/验证页且连续两次读到同一用户名」后才回传，
+        避免读到提交前旧文档的旧会话用户名（曾导致新账号被错绑成上一个账号的用户名）。
   switchAccount=true：严格走 GitHub 头像菜单账号切换器免密切换，按 targetUser（登录后绑定的真实
         用户名，缺省回退 username）匹配；绝不填表、绝不输入账号密码、绝不调用 github.com/logout。
         目标不在浏览器已存会话时返回 noSavedSession 与可切换账号列表，提示先手动登录一次。
@@ -227,6 +229,17 @@ SWITCH_ACCOUNT_JS = """(async () => {
 FORM_READY_JS = """(() => !!(document.querySelector('#login_field, input[name="login"], input[autocomplete="username"]')
   && document.querySelector('#password, input[name="password"], input[autocomplete="current-password"]')))()"""
 
+# 登出确认页：GitHub /logout 展示「Are you sure you want to sign out?」，表单内只有 Sign out 提交按钮
+LOGOUT_URL = "https://github.com/logout"
+LOGOUT_CONFIRM_JS = """(() => {
+  const form = document.querySelector('form[action*="logout"]');
+  if (!form) return { ok: false, reason: 'no-confirm-form', url: location.href };
+  const btn = form.querySelector('button[type="submit"], input[type="submit"], button');
+  if (!btn) return { ok: false, reason: 'no-confirm-button' };
+  btn.click();
+  return { ok: true };
+})()"""
+
 
 def js_literal(s):
     return json.dumps(s, ensure_ascii=False).replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
@@ -321,6 +334,35 @@ def ensure_login_page(port):
     return None
 
 
+def wait_stable_user(cdp, tries=20, delay=0.6):
+    """等待页面离开登录/验证页后，连续两次读到同一 meta[user-login] 才返回该用户名。
+    修复新账号被错绑成上一个账号用户名的根因：提交后立刻轮询时页面还停在旧文档
+    （登录页或提交前快照），meta[user-login] 仍是旧会话的用户名。"""
+    prev = ""
+    stable = 0
+    for _ in range(tries):
+        time.sleep(delay)
+        try:
+            st = cdp.evaluate(LOGIN_STATE_JS)
+        except Exception:
+            continue
+        if st.get("loginPage"):
+            stable = 0
+            continue
+        u = str(st.get("user") or "")
+        if not u:
+            stable = 0
+            continue
+        if u == prev:
+            stable += 1
+        else:
+            stable = 1
+        prev = u
+        if stable >= 2:
+            return u
+    return ""
+
+
 def main():
     try:
         data = json.loads(sys.stdin.read())
@@ -352,6 +394,42 @@ def main():
         except Exception as e:
             emit({"ok": False, "detail": f"{action} 失败：{type(e).__name__}"}, 1)
 
+    # —— 登出当前活动账号：与 GitHub 原生「Sign out」一致（确认页点 Sign out）；
+    #    其他已存会话保留在浏览器账号切换器中，可随时免密切换回来 ——
+    if action == "logout":
+        try:
+            targets = http_json(port, "/json/list")
+            tab = find_github_tab(targets)
+            if not tab or not tab.get("webSocketDebuggerUrl"):
+                emit({"ok": False, "detail": "未打开 GitHub 页面，无法登出"})
+            c = CdpClient(tab["webSocketDebuggerUrl"], f"http://127.0.0.1:{port}")
+            st = c.evaluate(LOGIN_STATE_JS)
+            if not st.get("loggedIn"):
+                emit({"ok": True, "detail": "GitHub 当前未登录，无需登出"})
+            c.navigate(LOGOUT_URL)
+            clicked = False
+            for _ in range(12):
+                time.sleep(0.5)
+                try:
+                    r = c.evaluate(LOGOUT_CONFIRM_JS)
+                except Exception:
+                    continue
+                if r.get("ok"):
+                    clicked = True
+                    break
+            # 点击确认后轮询会话是否结束；若 /logout 直接登出（无确认页）也会在这里命中
+            for _ in range(12):
+                time.sleep(0.5)
+                try:
+                    st2 = c.evaluate(LOGIN_STATE_JS)
+                except Exception:
+                    continue
+                if not st2.get("loggedIn"):
+                    emit({"ok": True, "detail": "已登出当前 GitHub 账号（其他已存会话保留，可随时切换回来）"})
+            emit({"ok": False, "detail": "登出未完成，请在浏览器页面手动点击 Sign out 确认"})
+        except Exception as e:
+            emit({"ok": False, "detail": f"登出失败：{type(e).__name__}"}, 1)
+
     username = "".join(ch for ch in str(data.get("username") or "") if ch.isprintable())
     password = "".join(ch for ch in str(data.get("password") or "") if ch.isprintable())
     target_user = "".join(ch for ch in str(data.get("targetUser") or "") if ch.isprintable())
@@ -376,11 +454,11 @@ def main():
                       "detail": "GitHub 当前未登录，请先登录一次再切换账号"})
             sw = c0.evaluate(build_switch_js(target))
             if sw.get("ok"):
-                time.sleep(1.5)
-                st2 = c0.evaluate(LOGIN_STATE_JS)
-                actual = st2.get("user") or ""
+                # 稳定探测切换后的真实用户名（页面重载期间读到旧会话用户名的竞态同前述根因）
+                actual = wait_stable_user(c0, tries=15, delay=0.6)
+                mismatch = "" if (not actual or actual.lower() == target) else f"（注意：当前会话用户为 {actual}，与目标 {target} 不一致）"
                 emit({"ok": True, "switched": True, "user": actual,
-                      "detail": f"已通过 GitHub 头像切换器免密切换到 {actual or target}（无需输入密码）"})
+                      "detail": f"已通过 GitHub 头像切换器免密切换到 {actual or target}（无需输入密码）{mismatch}"})
             avail = sw.get("available") or []
             hint = ("；当前可切换账号：" + " / ".join(str(x) for x in avail[:8])) if avail else ""
             emit({"ok": False, "noSavedSession": True, "available": avail,
@@ -416,18 +494,11 @@ def main():
             emit({"ok": False, "needsOtp": True, "detail": str(result.get("detail") or "请输入双因子验证码")}, 0)
         if result.get("ok") is False:
             emit(result, 1)
-        # 探测真实 GitHub 用户名，供后端绑定到该账号记录
+        # 探测真实 GitHub 用户名，供后端绑定到该账号记录；
+        # 必须等页面离开登录页且读数稳定，否则会把旧会话用户名错绑到新账号
         real_user = ""
         if submit:
-            for _ in range(6):
-                time.sleep(0.6)
-                try:
-                    st = cdp.evaluate(LOGIN_STATE_JS)
-                except Exception:
-                    continue
-                if st.get("loggedIn") and st.get("user"):
-                    real_user = str(st["user"])
-                    break
+            real_user = wait_stable_user(cdp)
         out = {"ok": True, "detail": str(result.get("detail") or "已完成")}
         if real_user:
             out["user"] = real_user

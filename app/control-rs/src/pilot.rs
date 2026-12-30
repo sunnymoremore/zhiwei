@@ -79,6 +79,14 @@ pub fn mark_superseded(inst_id: &str, old_viewer: &str, by: &str) {
     }
 }
 
+/// 页面主动离开时清除自己的 superseded 记录（使旧页不再因残留标记而无法操作）。
+pub fn forget_superseded(inst_id: &str, viewer: &str) {
+    let mut st = state().lock().unwrap();
+    if let Some(m) = st.superseded.get_mut(inst_id) {
+        m.remove(viewer);
+    }
+}
+
 pub fn superseded_busy(s: &ReplacedBy) -> Value {
     json!({
         "error": format!("「{}」已在别处打开这个应用，这个页面不能再操作；要在这里用，请点「在这里继续使用」", s.by),
