@@ -7,6 +7,7 @@ import { Sidebar } from './shell/Sidebar';
 import { TopBar } from './shell/TopBar';
 import { HomeView } from './shell/HomeView';
 import { ChangePassword } from './shell/ChangePassword';
+import { PanelUpdateGate } from './shell/PanelUpdateGate';
 import InstanceView from './pages/Workspace';
 import { SecuritySetup } from './SecuritySetup';
 // The system admin page is loaded only when an admin actively enters it, never bundled into the first screen.
@@ -106,6 +107,8 @@ export default function AppShell() {
         </div>
       </div>
       {showPw && <ChangePassword onClose={() => setShowPw(false)} onSaved={() => refresh()} />}
+      {/* 管理员进入面板时自动检查新版本，有更新弹窗（可升级 / 关闭 / 不再提示此版本） */}
+      <PanelUpdateGate />
     </InstancesCtx.Provider>
   );
 }

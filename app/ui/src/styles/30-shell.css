@@ -1124,3 +1124,48 @@
   outline: 2px solid var(--accent-fill);
   outline-offset: -2px;
 }
+
+/* 面板新版本检查弹窗（PanelUpdateGate，v1.3.1）：居中卡片 + 遮罩，紧凑不挡操作 */
+.pug-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+  padding: 16px;
+}
+.pug-card {
+  width: min(420px, 92vw);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 12px;
+  box-shadow: var(--shadow-modal, 0 12px 40px rgba(0, 0, 0, 0.35));
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pug-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.pug-detail {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.pug-skip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.pug-acts {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}

@@ -199,7 +199,7 @@ describe('GithubQuickLogin', () => {
       expect(toast).toHaveBeenCalledWith('该账号暂不在可切换列表，已为你打开登录页——请输入该账号密码登录一次', 'info'),
     );
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining('已在浏览器打开 GitHub 登录页'), 'ok'));
-    expect(global.fetch).toHaveBeenCalledWith(
+    expect(window.fetch).toHaveBeenCalledWith(
       expect.stringContaining('/github/open-login'),
       expect.objectContaining({ method: 'POST' }),
     );

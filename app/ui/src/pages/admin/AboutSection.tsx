@@ -70,10 +70,19 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
   }, []);
 
   // 读取最近一次升级结果（面板重启后提示）。
+  // v1.3.1 修复「每次点关于都弹提醒」：后端结果记录会保留 30 分钟，此前每次进入都重新 toast；
+  // 现按 atMs 记 localStorage，同一次升级结果只提示一次。
   const consumeUpgradeResult = (result: UpgradeResultState | null) => {
     if (!result || !result.status || !result.atMs) return;
     // 只提示最近 30 分钟内的结果，避免陈旧提示反复出现。
     if (Date.now() - result.atMs > 30 * 60 * 1000) return;
+    const shownKey = 'zhiwei_upgrade_toast_shown';
+    try {
+      if (localStorage.getItem(shownKey) === String(result.atMs)) return;
+      localStorage.setItem(shownKey, String(result.atMs));
+    } catch {
+      // 隐私模式忽略
+    }
     if (result.status === 'success') {
       toast(result.message || `已升级到 ${result.version}`, 'ok');
     } else if (result.status === 'rolled_back' || result.status === 'failed') {

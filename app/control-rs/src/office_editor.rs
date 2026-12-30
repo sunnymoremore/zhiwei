@@ -286,6 +286,7 @@ async fn run_install(job_id: &str) -> Result<(), String> {
     let _ = patch_allfonts(&dest);
     let _ = patch_boot_loading(&dest);
     let _ = patch_sdk_preload(&dest);
+    let _ = patch_editor_sw(&dest);
     set_job(job_id, "done", &format!("安装完成（{count} 个文件）"), None);
     Ok(())
 }
@@ -373,6 +374,23 @@ mod tests {
     #[test]
     fn image_ref_is_pinned() {
         assert!(EDITOR_IMAGE.starts_with("ghcr.io/ranuts/document"));
+    }
+
+    #[test]
+    fn patch_editor_sw_replaces_stub_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("zw-editor-sw-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("document_editor_service_worker.js");
+        std::fs::write(&p, "// Stub: OnlyOffice SDK registers this expecting a host.\n").unwrap();
+        patch_editor_sw(&dir).unwrap();
+        let out = std::fs::read_to_string(&p).unwrap();
+        assert!(out.contains("zw-editor-v1"), "SW 已替换为 runtime 缓存版");
+        assert!(out.contains("addEventListener('fetch'"), "含 fetch 拦截");
+        // 幂等：再跑内容不变
+        let again = out.clone();
+        patch_editor_sw(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), again);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -534,6 +552,85 @@ pub fn patch_sdk_preload(editor_dir: &std::path::Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// 编辑器 Service Worker（v1.3.1）：原 document_editor_service_worker.js 是 OnlyOffice SDK 占位空壳，
+/// 改写为 runtime 缓存——HTML network-first、其它 /editor/ 同源 GET cache-first（首次打开积累、二次本地命中）。
+/// 移动端 webview 对 HTTP 缓存持有不稳定，编辑器 5MB+ JS 与 CJK 字体每次重下是「局域网打开也慢」的主因之一。
+pub fn patch_editor_sw(editor_dir: &std::path::Path) -> std::io::Result<()> {
+    let p = editor_dir.join("document_editor_service_worker.js");
+    let s = std::fs::read_to_string(&p).unwrap_or_default();
+    if s.contains("zw-editor-v1") {
+        return Ok(()); // 已是新 SW（幂等）
+    }
+    std::fs::write(&p, ZW_EDITOR_SW)?;
+    println!("[office-editor] document_editor_service_worker.js 已升级为 runtime 缓存 SW");
+    Ok(())
+}
+
+/// 编辑器 runtime 缓存 SW 内容（与 NAS 热修版一致；scope=/editor/，由 preload.html 原有注册逻辑激活）。
+pub const ZW_EDITOR_SW: &str = r#"// zhiwei editor service worker (v1.3.1) —— 原空壳（OnlyOffice SDK 占位）改写为编辑器资源 runtime 缓存：
+// 目的：编辑器打开链路涉及 5MB+ JS 与 CJK 字体（gzip 后 ~6MB、几十个请求），移动端 webview 不稳定地
+// 持有 HTTP 缓存，导致「局域网每次打开都慢」。SW 用 Cache API 本地持久化：
+//   - HTML（editor.html / preload.html / index.html）：network-first（先拿最新引用列表，离线回退缓存）
+//   - 其它同源 /editor/ GET（带 hash 的 JS/CSS、字体、wasm、locale）：cache-first，第一次打开积累、二次命中本地
+// 版本化 URL（?v= 与内容 hash 文件名）变化时自然 miss 并缓存新条目，不会拿到旧资源。
+// 仅拦截 GET + 同源 + /editor/ 前缀；跨域与非 GET 直通。
+const CACHE = 'zw-editor-v1';
+const SCOPE_PREFIX = new URL(self.registration.scope).pathname; // /editor/
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(self.skipWaiting());
+});
+
+self.addEventListener('activate', (e) => {
+  e.waitUntil(
+    (async () => {
+      const names = await caches.keys();
+      await Promise.all(names.filter((n) => n !== CACHE).map((n) => caches.delete(n)));
+      await self.clients.claim();
+    })(),
+  );
+});
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (!url.pathname.startsWith(SCOPE_PREFIX)) return;
+  // 面板 API 与实时通道不缓存
+  if (url.pathname.includes('/api/') || url.pathname.includes('/remote')) return;
+
+  const isHtml = url.pathname.endsWith('.html') || url.pathname.endsWith('/');
+  e.respondWith(
+    (async () => {
+      const cache = await caches.open(CACHE);
+      if (isHtml) {
+        // network-first：优先拿最新 HTML（引用列表可能更新），失败回退缓存
+        try {
+          const res = await fetch(req);
+          if (res && res.ok) cache.put(req, res.clone());
+          return res;
+        } catch (err) {
+          const hit = await cache.match(req, { ignoreSearch: false });
+          if (hit) return hit;
+          throw err;
+        }
+      }
+      // cache-first：静态资源（JS/CSS/字体/wasm/图片），命中本地零网络
+      const hit = await cache.match(req, { ignoreSearch: false });
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res && res.ok && res.type === 'basic') {
+        // 只缓存合理大小的资源（>60MB 视为异常响应不缓存）
+        const len = Number(res.headers.get('content-length') || '0');
+        if (!len || len < 60 * 1024 * 1024) cache.put(req, res.clone());
+      }
+      return res;
+    })(),
+  );
+});
+"#;
 
 pub const ZW_BOOT_JS: &str = r#"// 编辑器启动骨架（v1.3.0 B2）：editor.html 本身无加载 UI，JS/wasm 解析期间白屏。
 // 本文件在 #app 下注入「正在加载编辑器…」骨架，检测到 #iframe 内容挂载（或 2 分钟兜底）后淡出移除。

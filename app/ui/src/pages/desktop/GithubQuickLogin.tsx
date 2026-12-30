@@ -162,10 +162,14 @@ export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
       setNTotp('');
       await load();
       if (acc?.id) setAid(acc.id);
-      // 对应 GitHub「已登录状态下 Add account」：保存后立即打开登录页（已登录态走 add_account=1 并保留
-      // 当前会话），用户手输该账号密码登录一次后，该账号自动进入 GitHub 可切换列表（之后点「切换」即免密），
-      // 5 秒后自动尝试把真实用户名绑定到刚添加的账号（openLoginPage 内置）。
-      await openLoginPage();
+      // 对应 GitHub「已登录状态下 Add account」：存了密码的直接自动登录（填表提交，2FA 弹验证码），
+      // 登录成功该账号自动进入 GitHub 可切换列表；没存密码才打开登录页让用户手输。
+      const fresh: GithubPublicAccount | undefined = accounts?.find((a) => a.id === acc.id) || acc;
+      if (fresh?.passwordSet) {
+        await run(fresh, true);
+      } else {
+        await openLoginPage();
+      }
     } catch (e: any) {
       toast(e?.message || '添加账号失败', 'error');
     } finally {
@@ -173,8 +177,9 @@ export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
     }
   };
 
-  // 对指定账号执行：切换（force=true 走头像切换器免密）/ 自动登录 / 提交验证码
-  const run = async (target: GithubPublicAccount | undefined, submit: boolean, code?: string, force = false) => {
+  // 对指定账号执行：切换（force=true 走头像切换器免密）/ 自动登录 / 提交验证码。
+  // isRetry：noSavedSession 后改走填表登录的重试标记——只允许降级一次，防止 mock/异常响应导致无限递归。
+  const run = async (target: GithubPublicAccount | undefined, submit: boolean, code?: string, force = false, isRetry = false) => {
     const targetAid = target?.id || aid;
     if (!targetAid) return;
     setAid(targetAid);
@@ -187,10 +192,16 @@ export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
       if (r.needsOtp) {
         setOtp('');
       } else if (r.noSavedSession) {
-        // 该账号不在浏览器已登录会话：自动打开登录页（add_account=1 保留当前会话），
-        // 用户手输该账号密码登录一次即进入可切换列表，之后点「切换」头像免密。
-        toast('该账号暂不在可切换列表，已为你打开登录页——请输入该账号密码登录一次', 'info');
-        await openLoginPage();
+        // 该账号不在浏览器已登录会话：存了密码的直接改走填表登录（自动填账号密码并提交，
+        // 2FA 弹验证码输入），登录成功即进入可切换列表；没存密码才打开登录页引导手输。
+        const target = accounts?.find((a) => a.id === targetAid);
+        if (target?.passwordSet && !isRetry && !submit) {
+          toast('该账号暂不在可切换列表，正用已保存的账号密码为你登录…', 'info');
+          await run(target, true, code, false, true);
+        } else {
+          toast('该账号暂不在可切换列表，已为你打开登录页——请输入该账号密码登录一次', 'info');
+          await openLoginPage();
+        }
       } else if (r.alreadyLoggedIn) {
         toast(r.detail || '该页面已登录，无需重复登录', 'info');
         void probe();
