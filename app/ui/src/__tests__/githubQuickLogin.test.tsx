@@ -194,7 +194,15 @@ describe('GithubQuickLogin', () => {
     const rows = document.querySelectorAll('.gh-login-row');
     expect(rows.length).toBe(2);
     fireEvent.click(screen.getAllByText('登录', { selector: '.gh-login-row-acts button' })[0]);
-    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining('请先在浏览器手动登录一次'), 'info'));
+    // v1.3.1 行为升级：noSavedSession 不再只是提示——自动打开登录页（add_account=1 保留会话）引导手输登录一次
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith('该账号暂不在可切换列表，已为你打开登录页——请输入该账号密码登录一次', 'info'),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining('已在浏览器打开 GitHub 登录页'), 'ok'));
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/github/open-login'),
+      expect.objectContaining({ method: 'POST' }),
+    );
     await waitFor(() => expect(screen.getByText(/当前浏览器可切换账号：sunnymoremore \/ otheracc/)).toBeTruthy());
     expect(screen.queryByLabelText('双因子验证码')).toBeNull();
     // acc2 自动登录触发 2FA：弹验证码输入，提交带 otp（点击第二行账号的登录按钮）

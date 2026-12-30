@@ -864,6 +864,24 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
     return () => window.removeEventListener('message', onMsg);
   }, [id, nav]);
 
+  // viewer 活跃心跳（15s 间隔）：部分内嵌 webview（飞牛 App 等）关闭页面不触发 pagehide，leave 请求发不出，
+  // current 记录会残留导致下次打开弹「该桌面正在其他窗口显示」。后端在心跳停止 45s 后自动释放 stale 记录。
+  // 页面从后台切回前台时立即补一次心跳（后台期间定时器被暂停是正常 stale，回来要马上证明自己活着）。
+  useEffect(() => {
+    if (!id || superseded) return;
+    const beat = () => void api.desktopViewerHeartbeat(id);
+    beat();
+    const timer = window.setInterval(beat, 15000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') beat();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [id, superseded]);
+
   // Let "clicking the desktop canvas" also un-suspend audio: the browser autoplay policy suspends AudioContext until a user gesture resumes it; but the audio bridge's
   // gesture listener is bound to the parent window, while users click the desktop inside the same-origin iframe and events don't bubble up → "clicking the canvas did nothing, had to flip the Sound
   // toggle off and on". This adds a gesture listener inside the iframe: clicking the desktop or pressing a key calls resumePlayback() to resume playback.

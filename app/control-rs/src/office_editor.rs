@@ -285,6 +285,7 @@ async fn run_install(job_id: &str) -> Result<(), String> {
     // v1.3.0 B1/B2: 字库别名（方正 GB23/GBK 修 docx 字形重叠）+ 编辑器启动骨架，均幂等
     let _ = patch_allfonts(&dest);
     let _ = patch_boot_loading(&dest);
+    let _ = patch_sdk_preload(&dest);
     set_job(job_id, "done", &format!("安装完成（{count} 个文件）"), None);
     Ok(())
 }
@@ -373,6 +374,35 @@ mod tests {
     fn image_ref_is_pinned() {
         assert!(EDITOR_IMAGE.starts_with("ghcr.io/ranuts/document"));
     }
+
+    #[test]
+    fn patch_sdk_preload_removes_extra_scripts_and_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("zw-editor-preload-test-{}", std::process::id()));
+        let docs = dir.join("web-apps").join("apps").join("api").join("documents");
+        std::fs::create_dir_all(&docs).unwrap();
+        let html = concat!(
+            "<script src=\"../../../../sdkjs/word/sdk-all-min.js\"></script>\n",
+            "<script type=\"text/javascript\" src=\"../../../../sdkjs/word/sdk-all.js\"></script>\n",
+            "<link rel=\"preload\" as=\"script\" href=\"../../../../sdkjs/cell/sdk-all-min.js\"/>\n",
+            "<link rel=\"preload\" as=\"script\" href=\"../../../../sdkjs/slide/sdk-all.js\">\n",
+            "<link rel=\"preload\" as=\"script\" href=\"../../../apps/documenteditor/main/app.js\"/>\n",
+            "<link rel=\"preload\" as=\"script\" href=\"../../../apps/spreadsheeteditor/main/app.js\"/>\n",
+        );
+        let p = docs.join("preload.html");
+        std::fs::write(&p, html).unwrap();
+        patch_sdk_preload(&dir).unwrap();
+        let out = std::fs::read_to_string(&p).unwrap();
+        assert!(out.contains("sdk-all-min.js"), "word min script 保留");
+        assert!(!out.contains("sdkjs/word/sdk-all.js\""), "word 非 min script 删除");
+        assert!(!out.contains("sdkjs/cell/") && !out.contains("sdkjs/slide/"), "其它格式 sdk preload 删除");
+        assert!(!out.contains("spreadsheeteditor/main/app.js"), "非 word 入口 preload 删除");
+        assert!(out.contains("apps/documenteditor/main/app.js"), "documenteditor preload 保留");
+        // 幂等：再跑内容不变
+        let again = out.clone();
+        patch_sdk_preload(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// 方正 GB23/GBK 系列字库别名（B1）：AllFonts.js 缺名时 wasm 回退选型度量不匹配，docx 渲染字形重叠。
@@ -454,6 +484,54 @@ pub fn patch_boot_loading(editor_dir: &std::path::Path) -> std::io::Result<()> {
     let out = s.replacen(target, &frag, 1);
     std::fs::write(&p, out)?;
     println!("[office-editor] editor.html 已注入启动骨架");
+    Ok(())
+}
+
+/// preload/cache-scripts 瘦身（v1.3.1）：preload.html / cache-scripts.html 曾同时加载
+/// word sdk-all-min.js（2MB）与 sdk-all.js（14.3MB 非压缩），且 preload 了 cell/slide/visio 的
+/// min+非 min 全部脚本与三个非 word 入口 app.js（首屏合计 ~22MB），局域网/移动端打开编辑器极慢。
+/// OnlyOffice 生产只加载 word/sdk-all-min.js：删除 word 非 min script、其它格式 sdk 脚本 preload、
+/// 非 documenteditor 入口 app.js preload。幂等，按行过滤。
+pub fn patch_sdk_preload(editor_dir: &std::path::Path) -> std::io::Result<()> {
+    let docs = editor_dir.join("web-apps").join("apps").join("api").join("documents");
+    for name in ["preload.html", "cache-scripts.html"] {
+        let p = docs.join(name);
+        let s = match std::fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(_) => continue, // editor 包缺该文件时静默跳过
+        };
+        let is_extra_script = |line: &str| -> bool {
+            // word 非 min script（保留 sdk-all-min.js）
+            line.contains("sdkjs/word/sdk-all.js") && !line.contains("sdk-all-min.js")
+        };
+        let is_extra_preload = |line: &str| -> bool {
+            if !(line.contains("<link") && line.contains("preload") && line.contains("as=\"script\"")) {
+                return false;
+            }
+            line.contains("sdkjs/cell/") || line.contains("sdkjs/slide/") || line.contains("sdkjs/visio/")
+                || line.contains("apps/spreadsheeteditor/main/app.js")
+                || line.contains("apps/presentationeditor/main/app.js")
+                || line.contains("apps/visioeditor/main/app.js")
+        };
+        let mut out = String::with_capacity(s.len());
+        let mut removed = 0usize;
+        for line in s.split('\n') {
+            if is_extra_script(line) || is_extra_preload(line) {
+                removed += 1;
+                continue; // 丢掉该行（含其换行）
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+        if removed > 0 {
+            // split('\n') 会在文件末尾多出一个空段：write 前去掉最后多余的换行保持原格式
+            if out.ends_with("\n\n") {
+                out.pop();
+            }
+            std::fs::write(&p, out)?;
+            println!("[office-editor] {name} 已移除 {removed} 行冗余 sdk 脚本加载");
+        }
+    }
     Ok(())
 }
 

@@ -458,6 +458,14 @@ const pilotApi = {
       credentials: 'same-origin',
       keepalive,
     }).catch(() => {}),
+  // viewer 活跃心跳：15s 一次刷新 current 的 last_seen；心跳停止 45s 后端自动清理 stale 记录
+  // （webview 关闭不触发 pagehide 的兜底，见 Workspace 心跳 effect）。
+  desktopViewerHeartbeat: (id: string) =>
+    fetch(`/api/apps/${id}/pilot/viewers/heartbeat`, {
+      method: 'POST',
+      headers: viewerHeader,
+      credentials: 'same-origin',
+    }).catch(() => {}),
   // kind=key means real keyboard input (AI auto-reply briefly yields to it); mouse clicks/scrolling only renew control and do not block auto-reply.
   controlBeat: (id: string, kind?: 'key' | 'mouse') =>
     sendRequest<{ mine: boolean; holder: string }>(`/api/apps/${id}//pilot/beat`, {

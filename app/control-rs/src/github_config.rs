@@ -187,6 +187,39 @@ pub fn totp_code(secret: &str, now_secs: i64) -> Option<String> {
     Some(format!("{:06}", bin % 1_000_000))
 }
 
+/// 同应用账号列表去重（历史重复记录自动合并）：同账号名（忽略大小写/首尾空格）只保留最早一条，
+/// 若其后重复条目补了密码/TOTP/绑定而保留条缺失则补齐。读取时生效，无需迁移脚本。
+fn dedup_accounts(list: Vec<Value>) -> Vec<Value> {
+    let mut kept: Vec<Value> = Vec::new();
+    for a in list {
+        let key = as_str(a.get("username")).unwrap_or("").trim().to_ascii_lowercase();
+        if key.is_empty() {
+            kept.push(a);
+            continue;
+        }
+        if let Some(first) = kept.iter_mut().find(|k| {
+            as_str(k.get("username")).unwrap_or("").trim().to_ascii_lowercase() == key
+        }) {
+            // 补齐字段：保留条缺失而重复条有的值
+            for field in ["password", "totpSecret", "githubUser", "note"] {
+                let cur_empty = as_str(first.get(field)).unwrap_or("").is_empty();
+                let dup_val = as_str(a.get(field)).unwrap_or("");
+                if cur_empty && !dup_val.is_empty() {
+                    first[field] = json!(dup_val);
+                }
+            }
+            let dup_updated = as_str(a.get("updatedAt")).unwrap_or("");
+            let first_updated = as_str(first.get("updatedAt")).unwrap_or("");
+            if dup_updated > first_updated {
+                first["updatedAt"] = json!(dup_updated);
+            }
+        } else {
+            kept.push(a);
+        }
+    }
+    kept
+}
+
 /// 最小账号字段：账号（username）+ 密码（password）+ 备注（note）+ 可选 2FA 密钥（totpSecret）。
 /// 密码与 TOTP 密钥均不 trim（首尾空格可能是密码本身）；空字符串 = 保留原值，clearPassword / clearTotp = 显式清空。
 fn sanitize_account(raw: &Value, existing: Option<&Value>) -> ApiResult<Value> {
@@ -372,7 +405,8 @@ impl GithubConfig {
     // ---------- P2：账号密码（最小字段：账号 + 密码 + 备注） ----------
     fn accounts_raw(&self, id: &str) -> Vec<Value> {
         let section = self.section("githubAccounts");
-        section.get(id).and_then(|v| v.as_array()).cloned().unwrap_or_default()
+        let list = section.get(id).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        dedup_accounts(list)
     }
 
     fn save_accounts(&self, id: &str, list: Vec<Value>) -> ApiResult<()> {
@@ -397,6 +431,14 @@ impl GithubConfig {
             return Err(ApiError::BadRequest("单应用最多保存 50 个账号".into()));
         }
         let acc = sanitize_account(body, None)?;
+        // 去重校验：同应用内同账号名（忽略大小写/首尾空格）不允许重复添加，
+        // 避免账号列表出现多条同名记录、切号匹配混乱。
+        let dup = list
+            .iter()
+            .find(|a| as_str(a.get("username")).unwrap_or("").trim().eq_ignore_ascii_case(as_str(acc.get("username")).unwrap_or("").trim()));
+        if dup.is_some() {
+            return Err(ApiError::BadRequest("该账号已存在，无需重复添加".into()));
+        }
         list.push(acc.clone());
         self.save_accounts(id, list)?;
         Ok(public_account(&acc))
@@ -555,6 +597,36 @@ mod tests {
         assert_eq!(d["githubUser"], json!("sunnymoremore"));
         assert_eq!(c.account_secret("a1", aid).unwrap()["githubUser"], json!("sunnymoremore"));
         assert!(c.account_bind_github_user("a1", "missing", "octocat").unwrap().is_none());
+    }
+
+    #[test]
+    fn account_create_rejects_duplicate_and_read_dedups_history() {
+        let c = cfg();
+        let a = c.account_create("a2", &json!({"username": "498364417@qq.com", "note": "第一个"})).unwrap();
+        // 同名重复添加被拒（忽略大小写/空格）
+        assert!(c.account_create("a2", &json!({"username": "498364417@qq.com"})).is_err());
+        assert!(c.account_create("a2", &json!({"username": " 498364417@QQ.com "})).is_err());
+        // 不同名不受影响
+        c.account_create("a2", &json!({"username": "zsunny@yeah.net"})).unwrap();
+        let list = c.accounts_public("a2")["accounts"].as_array().unwrap().clone();
+        assert_eq!(list.len(), 2, "重复添加被拒后仅两条");
+        assert_eq!(list[0]["id"], a["id"], "保留最早一条");
+        // 历史重复（直接写底层模拟旧数据）：合并为一条且补齐密码
+        {
+            let mut section = c.section("githubAccounts");
+            section.as_object_mut().unwrap().insert(
+                "a3".into(),
+                json!([
+                    {"id": "x1", "username": "dup@qq.com", "password": "", "note": "旧一"},
+                    {"id": "x2", "username": "Dup@qq.com", "password": "pw2", "note": "旧二"}
+                ]),
+            );
+            c.save_section("githubAccounts", section).unwrap();
+        }
+        let list3 = c.accounts_public("a3")["accounts"].as_array().unwrap().clone();
+        assert_eq!(list3.len(), 1, "历史重复读取时合并");
+        assert_eq!(list3[0]["id"], json!("x1"), "保留最早 id");
+        assert_eq!(c.account_secret("a3", "x1").unwrap()["password"], json!("pw2"), "缺失密码从重复条补齐");
     }
 
     #[test]

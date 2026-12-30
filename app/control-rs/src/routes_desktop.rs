@@ -693,6 +693,26 @@ pub async fn pilot_viewer_leave(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// POST /api/apps/{id}/pilot/viewers/heartbeat —— 活跃页面每 15s 心跳一次，刷新 current 的 last_seen。
+/// 部分内嵌 webview（飞牛 App 等）关闭页面不触发 pagehide，靠心跳停止 + 45s 超时在 describe/has_viewer
+/// 读取时自动清理 stale current，根治「多次打开关闭面板后提示该桌面正在其他窗口显示」。
+pub async fn pilot_viewer_heartbeat(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Q,
+) -> ApiResult<Json<Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    if let Some(v) = viewer_of(&headers, &q) {
+        crate::remote_viewers::heartbeat(&id, &v);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
 /// POST /api/apps/{id}/pilot/grab（强夺）
 pub async fn pilot_grab(
     State(s): State<Arc<AppState>>,

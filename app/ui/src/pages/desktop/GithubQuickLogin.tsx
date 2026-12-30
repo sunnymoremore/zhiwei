@@ -162,6 +162,10 @@ export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
       setNTotp('');
       await load();
       if (acc?.id) setAid(acc.id);
+      // 对应 GitHub「已登录状态下 Add account」：保存后立即打开登录页（已登录态走 add_account=1 并保留
+      // 当前会话），用户手输该账号密码登录一次后，该账号自动进入 GitHub 可切换列表（之后点「切换」即免密），
+      // 5 秒后自动尝试把真实用户名绑定到刚添加的账号（openLoginPage 内置）。
+      await openLoginPage();
     } catch (e: any) {
       toast(e?.message || '添加账号失败', 'error');
     } finally {
@@ -183,7 +187,10 @@ export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
       if (r.needsOtp) {
         setOtp('');
       } else if (r.noSavedSession) {
-        toast(r.detail || '该账号不在 GitHub 浏览器已存会话中，请先手动登录一次', 'info');
+        // 该账号不在浏览器已登录会话：自动打开登录页（add_account=1 保留当前会话），
+        // 用户手输该账号密码登录一次即进入可切换列表，之后点「切换」头像免密。
+        toast('该账号暂不在可切换列表，已为你打开登录页——请输入该账号密码登录一次', 'info');
+        await openLoginPage();
       } else if (r.alreadyLoggedIn) {
         toast(r.detail || '该页面已登录，无需重复登录', 'info');
         void probe();
@@ -300,11 +307,17 @@ export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
                           </button>
                         </>
                       ) : (
-                        a.passwordSet && (
-                          <button type="button" className="btn btn-small" disabled={busyRow} onClick={() => void run(a, true)}>
-                            {busyRow ? '登录中…' : '登录'}
-                          </button>
-                        )
+                        <>
+                          {a.passwordSet ? (
+                            <button type="button" className="btn btn-small" disabled={busyRow} onClick={() => void run(a, true)}>
+                              {busyRow ? '登录中…' : '登录'}
+                            </button>
+                          ) : (
+                            <button type="button" className="btn-text" disabled={openingLogin} onClick={() => void openLoginPage()}>
+                              打开登录页
+                            </button>
+                          )}
+                        </>
                       )}
                     </span>
                   </div>
