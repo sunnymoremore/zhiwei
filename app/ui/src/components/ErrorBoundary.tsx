@@ -20,6 +20,21 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('[知微] 页面渲染异常', error, info.componentStack);
+    // 面板升级后，旧页面按旧 index.html 的清单去动态 import chunk（如 FilesPanel-xxx.js），
+    // 服务器上已换成新 dist → 404 → 「页面出错了」。这类失败自动整页刷新一次加载新前端，
+    // 不让用户面对错误卡片；60 秒内只自动刷一次，防止异常循环刷新。
+    const msg = error?.message || String(error);
+    if (/Failed to fetch dynamically imported module|Importing a module script failed/i.test(msg)) {
+      try {
+        const last = Number(sessionStorage.getItem('zw_chunk_reload') || 0);
+        if (Date.now() - last > 60_000) {
+          sessionStorage.setItem('zw_chunk_reload', String(Date.now()));
+          window.location.reload();
+        }
+      } catch {
+        // 隐私模式忽略，退回手动「重试 / 返回首页」
+      }
+    }
   }
 
   componentDidUpdate(prev: Props) {

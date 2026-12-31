@@ -78,6 +78,8 @@ const sessionApi = {
     }),
   panelRollbackStable: () => sendRequest<UpgradeStart>('/api/admin/panel/rollback-stable', { method: 'POST' }),
   panelUpgradeResult: () => sendRequest<UpgradeResultState | null>('/api/admin/panel/upgrade-result'),
+  // 取消进行中的面板升级：中断镜像拉取、放弃重建，面板保持当前版本。
+  panelUpgradeCancel: () => sendRequest<{ cancelled: boolean }>('/api/admin/panel/upgrade-cancel', { method: 'POST' }),
   panelUpgradeProgress: () => sendRequest<UpgradePullProgress | null>('/api/admin/panel/upgrade-progress'),
   autoUpgradeGet: () => sendRequest<{ enabled: boolean }>('/api/admin/panel/auto-upgrade'),
   autoUpgradeSet: (enabled: boolean) =>

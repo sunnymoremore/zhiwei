@@ -102,6 +102,8 @@ const STABLE_TIMEOUT_MS: u64 = 60_000;
 const UPDATE_LOCK_MS: u64 = 10 * 60 * 1000;
 
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// 升级取消请求标志：置位后拉取循环即时中断、重建前再查一次，面板保持当前版本。
+static UPDATE_CANCEL: AtomicBool = AtomicBool::new(false);
 
 /// 镜像拉取进度快照（前端升级进度条轮询 /api/admin/panel/upgrade-progress 用）。
 #[derive(Debug, Clone, Serialize, Default)]
@@ -482,6 +484,10 @@ async fn pull_image_ref(image_ref: &str) -> Result<(), String> {
     let mut layers: LayerMap = HashMap::new();
     let mut result = Ok(());
     while let Some(ev) = stream.next().await {
+        if UPDATE_CANCEL.load(Ordering::SeqCst) {
+            result = Err("面板升级已被手动取消".into());
+            break;
+        }
         match &ev {
             Ok(info) => {
                 record_pull_event(image_ref, &mut layers, info);
@@ -579,6 +585,20 @@ pub async fn snapshot_status() -> SnapshotStatus {
 /// 仅系统管理员可调用（由路由层保证）。
 /// `target`：可选的显式目标 tag（如 `1.2.0-snapshot`）——用于发布预览 / 快照迭代：
 /// 绕过「更新检查的 latest」（正式版运行时看不到 prerelease tag），版本保护仍生效。
+/// 请求取消进行中的面板升级：中断镜像拉取、放弃重建，面板保持当前版本。
+/// 升级锁由进行中的升级自然退出时释放（拉取循环秒级响应取消标志），不在这里强清，
+/// 避免旧任务退出路径误清新一轮升级的锁。
+/// 返回 true = 已受理取消请求（确有升级在进行）。
+pub fn request_cancel() -> bool {
+    if UPDATE_IN_FLIGHT.load(Ordering::SeqCst) {
+        UPDATE_CANCEL.store(true, Ordering::SeqCst);
+        crate::journal::append_panel("WARN", "面板升级：收到取消请求，将中断拉取并放弃重建");
+        true
+    } else {
+        false
+    }
+}
+
 pub async fn trigger(target: Option<String>) -> Result<UpgradeStart, String> {
     trigger_inner(target, UpgradeMode::Normal { allow_downgrade: false }).await
 }
@@ -615,8 +635,10 @@ pub async fn trigger_rollback_stable() -> Result<UpgradeStart, String> {
 
 async fn trigger_inner(target: Option<String>, mode: UpgradeMode) -> Result<UpgradeStart, String> {
     if UPDATE_IN_FLIGHT.load(Ordering::SeqCst) {
-        return Err("面板升级已在进行中，请稍候".into());
+        return Err("面板升级已在进行中，请稍候（可先在「关于」页取消当前升级）".into());
     }
+    // 新升级开始：清掉上一次的取消请求。
+    UPDATE_CANCEL.store(false, Ordering::SeqCst);
     // 先占位；失败路径复位，成功路径面板进程会被替换（复位无意义）。
     UPDATE_IN_FLIGHT.store(true, Ordering::SeqCst);
     // helper 静默失败兜底解锁：十分钟后允许重试。
@@ -724,6 +746,10 @@ async fn launch_updater(explicit_target: Option<String>, mode: UpgradeMode) -> R
     }
     if target.is_empty() {
         return Err(format!("拉取面板镜像失败：{last_err}"));
+    }
+    // 拉取期间被取消：镜像已到本地可留作缓存，但不再重建面板。
+    if UPDATE_CANCEL.load(Ordering::SeqCst) {
+        return Err("面板升级已被手动取消，保持当前版本".into());
     }
     // 同版本快照刷新：拉取完成后比对本地 image ID；远端未覆盖则直接返回，不重启面板、不写升级历史。
     if refresh {

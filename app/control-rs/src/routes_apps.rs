@@ -120,6 +120,13 @@ pub async fn create_app(
     append_panel_log(&s, "INFO", &format!(
         "创建应用「{}」({}, id={}) by {}", app.name, kind, app.id, admin.0.username
     ));
+    // 新类型应用依赖新 guest 能力：全局应用镜像过旧时，为该应用自动指定配套镜像 tag，
+    // 否则会陷入「待安装 → 安装 → 仍待安装」死循环。
+    let app = if crate::docker_image::ensure_guest_capability(&s.apps, &app).await {
+        s.apps.find(&app.id).unwrap_or(app)
+    } else {
+        app
+    };
     // P5b：容器后台创建（镜像缺失自动拉取），失败原因写卡片与日志。
     crate::routes_instances_admin::begin_provisioning(&s, &app, "创建").await;
     Ok(Json(json!({ "app": app.public_view(), "started": true })))

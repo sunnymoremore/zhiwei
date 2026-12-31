@@ -91,6 +91,12 @@ pub async fn panel_snapshot_status(
     Json(crate::panel_upgrade::snapshot_status().await)
 }
 
+/// POST /api/admin/panel/upgrade-cancel —— 取消进行中的面板升级：中断镜像拉取、放弃重建，面板保持当前版本。
+pub async fn panel_upgrade_cancel() -> ApiResult<Json<serde_json::Value>> {
+    let cancelled = crate::panel_upgrade::request_cancel();
+    Ok(Json(json!({ "cancelled": cancelled })))
+}
+
 /// POST /api/admin/panel/refresh —— 刷新当前 snapshot 同版本：重拉当前 tag，有覆盖新构建则重建面板；
 /// 无变化直接返回 changed=false（不重启），彻底免去看版本号与手敲 docker compose 命令。
 pub async fn panel_refresh(
@@ -169,6 +175,18 @@ pub async fn im_status(
 
 async fn do_wechat_trigger(s: &AppState, id: &str, action: &str) -> ApiResult<Json<Value>> {
     let inst = s.apps.find(id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    // guest 能力不足（如全局镜像 1.0.1 跑 GitHub / 邮箱 / WorkBuddy 等 1.3.0 新类型）：
+    // 自动为该应用指定配套镜像 tag 并重建容器——旧 guest 里 app-ops install 装不出新类型，
+    // 只会陷入「待安装 → 安装 → 仍待安装」死循环。
+    if crate::docker_image::ensure_guest_capability(&s.apps, &inst).await {
+        if let Some(updated) = s.apps.find(id) {
+            crate::docker_lifecycle::run_instance(&updated, false).await.map_err(ApiError::BadRequest)?;
+            crate::journal::append_panel("INFO", &format!(
+                "应用「{}」(id={}) 已切换配套 guest 镜像并重建容器", updated.name, updated.id
+            ));
+            return Ok(Json(json!({ "ok": true, "recreated": true })));
+        }
+    }
     app_status::trigger_wechat(&inst, action).await.map_err(ApiError::BadRequest)?;
     crate::journal::append_panel(
         "INFO",

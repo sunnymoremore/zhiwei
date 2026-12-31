@@ -74,6 +74,17 @@ fn validate_prefix(p: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 面板配套的应用镜像 tag：GitHub / 邮箱 / WorkBuddy 等 1.3.0 新类型依赖 guest 1.1.0 起的运行能力，
+/// 全局应用镜像 tag 过旧（如 1.0.1）时按此 tag 为单应用自动灰度升级。
+/// 发布正式版（panel 1.3.0 + guest 1.1.0）时同步把默认值改为正式版 tag。
+pub fn bundled_guest_tag() -> String {
+    std::env::var("ZW_BUNDLED_GUEST_TAG")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "1.1.0-snapshot".into())
+}
+
 pub fn validate_tag(t: &str) -> Result<(), String> {
     if t.is_empty() {
         return Ok(());

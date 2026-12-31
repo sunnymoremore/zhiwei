@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../client';
 import { useAuth } from '../session';
 import { useUI } from '../overlays';
+import { watchPanelRestartThenReload } from './waitPanelRestart';
 
 const DISMISS_RELEASE_KEY = 'zhiwei_dismissed_release';
 const DISMISS_SNAPSHOT_KEY = 'zhiwei_dismissed_snapshot_digest';
@@ -94,6 +95,8 @@ export function PanelUpdateGate() {
         toast('快照刷新已开始，面板将自动重启，请稍候…', 'info');
       }
       setGate(null);
+      // 后台守望面板重启：恢复可达后自动整页刷新加载新前端（旧页面的 JS 已随升级过时）。
+      watchPanelRestartThenReload();
     } catch (e: any) {
       toast(e?.message || '升级启动失败，可到「系统管理 → 关于」手动操作', 'error');
     } finally {

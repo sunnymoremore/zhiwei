@@ -616,6 +616,17 @@ pub fn provision_pull_error(raw: &str, image: &str) -> String {
 }
 
 // ---------- 清理旧镜像（对齐 pruneOldImages / pruneDanglingImages） ----------
+/// 判断 tag 是否为纯三段数字正式版（如 1.0.1 / 1.1.0），排除 -snapshot 等临时 tag
+fn is_release_version_tag(tag: &str) -> bool {
+    let ver = tag.rsplit(':').next().unwrap_or("");
+    let mut parts = ver.split('.');
+    let is_num = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(a), Some(b), Some(c), None) if is_num(a) && is_num(b) && is_num(c)
+    )
+}
+
 pub async fn prune_old_images() {
     if std::env::var("ZW_KEEP_OLD_IMAGES").as_deref() == Ok("1") {
         return;
@@ -643,6 +654,13 @@ pub async fn prune_old_images() {
     let owner = ref_.as_ref().map(|r| r.repo.rsplit_once('/').map(|(o, _)| o).unwrap_or("sunnymoremore")).unwrap_or("sunnymoremore").to_string();
     let panel_repo = std::env::var("ZW_PANEL_REPO").unwrap_or_else(|_| "zhiwei-panel".into());
     let needles = [format!("{owner}/zhiwei-wechat"), format!("{owner}/{panel_repo}")];
+    // 保护当前目标镜像：面板目标 tag（如 latest）尚未在本地命中时，
+    // 用户预拉的正式版 tag 可能与之同 digest、仅 tag 名不同，避免强删后反复重下
+    if let Ok(info) = docker().inspect_image(&image, None::<InspectImageOptions>).await {
+        if let Some(id) = info.id {
+            keep.insert(id);
+        }
+    }
     // 3) 遍历本地镜像删除
     let mut removed = 0u32;
     if let Ok(images) = docker().list_images(Some(ListImagesOptions::default())).await {
@@ -652,6 +670,10 @@ pub async fn prune_old_images() {
                 continue;
             }
             if keep.contains(&img.id) {
+                continue;
+            }
+            // 保留用户预拉的正式版数字 tag，仅清理 snapshot 等临时镜像
+            if tags.iter().any(|t| is_release_version_tag(t)) {
                 continue;
             }
             let id = img.id.clone();
@@ -751,6 +773,71 @@ fn image_with_tag(base: &str, tag: &str) -> String {
         Some(i) if i > base.rfind('/').unwrap_or(0) => format!("{}:{tag}", &base[..i]),
         _ => format!("{base}:{tag}"),
     }
+}
+
+// ---------- 新类型应用 guest 能力自动升级 ----------
+
+/// 这些应用类型依赖 guest 1.1.0 起的运行能力（GitHub 登录链路、邮箱 / WorkBuddy 运行时），
+/// 全局应用镜像停留在旧版（如 1.0.1）时创建它们会陷入「待安装 → 安装 → 仍待安装」死循环。
+const GUEST_110_KINDS: [&str; 4] = ["github", "thunderbird", "betterbird", "workbuddy"];
+
+/// semver 主.次比较：`1.1.0-snapshot` → (1,1) 满足 >=(1,1)；`1.0.1` → (1,0) 不满足。
+fn version_at_least(ver: &str, maj: u32, min: u32) -> bool {
+    let base = ver.trim_start_matches('v').split('-').next().unwrap_or("");
+    let mut it = base.split('.');
+    let a = it.next().and_then(|s| s.parse::<u32>().ok());
+    let b = it.next().and_then(|s| s.parse::<u32>().ok());
+    match (a, b) {
+        (Some(x), Some(y)) => (x, y) >= (maj, min),
+        _ => false,
+    }
+}
+
+/// 判断镜像引用的 guest 是否满足新类型（>=1.1.0）要求：优先从具名 tag 解析版本；
+/// `:latest` 等无版本 tag 读本地镜像 `ZW_APP_VERSION` env 兜底；
+/// 镜像不存在 / 读不到版本时保守视为不满足（交由配套 tag 拉取）。
+async fn guest_image_supports_new_kinds(image_ref: &str) -> bool {
+    if let Some(v) = version_from_image_ref(image_ref) {
+        return version_at_least(&v, 1, 1);
+    }
+    if let Ok(img) = docker().inspect_image(image_ref, None::<InspectImageOptions>).await {
+        if let Some(envs) = img.config.as_ref().and_then(|c| c.env.as_ref()) {
+            for e in envs {
+                if let Some(ver) = e.strip_prefix("ZW_APP_VERSION=") {
+                    return version_at_least(ver, 1, 1);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// 若应用类型需要 guest>=1.1.0 而其生效镜像版本不足，为该应用写入配套独立 imageTag。
+/// 返回 true 表示已写入（调用方需重新加载应用记录并按新镜像重建容器）。
+pub async fn ensure_guest_capability(store: &crate::apps::AppStore, inst: &crate::apps::AppRecord) -> bool {
+    if !GUEST_110_KINDS.contains(&inst.kind()) {
+        return false;
+    }
+    // 已有独立 tag：尊重用户选择，不覆盖。
+    if inst.image_tag.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false) {
+        return false;
+    }
+    let image = instance_image(inst);
+    if guest_image_supports_new_kinds(&image).await {
+        return false;
+    }
+    let bundled = crate::image_registry::bundled_guest_tag();
+    if store.set_image_tag(&inst.id, Some(&bundled)).is_ok() {
+        journal::append_instance(&inst.id, &format!(
+            "该应用类型需要 guest 1.1.0 及以上，当前应用镜像（{image}）版本过低，已自动改用 {bundled} 创建"
+        ));
+        journal::append_panel("INFO", &format!(
+            "应用「{}」(id={}) 需要 guest>=1.1.0：imageTag 已自动置为 {}",
+            inst.name, inst.id, bundled
+        ));
+        return true;
+    }
+    false
 }
 
 /// ensureImage 的指定引用版（单应用独立 tag 用）：本地缺失时拉取。
@@ -960,6 +1047,18 @@ async fn check_remote_image_newer() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_version_tag_keeps_stable_and_excludes_snapshot() {
+        assert!(is_release_version_tag("ghcr.io/sunnymoremore/zhiwei-wechat:1.0.1"));
+        assert!(is_release_version_tag("ghcr.io/sunnymoremore/zhiwei-wechat:1.1.0"));
+        assert!(is_release_version_tag("zhiwei-panel:1.3.0"));
+        assert!(!is_release_version_tag("ghcr.io/sunnymoremore/zhiwei-wechat:1.1.0-snapshot"));
+        assert!(!is_release_version_tag("ghcr.io/sunnymoremore/zhiwei-panel:1.3.0-snapshot"));
+        assert!(!is_release_version_tag("ghcr.io/sunnymoremore/zhiwei-wechat:latest"));
+        assert!(!is_release_version_tag("ghcr.io/sunnymoremore/zhiwei-wechat:1.2"));
+        assert!(!is_release_version_tag("ghcr.io/sunnymoremore/zhiwei-wechat:1.0.1-rc1"));
+    }
 
     // WECHAT_IMAGE 是进程级全局：两个 fallback_latest_ref_* 测试并行写同一全局会互相串扰
     // （一个设 1.2.3、一个设 latest 交错时，前者读到 latest 得到 None → 假失败）。串行化它们。

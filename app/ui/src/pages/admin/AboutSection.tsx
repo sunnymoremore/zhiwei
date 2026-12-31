@@ -16,7 +16,7 @@ const UPGRADE_TIMEOUT_MS = 180_000;
 /** 面板重启后判定「升级成功」的版本比较容忍：目标版本去 v 前缀。 */
 const bare = (v: string) => v.trim().replace(/^v/, '');
 
-type UpgradePhase = 'idle' | 'starting' | 'restarting' | 'verifying' | 'done' | 'failed';
+type UpgradePhase = 'idle' | 'starting' | 'restarting' | 'verifying' | 'done' | 'cancelled' | 'failed';
 
 export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
   const { toast, confirm } = useUI();
@@ -161,7 +161,7 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
           if (pollRef.current) window.clearInterval(pollRef.current);
           pollRef.current = null;
           setPhase('done');
-          setPhaseNote(`面板已切换到 ${v.current} 并重新就绪`);
+          setPhaseNote(`面板已切换到 ${v.current} 并重新就绪，页面即将自动刷新`);
           // 刷新版本信息
           api
             .getVersion()
@@ -169,6 +169,9 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
             .catch(() => {});
           refreshSnapStatus();
           toast(`已完成：面板当前为 ${v.current}`, 'ok');
+          // 升级换了新前端 bundle：旧页面内存中的 JS 已过时（看不到新功能、旧 chunk 会 404），
+          // 稍候自动整页刷新一次加载新前端，无需用户手动刷新。
+          window.setTimeout(() => window.location.reload(), 1500);
           return;
         }
         // 版本端点可达但不是目标版本——可能仍在旧容器，继续等
@@ -178,6 +181,22 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
         setPhase('restarting');
       }
     }, 2000);
+  };
+
+  /** 取消进行中的面板升级：中断镜像拉取、放弃重建，面板保持当前版本。 */
+  const cancelUpgrade = async () => {
+    try {
+      const r = await api.panelUpgradeCancel();
+      if (r.cancelled) {
+        setPhase('cancelled');
+        setPhaseNote('已取消升级，面板保持当前版本');
+        toast('已取消面板升级', 'info');
+      } else {
+        toast('当前没有进行中的升级', 'info');
+      }
+    } catch (e: any) {
+      toast(e?.message || '取消失败，请稍后重试', 'error');
+    }
   };
 
   const startUpgrade = async () => {
@@ -359,6 +378,14 @@ export function AboutSection({ isAdmin }: { isAdmin: boolean }) {
         </div>
       )}
       {phase === 'starting' && pullBar}
+      {phase === 'starting' && (
+        <div className="modal-actions" style={{ marginTop: 8 }}>
+          <button type="button" className="btn" onClick={() => void cancelUpgrade()}>
+            取消升级
+          </button>
+        </div>
+      )}
+      {phase === 'cancelled' && <div className="upgrade-result">{phaseNote}</div>}
       {phase === 'failed' && <div className="upgrade-result upgrade-result-fail">{phaseNote}</div>}
       {phase === 'done' && <div className="upgrade-result upgrade-result-ok">{phaseNote}</div>}
     </>
