@@ -226,18 +226,21 @@ install_thunderbird() {
       zw_write_status error 0 '容器内没有 apt-get，无法安装 arm64 版 Thunderbird'
       return
     fi
-    # Debian 仓（尤其跨境链路）经常超时/断流：官方源失败后自动换清华镜像逐档重试，共三档。
-    # 每档都带 acquire 超时与重试参数，失败即进下一档，全部失败才报错。
+    # Debian 仓（尤其跨境链路）经常超时/断流：按实测速度依次尝试国内镜像 → 官方源，共四档。
+    # 实测（2027-01）：清华 main 直下 thunderbird 1:153.9.0esr 约 80MB 仅数秒；最新版就在 main 仓，
+    # 无需 security 仓（其证书在容器内不受信，反而报错）。每档带 acquire 超时与重试参数，
+    # 失败即进下一档，全部失败才报错。
     local tb_ok=0 tb_try tb_src deb=""
     local apt_opts='-o Acquire::Languages=none -o Acquire::Retries=3 -o Acquire::http::Timeout=40 -o Acquire::https::Timeout=40'
-    for tb_try in 1 2 3; do
+    for tb_try in 1 2 3 4; do
       case "$tb_try" in
-        1) tb_src='';                                                             zw_write_status downloading -1 '正在从 Debian 仓库获取 Thunderbird（arm64 无 Mozilla 官方包）' ;;
-        2) tb_src='deb https://mirrors.tuna.tsinghua.edu.cn/debian bookworm main'; zw_write_status downloading -1 'Debian 官方源不稳定，正在从清华镜像重试…' ;;
-        3) tb_src='deb https://mirrors.tuna.tsinghua.edu.cn/debian-security bookworm-security main'; zw_write_status downloading -1 '正在从清华镜像 security 仓重试…' ;;
+        1) tb_src='deb https://mirrors.tuna.tsinghua.edu.cn/debian bookworm main'; zw_write_status downloading -1 '正在从清华镜像下载 Thunderbird（arm64 无 Mozilla 官方包）' ;;
+        2) tb_src='deb https://mirrors.aliyun.com/debian bookworm main';           zw_write_status downloading -1 '清华镜像未成功，正在从阿里云镜像重试…' ;;
+        3) tb_src='deb https://mirrors.ustc.edu.cn/debian bookworm main';          zw_write_status downloading -1 '正在从中科大镜像重试…' ;;
+        4) tb_src='deb https://deb.debian.org/debian bookworm main';               zw_write_status downloading -1 '国内镜像均未成功，正在从 Debian 官方源重试…' ;;
       esac
       rm -f /etc/apt/sources.list.d/zw-tb-mirror.list
-      [ -n "$tb_src" ] && printf '%s\n' "$tb_src" > /etc/apt/sources.list.d/zw-tb-mirror.list
+      printf '%s\n' "$tb_src" > /etc/apt/sources.list.d/zw-tb-mirror.list
       (apt-get $apt_opts update -qq 2>/dev/null; cd "$work" && apt-get $apt_opts download thunderbird 2>/dev/null) || true
       deb="$(ls -t "$work"/thunderbird_*.deb 2>/dev/null | head -1)"
       [ -n "$deb" ] && { tb_ok=1; break; }
