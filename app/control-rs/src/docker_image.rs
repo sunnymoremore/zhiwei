@@ -855,15 +855,50 @@ pub async fn ensure_guest_capability(store: &crate::apps::AppStore, inst: &crate
     let bundled = crate::image_registry::bundled_guest_tag();
     if store.set_image_tag(&inst.id, Some(&bundled)).is_ok() {
         journal::append_instance(&inst.id, &format!(
-            "该应用类型需要 guest 1.1.0 及以上，当前应用镜像（{image}）版本过低，已自动改用 {bundled} 创建"
+            "该应用类型需要 guest 1.1.0 及以上，当前应用镜像（{image}）版本过低，已临时绑定 {bundled} 创建；全局应用镜像升级到 1.1.0 及以上后，升级该应用时会自动解除绑定、回归全局镜像"
         ));
         journal::append_panel("INFO", &format!(
-            "应用「{}」(id={}) 需要 guest>=1.1.0：imageTag 已自动置为 {}",
+            "应用「{}」(id={}) 需要 guest>=1.1.0：imageTag 临时绑定为 {}（全局镜像满足要求后升级时自动解除）",
             inst.name, inst.id, bundled
         ));
         return true;
     }
     false
+}
+
+/// 该应用的独立 tag 是否为面板自动设置的临时配套 tag（bundled）。
+/// 用户手动指定的独立 tag 可能恰好同值（灰度测试）；升级路径解除时 journal 会写明缘由，重设一次即可。
+pub fn is_bundled_tag(tag: &str) -> bool {
+    !tag.trim().is_empty() && tag.trim() == crate::image_registry::bundled_guest_tag()
+}
+
+/// bundled 临时绑定的解除：当全局生效镜像已满足新类型（>=1.1.0）要求、
+/// 且该应用仍挂着 bundled tag 时，清除独立 tag 回归全局镜像（跟随后续全局升级）。
+/// 供单应用升级 / 一键升级在升级前调用。返回 true 表示已解除（调用方需重新加载应用记录）。
+pub async fn release_bundled_tag_if_global_ok(store: &crate::apps::AppStore, inst: &crate::apps::AppRecord) -> bool {
+    let Some(tag) = inst.image_tag.as_deref() else { return false };
+    if !GUEST_110_KINDS.contains(&inst.kind()) || !is_bundled_tag(tag) {
+        return false;
+    }
+    let global = wechat_image();
+    // 独立 tag 与全局生效镜像本就相同（全局 tag == bundled tag）：无解除意义
+    if instance_image(inst) == global {
+        return false;
+    }
+    if !guest_image_supports_new_kinds(&global).await {
+        return false; // 全局仍不满足：保持临时绑定
+    }
+    if store.set_image_tag(&inst.id, None).is_err() {
+        return false;
+    }
+    journal::append_instance(&inst.id, &format!(
+        "全局应用镜像（{global}）已满足 guest 1.1.0 要求，解除临时绑定的 {tag}，回归全局镜像（跟随后续全局升级）"
+    ));
+    journal::append_panel("INFO", &format!(
+        "应用「{}」(id={}) 解除配套镜像临时绑定 {tag}，回归全局镜像",
+        inst.name, inst.id
+    ));
+    true
 }
 
 /// ensureImage 的指定引用版（单应用独立 tag 用）：本地缺失时拉取。

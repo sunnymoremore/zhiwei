@@ -307,9 +307,15 @@ pub async fn pull_update(
     }
     s.upgrading_ids.lock().await.insert(id.clone());
     journal::append_panel("INFO", &format!("升级应用「{}」(id={})：拉取最新镜像后重建", inst.name, inst.id));
-    let inst2 = inst.clone();
+    let mut inst2 = inst.clone();
     let s2 = s.clone();
     tokio::spawn(async move {
+        // 全局应用镜像已满足新类型要求时，先解除 bundled 临时绑定再升级（回归全局镜像）
+        if docker_image::release_bundled_tag_if_global_ok(&s2.apps, &inst2).await {
+            if let Some(x) = s2.apps.find(&inst2.id) {
+                inst2 = x;
+            }
+        }
         let r = docker_lifecycle::upgrade_instance(&inst2, false).await;
         match &r {
             Ok(()) => journal::append_panel("INFO", &format!("升级应用「{}」(id={}) 完成", inst2.name, inst2.id)),
@@ -391,6 +397,10 @@ async fn run_upgrade_all(s: &Arc<AppState>) -> Result<(), ()> {
     // ① 共享拉取全局镜像（失败不致命；独立 tag 应用随后按各自 tag 再拉）
     if docker_image::pull_image().await.is_err() {
         journal::append_panel("WARN", "一键升级：拉取镜像失败，改用本地镜像重建");
+    }
+    // ①b bundled 临时绑定解除：全局镜像已满足新类型要求的应用回归全局（不再钉在 snapshot）
+    for inst in s.apps.list() {
+        docker_image::release_bundled_tag_if_global_ok(&s.apps, &inst).await;
     }
     // ② 按各应用生效镜像判定过期（独立 tag 应用按其自身 tag 比较）
     let mut outdated: Vec<(crate::apps::AppRecord, String)> = Vec::new();
