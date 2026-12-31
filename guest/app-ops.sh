@@ -222,19 +222,29 @@ install_thunderbird() {
   mkdir -p "$work"
 
   if [ "$arch" = arm64 ]; then
-    zw_write_status downloading -1 '正在从 Debian 仓库获取 Thunderbird（arm64 无 Mozilla 官方包）'
     if ! command -v apt-get >/dev/null 2>&1; then
       zw_write_status error 0 '容器内没有 apt-get，无法安装 arm64 版 Thunderbird'
       return
     fi
-    (apt-get -o Acquire::Languages=none update -qq 2>/dev/null; cd "$work" && apt-get download thunderbird 2>/dev/null) || {
-      zw_write_status error 0 '从 Debian 仓库下载 Thunderbird 失败，请检查网络后重试'
-      return
-    }
-    local deb
-    deb="$(ls -t "$work"/thunderbird_*.deb 2>/dev/null | head -1)"
-    if [ -z "$deb" ]; then
-      zw_write_status error 0 'Debian 仓库没有返回 thunderbird 包，请稍后重试'
+    # Debian 仓（尤其跨境链路）经常超时/断流：官方源失败后自动换清华镜像逐档重试，共三档。
+    # 每档都带 acquire 超时与重试参数，失败即进下一档，全部失败才报错。
+    local tb_ok=0 tb_try tb_src deb=""
+    local apt_opts='-o Acquire::Languages=none -o Acquire::Retries=3 -o Acquire::http::Timeout=40 -o Acquire::https::Timeout=40'
+    for tb_try in 1 2 3; do
+      case "$tb_try" in
+        1) tb_src='';                                                             zw_write_status downloading -1 '正在从 Debian 仓库获取 Thunderbird（arm64 无 Mozilla 官方包）' ;;
+        2) tb_src='deb https://mirrors.tuna.tsinghua.edu.cn/debian bookworm main'; zw_write_status downloading -1 'Debian 官方源不稳定，正在从清华镜像重试…' ;;
+        3) tb_src='deb https://mirrors.tuna.tsinghua.edu.cn/debian-security bookworm-security main'; zw_write_status downloading -1 '正在从清华镜像 security 仓重试…' ;;
+      esac
+      rm -f /etc/apt/sources.list.d/zw-tb-mirror.list
+      [ -n "$tb_src" ] && printf '%s\n' "$tb_src" > /etc/apt/sources.list.d/zw-tb-mirror.list
+      (apt-get $apt_opts update -qq 2>/dev/null; cd "$work" && apt-get $apt_opts download thunderbird 2>/dev/null) || true
+      deb="$(ls -t "$work"/thunderbird_*.deb 2>/dev/null | head -1)"
+      [ -n "$deb" ] && { tb_ok=1; break; }
+    done
+    rm -f /etc/apt/sources.list.d/zw-tb-mirror.list
+    if [ "$tb_ok" != 1 ]; then
+      zw_write_status error 0 '从 Debian 仓库下载 Thunderbird 失败（官方源与镜像源均未成功），请检查网络后重试'
       return
     fi
     ZWEC_TMP="$deb"

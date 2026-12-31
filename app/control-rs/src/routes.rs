@@ -89,7 +89,14 @@ pub async fn public_version(State(_s): State<Arc<AppState>>) -> Json<serde_json:
     let version = std::env::var("APP_VERSION")
         .or_else(|_| std::env::var("ZW_VERSION"))
         .unwrap_or_else(|_| "dev".to_string());
-    Json(json!({ "current": version.trim() }))
+    // 面板二进制按 amd64/arm64 分别构建，进程 ARCH 即宿主架构（x86_64 / aarch64）。
+    // 前端据此隐藏该架构不支持的应用类型（如 Betterbird 仅 x86）。
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    Json(json!({ "current": version.trim(), "arch": arch }))
 }
 
 /// 从 HeaderMap 取 cookie 值。

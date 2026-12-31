@@ -1006,7 +1006,8 @@ mod integration_tests {
         let app = build_router(test_state("version"));
         let resp = app.oneshot(Request::builder().uri("/api/public/version").body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(body_json(resp).await, serde_json::json!({ "current": expected }));
+        // 版本之外还返回宿主架构（amd64/arm64），供前端按架构隐藏不支持的应用类型。
+        assert_eq!(body_json(resp).await, serde_json::json!({ "current": expected, "arch": "amd64" }));
     }
 
     #[tokio::test]

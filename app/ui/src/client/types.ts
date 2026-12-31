@@ -67,11 +67,15 @@ export const appHasFeature = (t: AppKind | undefined, f: AppFeature): boolean =>
 //   needsInstall: whether the app must be downloaded at guest (WeChat/QQ yes; Chromium is baked into the image and ready on creation).
 //   enterHint:    hint shown when entering the app for the first time.
 //   updateLabel:  label of the update button in the "system admin" menu (hidden when needsInstall=false).
+export type HostArch = 'amd64' | 'arm64';
+
 export interface AppPreset {
   label: string;
   needsInstall: boolean;
   enterHint: string;
   updateLabel: string;
+  /** 该类型支持的宿主架构；缺省 = amd64/arm64 都支持。arm64 不支持的类型在「新建应用」里隐藏。 */
+  arches?: HostArch[];
 }
 export const APP_PRESETS: Record<AppKind, AppPreset> = {
   wechat: { label: '微信', needsInstall: true, enterHint: '首次进入请扫码登录微信', updateLabel: '更新微信' },
@@ -89,11 +93,18 @@ export const APP_PRESETS: Record<AppKind, AppPreset> = {
     needsInstall: true,
     enterHint: '首次进入请在 Betterbird 里添加邮箱账户（profile 与 Thunderbird 兼容）',
     updateLabel: '更新 Betterbird',
+    arches: ['amd64'], // Betterbird 官方仅发布 x86_64 包
   },
   workbuddy: { label: 'WorkBuddy', needsInstall: true, enterHint: '首次进入请登录 WorkBuddy（腾讯账号）', updateLabel: '更新 WorkBuddy' },
   custom: { label: '自定义应用', needsInstall: true, enterHint: '', updateLabel: '更新' },
 };
 export const appPreset = (t?: AppKind): AppPreset => APP_PRESETS[t ?? 'wechat'] ?? APP_PRESETS.wechat;
+
+/** 该应用类型是否支持指定宿主架构（缺省 arches = 全支持）。 */
+export const presetSupportsArch = (t: AppKind, arch: HostArch): boolean => {
+  const a = APP_PRESETS[t]?.arches;
+  return !a || a.length === 0 || a.includes(arch);
+};
 
 // GitHub 应用 per-instance 出口与账号密码（ghforward P1/P2）。
 export interface GithubProxyConfig {

@@ -1,7 +1,7 @@
 // Split out of Admin.tsx (P1-7).
 import { useEffect, useState } from 'react';
 import { ChipMultiSelect } from './ChipMultiSelect';
-import { APP_KIND_LABELS, api, appPreset, type AppKind, type AppWithStatus, type PanelAccount } from '../../client';
+import { APP_KIND_LABELS, api, appPreset, presetSupportsArch, type AppKind, type AppWithStatus, type HostArch, type PanelAccount } from '../../client';
 import { Modal, PasswordInput, useUI } from '../../overlays';
 
 export function CreateUser({ instances, onClose, onDone }: { instances: AppWithStatus[]; onClose: () => void; onDone: () => void }) {
@@ -99,6 +99,20 @@ const APP_OPTIONS: { type: AppKind; desc: string; ready: boolean }[] = [
 export function CreateInstance({ subs, onClose, onDone }: { subs: PanelAccount[]; onClose: () => void; onDone: () => void }) {
   const [name, setName] = useState('');
   const [appType, setAppType] = useState<AppKind>('wechat');
+  // 宿主架构（面板 /api/public/version 提供）：仅 x86 的类型（Betterbird 等）在 arm 机器上不显示，反之同理。
+  const [hostArch, setHostArch] = useState<HostArch | ''>('');
+  useEffect(() => {
+    let alive = true;
+    api
+      .getPublicVersion()
+      .then((v) => alive && v.arch && setHostArch(v.arch))
+      .catch(() => {
+        /* 拿不到架构时不过滤：显示全部类型，安装失败另有明确报错兜底 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [launch, setLaunch] = useState('');
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [err, setErr] = useState('');
@@ -147,7 +161,7 @@ export function CreateInstance({ subs, onClose, onDone }: { subs: PanelAccount[]
       <h2>新建应用</h2>
       <div className="field-label">应用类型</div>
       <div className="app-picker">
-        {APP_OPTIONS.map((o) => (
+        {APP_OPTIONS.filter((o) => !hostArch || presetSupportsArch(o.type, hostArch)).map((o) => (
           <button
             key={o.type}
             type="button"

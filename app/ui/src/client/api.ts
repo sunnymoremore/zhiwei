@@ -54,7 +54,7 @@ const sessionApi = {
     sendRequest('/api/account/credentials', { method: 'POST', body: JSON.stringify({ oldPassword, newPassword }) }),
 
   // Version and update checks
-  getPublicVersion: () => sendRequest<{ current: string }>('/api/public/version'), // lets the login page show the version number without auth
+  getPublicVersion: () => sendRequest<{ current: string; arch?: 'amd64' | 'arm64' }>('/api/public/version'), // lets the login page show the version number without auth
   getVersion: () => sendRequest<ReleaseInfo>('/api/build'),
   checkUpdate: () => sendRequest<ReleaseInfo>('/api/admin/updates/latest', { method: 'POST' }),
 
