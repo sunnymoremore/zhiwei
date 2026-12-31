@@ -819,23 +819,72 @@ fn version_at_least(ver: &str, maj: u32, min: u32) -> bool {
     }
 }
 
-/// 判断镜像引用的 guest 是否满足新类型（>=1.1.0）要求：优先从具名 tag 解析版本；
-/// `:latest` 等无版本 tag 读本地镜像 `ZW_APP_VERSION` env 兜底；
-/// 镜像不存在 / 读不到版本时保守视为不满足（交由配套 tag 拉取）。
+/// 判断镜像引用的 guest 是否满足新类型（>=1.1.0）要求。
+/// 镜像 env 的 `ZW_APP_VERSION` 是唯一可信的「内容真实版本」：tag 数字与内容可能不同步
+/// （guest 曾独立发版，tag 1.2.0 的镜像内容实际是 1.0.0，绝不能按 tag 数字判定）。
+/// 本地镜像 → 读本地 env；本地没有 → 经 registry API 读远端 config env；
+/// 两者都拿不到（网络受限等）才回退 tag 解析；本地有镜像但无版本 env 时保守视为不满足。
 async fn guest_image_supports_new_kinds(image_ref: &str) -> bool {
+    if let Ok(img) = docker().inspect_image(image_ref, None::<InspectImageOptions>).await {
+        if let Some(ver) = img
+            .config
+            .as_ref()
+            .and_then(|c| c.env.as_ref())
+            .and_then(|envs| envs.iter().find_map(|e| e.strip_prefix("ZW_APP_VERSION=")))
+        {
+            return version_at_least(ver, 1, 1);
+        }
+        return false;
+    }
+    if let Some(r) = parse_image_ref(image_ref) {
+        let client = crate::image_registry::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(8)));
+        if let Some(v) = remote_image_app_version(&client, &r).await {
+            return version_at_least(&v, 1, 1);
+        }
+    }
     if let Some(v) = version_from_image_ref(image_ref) {
         return version_at_least(&v, 1, 1);
     }
-    if let Ok(img) = docker().inspect_image(image_ref, None::<InspectImageOptions>).await {
-        if let Some(envs) = img.config.as_ref().and_then(|c| c.env.as_ref()) {
-            for e in envs {
-                if let Some(ver) = e.strip_prefix("ZW_APP_VERSION=") {
-                    return version_at_least(ver, 1, 1);
-                }
-            }
-        }
-    }
     false
+}
+
+/// 经 registry API 读取远端镜像 config blob 中的 `ZW_APP_VERSION`（远端镜像的内容真实版本）。
+/// tag 数字与内容可能不同步（如 tag 1.2.0 的内容实为 1.0.0），选择/判定版本时以此为准。
+async fn remote_image_app_version(client: &reqwest::Client, r: &ImageRef) -> Option<String> {
+    let (host, token) = registry_auth(client, r).await.ok()?;
+    let accept = "application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.index.v1+json";
+    let mut req = client
+        .get(format!("https://{host}/v2/{}/manifests/{}", r.repo, r.tag))
+        .timeout(Duration::from_secs(8))
+        .header("accept", accept);
+    if !token.is_empty() {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let m: serde_json::Value = req.send().await.ok()?.json().await.ok()?;
+    let cfg_digest = if let Some(mfs) = m.get("manifests").and_then(|x| x.as_array()) {
+        // index：判定结果与架构无关，优先 amd64、取任一可用架构即可
+        let pick = mfs
+            .iter()
+            .find(|x| x.get("platform").and_then(|p| p.get("architecture")).and_then(|a| a.as_str()) == Some("amd64"))
+            .or_else(|| mfs.first())?;
+        pick.get("digest")?.as_str()?.to_string()
+    } else {
+        m.get("config")?.get("digest")?.as_str()?.to_string()
+    };
+    let mut req2 = client
+        .get(format!("https://{host}/v2/{}/blobs/{}", r.repo, cfg_digest))
+        .timeout(Duration::from_secs(8));
+    if !token.is_empty() {
+        req2 = req2.header("authorization", format!("Bearer {token}"));
+    }
+    let cfg: serde_json::Value = req2.send().await.ok()?.json().await.ok()?;
+    cfg.get("config")?
+        .get("Env")?
+        .as_array()?
+        .iter()
+        .filter_map(|x| x.as_str())
+        .find_map(|e| e.strip_prefix("ZW_APP_VERSION="))
+        .map(|s| s.to_string())
 }
 
 /// 若应用类型需要 guest>=1.1.0 而其生效镜像版本不足，为该应用写入配套独立 imageTag。
@@ -900,6 +949,8 @@ pub async fn bundled_guest_tag_resolved() -> String {
 }
 
 /// 查全局生效镜像所在 registry 的 tags/list，取 >=1.1.0 的最新正式版 tag（纯 x.y.z，无预发布后缀）。
+/// tag 数字与内容可能不同步（如 tag 1.2.0 的内容实为 1.0.0），候选需逐个经 registry API
+/// 校验镜像 config 的 `ZW_APP_VERSION`，取第一个内容 >=1.1.0 的正式版；全部不符回退 snapshot。
 async fn probe_latest_release_tag() -> Option<String> {
     let r = parse_image_ref(&wechat_image())?;
     let client = crate::image_registry::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(8)));
@@ -911,7 +962,7 @@ async fn probe_latest_release_tag() -> Option<String> {
     }
     let body = req.send().await.ok()?.json::<serde_json::Value>().await.ok()?;
     let tags = body.get("tags")?.as_array()?;
-    let mut best: Option<(u32, u32, u32)> = None;
+    let mut cands: Vec<(u32, u32, u32)> = Vec::new();
     for t in tags.iter().filter_map(|x| x.as_str()) {
         let parts: Vec<&str> = t.split('.').collect();
         if parts.len() != 3 {
@@ -920,12 +971,26 @@ async fn probe_latest_release_tag() -> Option<String> {
         if !parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
             continue; // 仅认纯正式版（排除 1.1.0-snapshot / latest 等）
         }
-        let v: (u32, u32, u32) = (parts[0].parse().ok()?, parts[1].parse().ok()?, parts[2].parse().ok()?);
-        if v >= (1, 1, 0) && best.map(|b| v > b).unwrap_or(true) {
-            best = Some(v);
+        if let (Ok(a), Ok(b), Ok(c)) = (parts[0].parse(), parts[1].parse(), parts[2].parse()) {
+            let v = (a, b, c);
+            if v >= (1, 1, 0) {
+                cands.push(v);
+            }
         }
     }
-    best.map(|(a, b, c)| format!("{a}.{b}.{c}"))
+    cands.sort_unstable();
+    cands.dedup();
+    // 从新到旧最多校验 4 个候选，取第一个「内容真实版本」>=1.1.0 的正式版
+    for v in cands.iter().rev().take(4) {
+        let tag = format!("{}.{}.{}", v.0, v.1, v.2);
+        let r2 = ImageRef { registry: r.registry.clone(), repo: r.repo.clone(), tag };
+        if let Some(actual) = remote_image_app_version(&client, &r2).await {
+            if version_at_least(&actual, 1, 1) {
+                return Some(r2.tag);
+            }
+        }
+    }
+    None
 }
 
 /// 该应用的独立 tag 是否为面板自动设置的临时配套 tag（bundled）。
@@ -1012,10 +1077,19 @@ fn version_from_image_ref(image_ref: &str) -> Option<String> {
     Some(ver.to_string())
 }
 
-/// 从容器 inspect 结果解析镜像版本：优先用创建时的具名引用 `.Config.Image`。
-/// Docker inspect 顶层 `.Image` 是 image ID（`sha256:...`），取不到 tag；
-/// 只有 `.Config.Image` 才保留部署时指定的版本锚点（如 `...:1.1.0-snapshot`）。
+/// 从容器 inspect 结果解析镜像版本：镜像 env 的 `ZW_APP_VERSION` 是内容真实版本，优先读取；
+/// env 缺失时回退到创建时的具名引用 `.Config.Image`（Docker inspect 顶层 `.Image` 是
+/// image ID，取不到 tag；只有 `.Config.Image` 才保留部署时的版本锚点）。
+/// tag 数字与镜像内容可能不同步（如 tag 1.2.0 的内容实为 1.0.0），故 env 优先。
 fn version_from_container(info: &ContainerInspectResponse) -> Option<String> {
+    if let Some(v) = info
+        .config
+        .as_ref()
+        .and_then(|c| c.env.as_ref())
+        .and_then(|envs| envs.iter().find_map(|e| e.strip_prefix("ZW_APP_VERSION=")))
+    {
+        return Some(v.to_string());
+    }
     let configured = info.config.as_ref().and_then(|c| c.image.as_deref());
     configured.and_then(version_from_image_ref).or_else(|| info.image.as_deref().and_then(version_from_image_ref))
 }
@@ -1476,6 +1550,22 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(version_from_container(&latest), Some("1.0.1".into()));
+    }
+
+    #[test]
+    fn version_from_container_prefers_env_app_version_over_misleading_tag() {
+        // tag 1.2.0 的镜像内容实为 1.0.0（guest 曾独立发版）：env 版本必须优先于 tag 数字，
+        // 否则旧内容镜像会被误判为满足 guest>=1.1.0。
+        let info = ContainerInspectResponse {
+            image: Some("sha256:0dbad8575a88c33b6d750c1bc8be81f6814f7219c325925871056e755492c70d".into()),
+            config: Some(ContainerConfig {
+                image: Some("ghcr.1ms.run/sunnymoremore/zhiwei-wechat:1.2.0".into()),
+                env: Some(vec!["ZW_APP_VERSION=1.0.0".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(version_from_container(&info), Some("1.0.0".into()));
     }
 
     // ---------- provision_pull_error 文案 ----------
