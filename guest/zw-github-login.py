@@ -11,7 +11,7 @@
         避免读到提交前旧文档的旧会话用户名（曾导致新账号被错绑成上一个账号的用户名）。
   switchAccount=true：严格走 GitHub 头像菜单账号切换器免密切换，按 targetUser（登录后绑定的真实
         用户名，缺省回退 username）匹配；绝不填表、绝不输入账号密码、绝不调用 github.com/logout。
-        目标不在浏览器已存会话时返回 noSavedSession 与可切换账号列表，提示先手动登录一次。
+        目标不在浏览器已存会话时返回 noSavedSession 与可切换账号列表，由前端自动走 add_account 页填表登录切换。
   otp 提交（otp_only）时忽略 switchAccount，不打断验证流程。
 stdout 为 JSON {"ok": bool, "needsOtp": bool?, "user": "...", "detail": "..."}。
 安全红线：凭据从 stdin 读取，绝不进命令行参数、环境变量、日志或错误文本。
@@ -178,8 +178,10 @@ def find_github_tab(targets):
 LOGIN_STATE_JS = """(() => {
   const m = document.querySelector('meta[name="user-login"]');
   const u = ((m && m.getAttribute('content')) || '').trim();
+  // 用 pathname 判断登录/验证页：/login?add_account=1 也是登录表单页，
+  // 若只看 href 正则会漏判，导致 wait_stable_user 把旧会话用户名错绑到新账号。
   return { loggedIn: !!u, user: u, url: location.href,
-           loginPage: /\\/(login|session)(\\/|$)|two-factor/.test(location.href) };
+           loginPage: /^\\/(login|session)(\\/|$)|two-factor/.test(location.pathname) };
 })()"""
 
 # GitHub 原生账号切换：点头像菜单 → 点「Switch account」→ 在弹层里找目标账号并点击。
@@ -462,7 +464,7 @@ def main():
             avail = sw.get("available") or []
             hint = ("；当前可切换账号：" + " / ".join(str(x) for x in avail[:8])) if avail else ""
             emit({"ok": False, "noSavedSession": True, "available": avail,
-                  "detail": f"该账号不在 GitHub 浏览器已登录会话中，请先在浏览器手动登录一次（切换不自动输入密码）{hint}"})
+                  "detail": f"该账号不在 GitHub 浏览器已登录会话中，需通过登录页登录一次以加入可切换会话{hint}"})
         except Exception as e:
             emit({"ok": False, "noSavedSession": True,
                   "detail": f"账号切换器调用失败：{type(e).__name__}"}, 1)

@@ -166,7 +166,9 @@ export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
       // 登录成功该账号自动进入 GitHub 可切换列表；没存密码才打开登录页让用户手输。
       const fresh: GithubPublicAccount | undefined = accounts?.find((a) => a.id === acc.id) || acc;
       if (fresh?.passwordSet) {
-        await run(fresh, true);
+        // addAccount=true：即使当前已登录某个账号，也走 GitHub add_account=1 表单自动填入新账号密码，
+        // 登录成功后该账号进入浏览器可切换会话列表，并保留原有会话。
+        await run(fresh, true, undefined, false, false, true);
       } else {
         await openLoginPage();
       }
@@ -178,15 +180,23 @@ export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
   };
 
   // 对指定账号执行：切换（force=true 走头像切换器免密）/ 自动登录 / 提交验证码。
-  // isRetry：noSavedSession 后改走填表登录的重试标记——只允许降级一次，防止 mock/异常响应导致无限递归。
-  const run = async (target: GithubPublicAccount | undefined, submit: boolean, code?: string, force = false, isRetry = false) => {
+  // isRetry：noSavedSession 后改走 add_account 填表登录的重试标记——只允许降级一次，防止 mock/异常响应导致无限递归。
+  // addAccountLogin：已登录态下跳过 alreadyLoggedIn 短路，走 add_account=1 表单自动填入账号密码并保留当前会话。
+  const run = async (
+    target: GithubPublicAccount | undefined,
+    submit: boolean,
+    code?: string,
+    force = false,
+    isRetry = false,
+    addAccountLogin = false,
+  ) => {
     const targetAid = target?.id || aid;
     if (!targetAid) return;
     setAid(targetAid);
     setBusyAid(targetAid);
     setAvailable([]);
     try {
-      const r = await api.githubAccountLogin(id, targetAid, submit, code, force);
+      const r = await api.githubAccountLogin(id, targetAid, submit, code, force, addAccountLogin);
       setNeedOtp(r.needsOtp === true);
       if (r.available && r.available.length) setAvailable(r.available);
       if (r.needsOtp) {
@@ -195,9 +205,11 @@ export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
         // 该账号不在浏览器已登录会话：存了密码的直接改走填表登录（自动填账号密码并提交，
         // 2FA 弹验证码输入），登录成功即进入可切换列表；没存密码才打开登录页引导手输。
         const target = accounts?.find((a) => a.id === targetAid);
-        if (target?.passwordSet && !isRetry && !submit) {
-          toast('该账号暂不在可切换列表，正用已保存的账号密码为你登录…', 'info');
-          await run(target, true, code, false, true);
+        // 注意：点「切换」时 submit=true、force=true（头像免密模式），不能再用 !submit 排除自动填表降级。
+        // 只有 isRetry 防递归；存了密码就自动跳 GitHub「添加账号」页填入账号密码登录并切换，无需用户手输。
+        if (target?.passwordSet && !isRetry) {
+          toast('该账号暂不在可切换列表，正用已保存的账号密码为你登录并切换…', 'info');
+          await run(target, true, code, false, true, true);
         } else {
           toast('该账号暂不在可切换列表，已为你打开登录页——请输入该账号密码登录一次', 'info');
           await openLoginPage();

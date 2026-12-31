@@ -394,6 +394,16 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn zw_boot_js_detects_onlyoffice_iframe_replacement() {
+        // OnlyOffice 挂载时会替换 #app 内容（#iframe 被移除，#app 仅剩 1 个 iframe 子节点），
+        // 启动骨架必须能通过 #app iframe / DocsAPI / window.editor 判定就绪并淡出，避免全屏加载遮罩永久覆盖。
+        assert!(ZW_BOOT_JS.contains("app.querySelector('iframe')"), "需检测 #app 下编辑器 iframe");
+        assert!(ZW_BOOT_JS.contains("window.DocsAPI"), "需检测 DocsAPI 就绪");
+        assert!(ZW_BOOT_JS.contains("window.editor"), "需检测 editor 实例就绪");
+        assert!(ZW_BOOT_JS.contains("document:opened"), "需监听打开成功消息即时收起");
+    }
+
     fn patch_sdk_preload_removes_extra_scripts_and_is_idempotent() {
         let dir = std::env::temp_dir().join(format!("zw-editor-preload-test-{}", std::process::id()));
         let docs = dir.join("web-apps").join("apps").join("api").join("documents");
@@ -463,7 +473,7 @@ pub fn patch_allfonts(editor_dir: &std::path::Path) -> std::io::Result<()> {
 
 /// 编辑器启动骨架（B2）：editor.html 无加载 UI，JS/wasm 解析期间白屏。
 /// 部署 assets/zw-boot.js（外部文件原因：CSP script-src 'self' 不允许新增 inline script），
-/// 并在 editor.html 注入骨架节点与引用。
+/// 并在 editor.html 注入骨架节点与引用（pointer-events:none 不遮挡编辑区，45s 兜底淡出）。
 pub fn patch_boot_loading(editor_dir: &std::path::Path) -> std::io::Result<()> {
     // 1) zw-boot.js
     let boot = editor_dir.join("assets").join("zw-boot.js");
@@ -484,7 +494,7 @@ pub fn patch_boot_loading(editor_dir: &std::path::Path) -> std::io::Result<()> {
     let frag = format!(
         "    <!-- zw-boot loading skeleton (v1.3.0): 编辑器 JS/wasm 解析期间的加载占位 -->\n\
          \x20   <style>\n\
-         \x20     #zw-boot {{ position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #ffffff; z-index: 9999; transition: opacity 0.25s ease; }}\n\
+         \x20     #zw-boot {{ position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #ffffff; z-index: 9999; pointer-events: none; transition: opacity 0.25s ease; }}\n\
          \x20     @media (prefers-color-scheme: dark) {{ #zw-boot {{ background: #141414; }} }}\n\
          \x20     html[data-ran-theme=\"dark\"] #zw-boot, html[theme=\"dark\"] #zw-boot {{ background: #141414; }}\n\
          \x20     #zw-boot .zw-boot-spinner {{ width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(128,128,128,0.25); border-top-color: #4a7dbc; animation: zwboot 0.9s linear infinite; }}\n\
@@ -647,19 +657,32 @@ pub const ZW_BOOT_JS: &str = r#"// 编辑器启动骨架（v1.3.0 B2）：editor
       setTimeout(function () { el.remove(); }, 300);
     };
     var tries = 0;
-    var timer = setInterval(function () {
-      tries++;
+    // OnlyOffice 挂载时会用自身 iframe 替换 #app 内容（#iframe 被移除，#app 只剩 1 个子节点），
+    // 旧判据 box.childElementCount>0 || app.childElementCount>1 永远为假，导致全屏「正在加载编辑器…」
+    // 遮罩始终盖住已加载的编辑器（用户看到一直加载中打不开）。改为检测任意编辑器 iframe / DocsAPI /
+    // window.editor，并监听父页面 document:opened / document:error 消息即时收起。
+    var filled = function () {
       var box = document.getElementById('iframe');
       var app = document.getElementById('app');
-      var filled =
+      return !!(window.DocsAPI || window.editor ||
         (box && (box.childElementCount > 0 || (box.textContent || '').trim().length > 0)) ||
-        (app && app.childElementCount > 1);
-      if (filled) { hide(); clearInterval(timer); return; }
-      if (tries === 150 && el.textContent.indexOf('仍在加载') < 0) {
+        (app && app.querySelector('iframe')));
+    };
+    window.addEventListener('message', function (e) {
+      if (e.data && typeof e.data.type === 'string' &&
+          (e.data.type === 'document:opened' || e.data.type === 'document:error')) {
+        hide(); clearInterval(timer);
+      }
+    });
+    var timer = setInterval(function () {
+      tries++;
+      if (filled()) { hide(); clearInterval(timer); return; }
+      if (tries === 75 && el.textContent.indexOf('仍在加载') < 0) {
         var tip = el.querySelector('.zw-boot-tip');
         if (tip) tip.textContent = '首次加载较大，仍在加载…';
       }
-      if (tries > 600) { hide(); clearInterval(timer); }
+      // 兜底 45s：即便检测异常也不长期遮挡编辑器
+      if (tries > 225) { hide(); clearInterval(timer); }
     }, 200);
   }
   if (document.readyState === 'loading') {

@@ -710,7 +710,7 @@ const githubApi = {
   ) => sendRequest<GithubPublicAccount>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'PATCH', body: JSON.stringify(body) }),
   githubAccountDelete: (id: string, aid: string) =>
     sendRequest<{ ok: boolean }>(`/api/apps/${id}/github/accounts/${aid}`, { method: 'DELETE' }),
-  githubAccountLogin: (id: string, aid: string, submit: boolean, otp?: string, force = false) =>
+  githubAccountLogin: (id: string, aid: string, submit: boolean, otp?: string, force = false, addAccount = false) =>
     sendRequest<{
       ok: boolean;
       needsOtp?: boolean;
@@ -725,8 +725,14 @@ const githubApi = {
       `/api/apps/${id}/github/accounts/${aid}/login`,
       {
         method: 'POST',
-        // force=true：走 GitHub 头像菜单账号切换器免密切换已存会话，绝不填表输密码
-        body: JSON.stringify({ submit, ...(otp ? { otp } : {}), ...(force ? { force: true } : {}) }),
+        // force=true：走 GitHub 头像菜单账号切换器免密切换已存会话，绝不填表输密码；
+        // addAccount=true：已登录态下走 add_account=1 表单自动填入账号密码新增会话（保留当前会话）。
+        body: JSON.stringify({
+          submit,
+          ...(otp ? { otp } : {}),
+          ...(force ? { force: true } : {}),
+          ...(addAccount ? { addAccount: true } : {}),
+        }),
       },
     ),
   // 把当前 GitHub 浏览器已登录的真实用户名绑定到指定面板账号（解决自定义名与真实用户名对不上）

@@ -195,7 +195,10 @@ pub async fn account_login(
     // （按绑定的 githubUser 匹配，不填表、不输密码、绝不强制登出当前会话）。
     let otp_only = body.get("otp").and_then(|v| v.as_str()).map(|v| !v.trim().is_empty()).unwrap_or(false);
     let force = body.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-    if !otp_only {
+    // addAccount=true：已登录态下走 GitHub「添加账号」页（add_account=1）自动填入账号密码新增会话，
+    // 保留当前会话；因此跳过「已登录就不再操作」的短路，且不走头像切换器免密分支。
+    let add_account = body.get("addAccount").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !otp_only && !add_account {
         let probe = guest_probe(&s, &inst).await;
         if probe.get("loggedIn").and_then(|v| v.as_bool()) == Some(true) {
             let user = probe.get("user").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -215,7 +218,7 @@ pub async fn account_login(
     let username = acc.get("username").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let github_user = acc.get("githubUser").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let password = acc.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let switch_mode = force && !otp_only;
+    let switch_mode = force && !otp_only && !add_account;
     // 切号走头像切换器免密，不依赖保存的密码；一键填入才需要密码。
     if !switch_mode && password.is_empty() {
         return Err(ApiError::BadRequest("该账号未保存密码，请先在 GitHub 设置里填写账号密码".into()));
