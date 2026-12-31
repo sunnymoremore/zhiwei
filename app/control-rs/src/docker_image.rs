@@ -1049,6 +1049,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn version_at_least_compares_semver_major_minor() {
+        assert!(version_at_least("1.1.0", 1, 1));
+        assert!(version_at_least("1.1.0-snapshot", 1, 1));
+        assert!(version_at_least("1.2.1", 1, 1));
+        assert!(version_at_least("v1.1.0", 1, 1));
+        assert!(!version_at_least("1.0.1", 1, 1));
+        assert!(!version_at_least("1.0.0", 1, 1));
+        assert!(!version_at_least("latest", 1, 1));
+        assert!(!version_at_least("", 1, 1));
+        assert!(version_at_least("2.0.0", 1, 1));
+    }
+
+    #[test]
     fn release_version_tag_keeps_stable_and_excludes_snapshot() {
         assert!(is_release_version_tag("ghcr.io/sunnymoremore/zhiwei-wechat:1.0.1"));
         assert!(is_release_version_tag("ghcr.io/sunnymoremore/zhiwei-wechat:1.1.0"));
