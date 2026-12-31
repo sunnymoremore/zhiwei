@@ -484,6 +484,11 @@ pub fn patch_boot_loading(editor_dir: &std::path::Path) -> std::io::Result<()> {
     let p = editor_dir.join("editor.html");
     let s = std::fs::read_to_string(&p)?;
     if s.contains("zw-boot") {
+        // 旧版已注入骨架但缺 pointer-events:none：幂等补齐，避免遮罩淡出前拦截编辑区点击
+        if !s.contains("z-index: 9999; pointer-events: none;") && s.contains("z-index: 9999;") {
+            let out = s.replacen("z-index: 9999;", "z-index: 9999; pointer-events: none;", 1);
+            std::fs::write(&p, out)?;
+        }
         return Ok(());
     }
     let target = "  <body>\n    <div id=\"app\">";
