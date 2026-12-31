@@ -852,7 +852,7 @@ pub async fn ensure_guest_capability(store: &crate::apps::AppStore, inst: &crate
     if guest_image_supports_new_kinds(&image).await {
         return false;
     }
-    let bundled = crate::image_registry::bundled_guest_tag();
+    let bundled = bundled_guest_tag_resolved().await;
     if store.set_image_tag(&inst.id, Some(&bundled)).is_ok() {
         journal::append_instance(&inst.id, &format!(
             "该应用类型需要 guest 1.1.0 及以上，当前应用镜像（{image}）版本过低，已临时绑定 {bundled} 创建；全局应用镜像升级到 1.1.0 及以上后，升级该应用时会自动解除绑定、回归全局镜像"
@@ -866,10 +866,75 @@ pub async fn ensure_guest_capability(store: &crate::apps::AppStore, inst: &crate
     false
 }
 
+/// bundled 兜底 tag 的快照值（与当前开发分支配套；正式版发布后仅作远端不可达时的回退）。
+pub const BUNDLED_TAG_FALLBACK: &str = "1.1.0-snapshot";
+
+static BUNDLED_TAG: OnceLock<Mutex<CacheEntry<String>>> = OnceLock::new();
+
+/// bundled 兜底 tag（动态解析）：
+/// ① env ZW_BUNDLED_GUEST_TAG 显式配置（最高优先，测试/定制用）；
+/// ② 远端 registry 已发布的 >=1.1.0 最新**正式版** tag（如 1.1.0）——正式版永远优先于 snapshot；
+/// ③ 探测失败（网络受限 / 尚无正式版）回退 1.1.0-snapshot。
+/// 解析结果缓存 30 分钟；远端探测失败不阻塞创建/安装流程（立即回退 snapshot）。
+pub async fn bundled_guest_tag_resolved() -> String {
+    if let Ok(s) = std::env::var("ZW_BUNDLED_GUEST_TAG") {
+        let t = s.trim().to_string();
+        if !t.is_empty() {
+            return t;
+        }
+    }
+    const TTL: Duration = Duration::from_secs(30 * 60);
+    {
+        let g = BUNDLED_TAG.get_or_init(|| Mutex::new(CacheEntry { at: None, value: None })).lock().unwrap();
+        if let (Some(at), Some(v)) = (g.at, &g.value) {
+            if at.elapsed() < TTL {
+                return v.clone();
+            }
+        }
+    }
+    let v = probe_latest_release_tag().await.unwrap_or_else(|| BUNDLED_TAG_FALLBACK.to_string());
+    let mut g = BUNDLED_TAG.get_or_init(|| Mutex::new(CacheEntry { at: None, value: None })).lock().unwrap();
+    g.at = Some(Instant::now());
+    g.value = Some(v.clone());
+    v
+}
+
+/// 查全局生效镜像所在 registry 的 tags/list，取 >=1.1.0 的最新正式版 tag（纯 x.y.z，无预发布后缀）。
+async fn probe_latest_release_tag() -> Option<String> {
+    let r = parse_image_ref(&wechat_image())?;
+    let client = crate::image_registry::apply_proxy(reqwest::Client::builder().timeout(Duration::from_secs(8)));
+    let (host, token) = registry_auth(&client, &r).await.ok()?;
+    let url = format!("https://{host}/v2/{}/tags/list?n=100", r.repo);
+    let mut req = client.get(&url).timeout(Duration::from_secs(8));
+    if !token.is_empty() {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let body = req.send().await.ok()?.json::<serde_json::Value>().await.ok()?;
+    let tags = body.get("tags")?.as_array()?;
+    let mut best: Option<(u32, u32, u32)> = None;
+    for t in tags.iter().filter_map(|x| x.as_str()) {
+        let parts: Vec<&str> = t.split('.').collect();
+        if parts.len() != 3 {
+            continue;
+        }
+        if !parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+            continue; // 仅认纯正式版（排除 1.1.0-snapshot / latest 等）
+        }
+        let v: (u32, u32, u32) = (parts[0].parse().ok()?, parts[1].parse().ok()?, parts[2].parse().ok()?);
+        if v >= (1, 1, 0) && best.map(|b| v > b).unwrap_or(true) {
+            best = Some(v);
+        }
+    }
+    best.map(|(a, b, c)| format!("{a}.{b}.{c}"))
+}
+
 /// 该应用的独立 tag 是否为面板自动设置的临时配套 tag（bundled）。
-/// 用户手动指定的独立 tag 可能恰好同值（灰度测试）；升级路径解除时 journal 会写明缘由，重设一次即可。
-pub fn is_bundled_tag(tag: &str) -> bool {
-    !tag.trim().is_empty() && tag.trim() == crate::image_registry::bundled_guest_tag()
+/// 同时认 resolved 动态值与 snapshot 兜底值：老版本面板绑定过的 snapshot tag
+/// 在 resolved 已变正式版后仍能被升级路径自动解除。
+/// 用户手动指定的独立 tag 可能恰好同值（灰度测试）；解除时 journal 会写明缘由，重设一次即可。
+pub fn is_bundled_tag(tag: &str, bundled: &str) -> bool {
+    let t = tag.trim();
+    !t.is_empty() && (t == bundled || t == BUNDLED_TAG_FALLBACK)
 }
 
 /// bundled 临时绑定的解除：当全局生效镜像已满足新类型（>=1.1.0）要求、
@@ -877,7 +942,7 @@ pub fn is_bundled_tag(tag: &str) -> bool {
 /// 供单应用升级 / 一键升级在升级前调用。返回 true 表示已解除（调用方需重新加载应用记录）。
 pub async fn release_bundled_tag_if_global_ok(store: &crate::apps::AppStore, inst: &crate::apps::AppRecord) -> bool {
     let Some(tag) = inst.image_tag.as_deref() else { return false };
-    if !GUEST_110_KINDS.contains(&inst.kind()) || !is_bundled_tag(tag) {
+    if !GUEST_110_KINDS.contains(&inst.kind()) || !is_bundled_tag(tag, &bundled_guest_tag_resolved().await) {
         return false;
     }
     let global = wechat_image();
@@ -1102,6 +1167,21 @@ async fn check_remote_image_newer() -> Option<bool> {
             }
             remote_tag_has_new_build(&image, local.id.as_deref().unwrap_or(""), &digests).await
         }
+    }
+}
+
+#[cfg(test)]
+mod bundled_tag_tests {
+    use super::*;
+    #[test]
+    fn bundled_tag_matches_known_auto_bindings() {
+        // resolved 已切正式版时，老的 snapshot 绑定仍要能被识别并解除
+        assert!(is_bundled_tag("1.1.0-snapshot", "1.1.0"));
+        assert!(is_bundled_tag("1.1.0", "1.1.0"));
+        assert!(!is_bundled_tag("1.1.0", "1.1.0-snapshot")); // resolved 为 snapshot 时，正式版 tag 不视为自动绑定
+        // 用户自定义 tag 不属于自动绑定
+        assert!(!is_bundled_tag("custom-tag", "1.1.0"));
+        assert!(!is_bundled_tag("", "1.1.0"));
     }
 }
 
