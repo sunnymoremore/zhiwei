@@ -361,35 +361,102 @@ pub async fn resolve_instance_image() {
 }
 
 // ---------- 拉取进度与卡死检测（对齐 pullState/imagePullProgress） ----------
+/// 当前应用镜像拉取的进度快照。
+/// 注意：Docker 镜像是多层并发拉取，各层字节数交错上报，把所有层的 current/total 相加
+/// 会产生「706MB → 2MB」这类假回跳（新层开始下载时 current 从 0 起、total 逐步才知）。
+/// 因此这里只暴露「当前正在下载那一层」的字节进度 + 层序号，语义稳定、不误导。
 #[derive(Default, Clone)]
 pub struct PullProgress {
     #[allow(dead_code)] // P6b-3c 引擎接入后消费
     pub image: String,
     #[allow(dead_code)] // 进度展示预留
     pub started_at: i64,
+    /// 当前层已下载字节（兼容旧字段 downloadedMB）。
     pub downloaded_mb: i64,
+    /// 当前层总字节（兼容旧字段 totalMB）。
     pub total_mb: i64,
+    /// 当前层序号（1-based，按层发现顺序）。
+    pub layer_index: u64,
+    /// 已发现的总层数（随拉取陆续发现，单调不减）。
+    pub layer_total: u64,
+    /// 已完成下载/解压的层数。
+    pub layers_done: u64,
 }
 
 struct PullState {
     image: String,
     started_at: i64,
-    layers: HashMap<String, (u64, u64)>, // id → (current, total)
+    /// 按首次出现顺序记录的层 id（保证层序号稳定、单调）。
+    order: Vec<String>,
+    /// id → (current, total, done)；同一层 current 取 max 防回退。
+    layers: HashMap<String, (u64, u64, bool)>,
+    /// 最近一次处于 Downloading 的层 id（当前活跃层）。
+    active_layer: Option<String>,
 }
 
 static PULL_STATE: RwLock<Option<Arc<Mutex<PullState>>>> = RwLock::new(None);
 
+/// 从逐层状态里挑选「当前层」：优先最近活跃的下载层，否则第一个未完成的层，最后取末层。
+fn current_layer(st: &PullState) -> Option<(usize, u64, u64)> {
+    let idx = st
+        .active_layer
+        .as_deref()
+        .and_then(|id| st.order.iter().position(|x| x == id))
+        .or_else(|| st.order.iter().position(|id| !st.layers.get(id).map(|l| l.2).unwrap_or(false)))
+        .or_else(|| (st.order.is_empty()).then_some(0))?;
+    let id = st.order.get(idx)?;
+    let (cur, tot, _) = st.layers.get(id).copied().unwrap_or((0, 0, false));
+    Some((idx, cur, tot))
+}
+
+fn pull_progress_from_state(st: &PullState) -> PullProgress {
+    let (idx, cur, tot) = current_layer(st).unwrap_or((0, 0, 0));
+    let mb = |b: u64| (b / 1048576) as i64;
+    let layers_done = st.layers.values().filter(|l| l.2).count() as u64;
+    PullProgress {
+        image: st.image.clone(),
+        started_at: st.started_at,
+        downloaded_mb: mb(cur),
+        total_mb: mb(tot),
+        layer_index: (idx + 1) as u64,
+        layer_total: st.order.len() as u64,
+        layers_done,
+    }
+}
+
 pub fn image_pull_progress() -> Option<PullProgress> {
     let outer = PULL_STATE.read().unwrap().clone()?;
     let st = outer.lock().unwrap();
-    let mut cur = 0u64;
-    let mut total = 0u64;
-    for (c, t) in st.layers.values() {
-        cur += *c;
-        total += *t;
+    Some(pull_progress_from_state(&st))
+}
+
+/// 把一条 create_image 流事件并入逐层状态（供实机与单测复用）。
+fn apply_pull_event(st: &mut PullState, status: &str, id: &str, current: Option<i64>, total: Option<i64>) {
+    if id.is_empty() {
+        return;
     }
-    let mb = |b: u64| (b / 1048576) as i64;
-    Some(PullProgress { image: st.image.clone(), started_at: st.started_at, downloaded_mb: mb(cur), total_mb: mb(total) })
+    if !st.order.iter().any(|x| x == id) {
+        st.order.push(id.to_string());
+    }
+    let entry = st.layers.entry(id.to_string()).or_insert((0, 0, false));
+    if status == "Downloading" {
+        if let Some(c) = current {
+            entry.0 = (c.max(0) as u64).max(entry.0);
+        }
+        if let Some(t) = total {
+            entry.1 = (t.max(0) as u64).max(entry.1);
+        }
+        st.active_layer = Some(id.to_string());
+    } else if matches!(
+        status,
+        "Download complete" | "Verifying Checksum" | "Extracting" | "Pull complete"
+    ) {
+        entry.2 = true;
+        entry.0 = entry.0.max(entry.1);
+        if st.active_layer.as_deref() == Some(id) {
+            st.active_layer = None;
+        }
+    }
 }
 
 // ---------- 拉取（并发合并 + 无进度超时；对齐 pullImage/doPullImage） ----------
@@ -417,7 +484,9 @@ async fn do_pull_image(image: &str) -> Result<(), String> {
     let state = Arc::new(Mutex::new(PullState {
         image: image.clone(),
         started_at: chrono::Utc::now().timestamp_millis(),
+        order: Vec::new(),
         layers: HashMap::new(),
+        active_layer: None,
     }));
     *PULL_STATE.write().unwrap() = Some(state.clone());
     let opts = CreateImageOptions { from_image: Some(image.clone()), ..Default::default() };
@@ -436,23 +505,17 @@ async fn do_pull_image(image: &str) -> Result<(), String> {
                     info.progress_detail.as_ref().and_then(|p| p.current).unwrap_or(0)
                 );
                 if last_key.get(&id).map(|k| k != &key).unwrap_or(true) {
-                    last_key.insert(id, key);
+                    last_key.insert(id.clone(), key);
                     last_progress = Instant::now();
                 }
                 let mut st = state.lock().unwrap();
-                if let Some(pd) = &info.progress_detail {
-                    if let Some(id) = &info.id {
-                        if info.status.as_deref() == Some("Downloading") && pd.total.unwrap_or(0) > 0 {
-                            st.layers.insert(id.clone(), (pd.current.unwrap_or(0) as u64, pd.total.unwrap_or(0) as u64));
-                        } else if st.layers.contains_key(id)
-                            && matches!(info.status.as_deref(), Some("Download complete") | Some("Verifying Checksum") | Some("Extracting") | Some("Pull complete"))
-                        {
-                            if let Some((_, t)) = st.layers.get(id).copied() {
-                                st.layers.insert(id.clone(), (t, t));
-                            }
-                        }
-                    }
-                }
+                apply_pull_event(
+                    &mut st,
+                    info.status.as_deref().unwrap_or(""),
+                    id.as_str(),
+                    info.progress_detail.as_ref().and_then(|p| p.current),
+                    info.progress_detail.as_ref().and_then(|p| p.total),
+                );
                 drop(st);
                 if let Some(ed) = &info.error_detail {
                     let msg = ed.message.clone().unwrap_or_default();
@@ -1179,6 +1242,48 @@ mod tests {
             assert!(msg.contains("日志"), "分支 `{raw}` 未提示查看日志: {msg}");
             assert!(msg.contains("重试创建"), "分支 `{raw}` 丢失重试指引: {msg}");
         }
+    }
+
+    // ---------- 逐层拉取进度（当前层语义，防假回跳） ----------
+
+    fn new_pull_state() -> PullState {
+        PullState {
+            image: "test:1".into(),
+            started_at: 0,
+            order: Vec::new(),
+            layers: HashMap::new(),
+            active_layer: None,
+        }
+    }
+
+    #[test]
+    fn pull_progress_tracks_current_layer_without_multi_layer_jump() {
+        use super::{apply_pull_event, pull_progress_from_state};
+        let mut st = new_pull_state();
+        // 层 A 下到 706MB/1.0GB；此时层 B 才开始下载（current=2MB）
+        apply_pull_event(&mut st, "Pulling fs layer", "A", None, None);
+        apply_pull_event(&mut st, "Pulling fs layer", "B", None, None);
+        apply_pull_event(&mut st, "Downloading", "A", Some(5 << 20), Some(1024 << 20));
+        apply_pull_event(&mut st, "Downloading", "A", Some(706 << 20), Some(1024 << 20));
+        apply_pull_event(&mut st, "Downloading", "B", Some(2 << 20), Some(512 << 20));
+        // 当前活跃层是 B（最近一次 Downloading），不是把各层相加
+        let p = pull_progress_from_state(&st);
+        assert_eq!(p.downloaded_mb, 2);
+        assert_eq!(p.total_mb, 512);
+        assert_eq!(p.layer_index, 2);
+        assert_eq!(p.layer_total, 2);
+        assert_eq!(p.layers_done, 0);
+        // 层 B 的 current 回落到更小值（如重试）也不回退
+        apply_pull_event(&mut st, "Downloading", "B", Some(1 << 20), Some(512 << 20));
+        let p = pull_progress_from_state(&st);
+        assert_eq!(p.downloaded_mb, 2, "同一层 current 不得回退");
+        // B 下载完成后，当前层切回仍未完成的 A（706MB）
+        apply_pull_event(&mut st, "Download complete", "B", None, None);
+        let p = pull_progress_from_state(&st);
+        assert_eq!(p.downloaded_mb, 706);
+        assert_eq!(p.total_mb, 1024);
+        assert_eq!(p.layer_index, 1);
+        assert_eq!(p.layers_done, 1);
     }
 }
 

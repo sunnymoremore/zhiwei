@@ -26,7 +26,8 @@ async fn provision_view(s: &AppState, inst: &crate::apps::AppRecord, guest: &str
         return Some(match image_pull_progress() {
             Some(pull) => json!({
                 "state": "creating", "since": since, "step": "pulling",
-                "downloadedMB": pull.downloaded_mb, "totalMB": pull.total_mb
+                "downloadedMB": pull.downloaded_mb, "totalMB": pull.total_mb,
+                "layerIndex": pull.layer_index, "layerTotal": pull.layer_total, "layersDone": pull.layers_done
             }),
             None => json!({ "state": "creating", "since": since, "step": "container" }),
         });

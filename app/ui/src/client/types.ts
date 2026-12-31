@@ -352,14 +352,19 @@ export interface AppWithStatus extends PanelApp {
   rebuildHint?: { mountDrift?: boolean; sharedDrift?: boolean; detail?: string | null; pending?: string | null } | null; // 配置待生效（挂载漂移/参数 pending）→ 卡片角标+一键重建
 }
 
-// App container provisioning state (#129). creating: provisioning in the background; step=pulling means the app image is being pulled (downloadedMB/totalMB are totals of known layers,
-// growing as the download progresses); container means the container is being created; failed means provisioning failed, where error (stuck step, cause) and hint (remediation advice) are visible to system admins only.
+// App container provisioning state (#129). creating: provisioning in the background; step=pulling means the app image is being pulled.
+// Docker pulls layers concurrently, so downloadedMB/totalMB describe ONLY the current active layer (not a sum of all layers,
+// which would jump back and forth); layerIndex/layerTotal/layersDone give the layer position. container means the container is being created;
+// failed means provisioning failed, where error (stuck step, cause) and hint (remediation advice) are visible to system admins only.
 export interface ProvisionMeta {
   state: 'creating' | 'failed';
   since?: number;
   step?: 'pulling' | 'container';
   downloadedMB?: number;
   totalMB?: number;
+  layerIndex?: number;
+  layerTotal?: number;
+  layersDone?: number;
   at?: string;
   error?: string;
   hint?: string;
@@ -370,9 +375,12 @@ export function createProgressText(p: ProvisionMeta): string {
   if (p.step !== 'pulling') return '下载安装中 · 镜像已就绪，正在创建容器…';
   const got = p.downloadedMB || 0;
   const total = p.totalMB || 0;
-  if (!got) return '下载安装中 · 正在连接镜像源拉取应用镜像（首次约 1~2GB）…';
-  const pct = total > 0 ? Math.min(100, Math.round((got / total) * 100)) : null;
-  return `下载安装中 · ${pct !== null ? `${pct}% · ` : ''}已下载 ${fmtMB(got)}${total > got ? ` / ${fmtMB(total)}` : ''}`;
+  const idx = p.layerIndex || 0;
+  const count = p.layerTotal || 0;
+  const layer = idx > 0 && count > 0 ? ` · 第 ${idx}/${count} 层` : '';
+  if (!got) return `下载安装中 · 正在连接镜像源拉取应用镜像${layer}（首次约 1~2GB）…`;
+  const bytes = total > got ? `${fmtMB(got)}/${fmtMB(total)}` : `${fmtMB(got)}`;
+  return `下载安装中 · 当前层 ${bytes}${layer}`;
 }
 
 export interface VolumeItem {

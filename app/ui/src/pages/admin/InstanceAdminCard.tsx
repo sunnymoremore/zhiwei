@@ -57,11 +57,9 @@ export function InstanceAdminCard({
   const prov = inst.provision;
   const creating = prov?.state === 'creating';
   const createFailed = prov?.state === 'failed';
-  // 应用镜像拉取进度：拿到总大小时显示确定性百分比，否则才用不确定滑动条
-  const provPct =
-    creating && prov?.step === 'pulling' && prov.totalMB && prov.totalMB > 0
-      ? Math.min(100, Math.round(((prov.downloadedMB || 0) / prov.totalMB) * 100))
-      : null;
+  // Docker 分层并发下载没有单一线性进度（层数与当前层大小都在动态发现），
+  // pulling 阶段用不确定滑动条 + 文案「当前层 XXMB/YYMB 第 x/y 层」表达，避免换层时进度条回跳。
+  const provPct: number | null = null;
   const working = !!acting || busy || creating; // lifecycle action / WeChat update download / background creation in progress → lock the row
   const profile = appPreset(inst.kind);
 
