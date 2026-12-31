@@ -467,6 +467,14 @@ pub async fn pull_image() -> Result<(), String> {
 }
 
 /// 指定镜像引用的拉取（单应用独立 tag 升级用）：与全局拉取共用并发合并与进度超时机制。
+/// 当前进行中的镜像拉取进度（无进行中的拉取时返回 None）。
+/// 升级应用 / 创建应用 / 面板拉取均经由 do_pull_image 写入全局 PULL_STATE，此处统一读出供 update-status 透出。
+pub fn current_pull() -> Option<PullProgress> {
+    let arc = PULL_STATE.read().unwrap().clone()?;
+    let st = arc.lock().unwrap();
+    Some(pull_progress_from_state(&st))
+}
+
 pub async fn pull_image_for(image: &str) -> Result<(), String> {
     // 并发合并：只允许一个真实拉取，其余等它结束后返回
     let lock = {
@@ -493,6 +501,9 @@ async fn do_pull_image(image: &str) -> Result<(), String> {
     let mut stream = docker().create_image(Some(opts), None, None);
     let mut last_progress = Instant::now();
     let mut last_key: HashMap<String, String> = HashMap::new();
+    // 周期性进度日志：每 30s 且文案有变化才写一条，避免刷屏（512KB 截半保留）。
+    let mut last_journal = Instant::now();
+    let mut last_journal_txt = String::new();
     let mut result = Ok(());
     while let Some(ev) = stream.next().await {
         // 真实进度重置超时（状态或字节数变化才算）
@@ -517,6 +528,21 @@ async fn do_pull_image(image: &str) -> Result<(), String> {
                     info.progress_detail.as_ref().and_then(|p| p.total),
                 );
                 drop(st);
+                if last_journal.elapsed() >= Duration::from_secs(30) {
+                    last_journal = Instant::now();
+                    let txt = {
+                        let st = state.lock().unwrap();
+                        let p = pull_progress_from_state(&st);
+                        format!(
+                            "当前层 {}MB/{}MB · 第 {}/{} 层（已完成 {} 层）",
+                            p.downloaded_mb, p.total_mb, p.layer_index, p.layer_total, p.layers_done
+                        )
+                    };
+                    if txt != last_journal_txt {
+                        last_journal_txt = txt.clone();
+                        journal::append_panel("INFO", &format!("应用镜像拉取中 {image}：{txt}"));
+                    }
+                }
                 if let Some(ed) = &info.error_detail {
                     let msg = ed.message.clone().unwrap_or_default();
                     if !msg.is_empty() {

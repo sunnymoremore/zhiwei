@@ -232,6 +232,13 @@ export function InstanceAdminCard({
             <button type="button" className="btn btn-primary" onClick={() => onTrigger(inst, 'install')}>
               {wx.phase === 'error' ? '重新安装' : '下载安装'}
             </button>
+          ) : !installed ? (
+            // 1.3.0 新类型（GitHub/邮箱/WorkBuddy 等，needsInstall=false）guest 能力不足或容器异常时
+            // 也可能处于未安装态：主按钮给「修复安装」（走 wechat/install，后端自动配套 guest 镜像并重建），
+            // 不给「进入」——进入未安装应用只会弹「去系统管理下载安装」再弹回来，形成死循环。
+            <button type="button" className="btn btn-primary" onClick={() => onTrigger(inst, 'install')}>
+              修复安装
+            </button>
           ) : (
             <button type="button" className="btn btn-primary" onClick={onEnter}>
               进入

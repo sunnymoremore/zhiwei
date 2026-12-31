@@ -352,6 +352,13 @@ pub async fn update_status(State(s): State<Arc<AppState>>, _admin: AdminUser) ->
             "done": upgrade_all.done, "failed": upgrade_all.failed, "phase": upgrade_all.phase,
         },
         "upgradingIds": upgrading_ids,
+        // 应用镜像升级/创建时的拉取进度（当前层口径，与创建应用一致）；无进行中的拉取时为 null。
+        "pull": docker_image::current_pull().map(|p| {
+            json!({
+                "image": p.image, "downloadedMB": p.downloaded_mb, "totalMB": p.total_mb,
+                "layerIndex": p.layer_index, "layerTotal": p.layer_total, "layersDone": p.layers_done,
+            })
+        }),
     })))
 }
 

@@ -293,6 +293,8 @@ pub async fn ensure_running(inst: &AppRecord) -> Result<(), String> {
 // ---------- 升级（拉最新镜像后重建；对齐 upgradeInstance 的诚实上报） ----------
 pub async fn upgrade_instance(inst: &AppRecord, skip_pull: bool) -> Result<(), String> {
     let target = instance_image(inst);
+    // 说明：zhiwei-wechat 是全部应用共用的基础镜像（guest），名字里的 wechat 是历史仓库名，与「微信」应用无关。
+    journal::append_instance(&inst.id, &format!("开始拉取应用镜像 {target}（应用基础镜像，全部应用共用；拉取进度每 30s 记录在面板日志）"));
     let mut pull_err: Option<String> = None;
     if !skip_pull {
         if let Err(e) = pull_image_for(&target).await {

@@ -276,6 +276,12 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
     await load();
   };
 
+  // 应用镜像升级时的拉取进度文案（当前层口径，与创建应用一致）。
+  const fmtPull = (p: NonNullable<Awaited<ReturnType<typeof api.upgradeStatus>>['pull']>) =>
+    p.totalMB > 0
+      ? `当前层 ${p.downloadedMB}MB/${p.totalMB}MB · 第 ${p.layerIndex}/${p.layerTotal} 层`
+      : `第 ${p.layerIndex}/${p.layerTotal} 层 · 已完成 ${p.layersDone} 层`;
+
   // Single-app upgrade: async backend task (image pull can take minutes); poll upgradingIds until the id disappears,
   // instead of blocking synchronously and getting cut off by the reverse proxy into a false failure (observed in the old version).
   const pollUpgradeSingle = async (id: string) => {
@@ -283,6 +289,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
       await new Promise((res) => setTimeout(res, 3000));
       try {
         const s = await api.upgradeStatus();
+        if (s.pull) setAct(id, `升级中 · ${fmtPull(s.pull)}`);
         if (!s.upgradingIds.includes(id)) {
           // When done, conclude based on whether the app is still outdated (failure details live in panel logs)
           if (s.outdatedIds.includes(id)) toast('升级未完成，请查看「面板日志」', 'error');
@@ -328,8 +335,14 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
           const s = await api.upgradeStatus();
           const p = s.upgradeAll;
           if (p.running) {
-            // During the pull phase total=0, show only the phase; once per-app upgrades start, show n/total
-            setUpgProgress(p.total ? `${p.done}/${p.total}${p.phase ? ` · ${p.phase}` : ''}` : p.phase || '…');
+            // During the pull phase total=0, show the live layer progress when available; once per-app upgrades start, show n/total
+            setUpgProgress(
+              p.total
+                ? `${p.done}/${p.total}${p.phase ? ` · ${p.phase}` : ''}`
+                : s.pull
+                  ? `拉取镜像 · ${fmtPull(s.pull)}`
+                  : p.phase || '…',
+            );
             continue;
           }
           if (p.total === 0) toast('所有应用已是最新镜像', 'ok');

@@ -188,6 +188,10 @@ const appsApi = {
       remoteNewer: boolean | null;
       upgradeAll: { running: boolean; total: number; done: number; failed: number; phase: string };
       upgradingIds: string[];
+      pull?: {
+        image: string; downloadedMB: number; totalMB: number;
+        layerIndex: number; layerTotal: number; layersDone: number;
+      } | null;
     }>('/api/admin/apps/update-status'),
   // Batch upgrade entry: returns immediately; the background proceeds by "pull image first, compare versions later", status via upgradeStatus().upgradeAll.
   upgradeAllApps: () => sendRequest<{ ok: boolean; started: boolean }>('/api/admin/apps/update-all', { method: 'POST' }),
