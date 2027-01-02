@@ -28,10 +28,16 @@ fn mounted_volume_names(summary: &bollard::models::ContainerSummary) -> Vec<Stri
 
 // ---------- 重建容器（对齐 runInstance/runInstanceNow） ----------
 pub async fn run_instance(inst: &AppRecord, keep_image: bool) -> Result<(), String> {
-    with_lifecycle(&inst.id, run_instance_now(inst.to_owned(), keep_image)).await
+    with_lifecycle(&inst.id, run_instance_now(inst.to_owned(), keep_image, true)).await
 }
 
-async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), String> {
+/// 重建容器但保持停止（数据目录迁移对「迁移前未运行」的应用使用：
+/// 避免短暂启动 guest 后又被硬杀——应用自身数据库可能非干净关闭，且 dbus/日志等易变文件会被重新生成）。
+pub async fn recreate_instance_stopped(inst: &AppRecord) -> Result<(), String> {
+    with_lifecycle(&inst.id, run_instance_now(inst.to_owned(), true, false)).await
+}
+
+async fn run_instance_now(inst: AppRecord, keep_image: bool, start: bool) -> Result<(), String> {
     let d = docker();
     let net = ensure_network().await;
     let existing = d.inspect_container(&inst.container_name, None).await.ok();
@@ -48,6 +54,9 @@ async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), Strin
     // 旧镜像已不在本机（同名 tag 被更新过）→ 原地重启，不换版本
     if let Some(ov) = &image_override {
         if d.inspect_image(ov, None::<bollard::query_parameters::InspectImageOptions>).await.is_err() {
+            if !start {
+                return Err("应用镜像已不在本机，无法保持停止换卷；请先启动一次应用再重试迁移".into());
+            }
             return restart_in_place(&inst, ov).await;
         }
     }
@@ -205,6 +214,11 @@ async fn run_instance_now(inst: AppRecord, keep_image: bool) -> Result<(), Strin
         Ok(resp) => resp.id,
         Err(e) => return Err(format!("创建容器失败：{e}")),
     };
+    if !start {
+        journal::append_instance(&inst.id, "容器已按原配置重建（保持停止，未启动）");
+        invalidate_inspect(&inst.container_name);
+        return Ok(());
+    }
     invalidate_inspect(&inst.container_name);
     match d.start_container(&container_id, None).await {
         Ok(_) => {

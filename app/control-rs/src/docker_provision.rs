@@ -421,7 +421,11 @@ pub async fn migrate_instance_volume(inst: &AppRecord, image: &str) -> Result<()
     {
         // 卷删失败：立即按原配置重建容器（复用原命名卷），数据无损
         let msg = format!("{e}");
-        let _ = crate::docker_lifecycle::run_instance(inst, true).await;
+        let _ = if was_running {
+            crate::docker_lifecycle::run_instance(inst, true).await
+        } else {
+            crate::docker_lifecycle::recreate_instance_stopped(inst).await
+        };
         return resume_on_fail(inst, was_running, "移除原数据卷", format!("{msg}（宿主目录 {root}/{vol} 已是完整副本）")).await;
     }
     if let Err(e) = create_bind_volume(vol, &root).await {
@@ -429,17 +433,18 @@ pub async fn migrate_instance_volume(inst: &AppRecord, image: &str) -> Result<()
         journal::append_instance(&inst.id, &format!("数据目录迁移：建 bind 卷失败（{e}）。数据已完整保存在宿主 {root}/{vol}，应用容器暂缺，重新点「迁移」将续走建卷并恢复应用。"));
         return Err(format!("创建 bind 卷失败（原卷已删除，数据安全在宿主目录 {root}/{vol}；重新迁移可续走）：{e}"));
     }
-    if let Err(e) = crate::docker_lifecycle::run_instance(inst, true).await {
+    let rebuild_res = if was_running {
+        crate::docker_lifecycle::run_instance(inst, true).await
+    } else {
+        journal::append_instance(&inst.id, "数据目录迁移：重建容器（迁移前未运行：保持停止，不启动）…");
+        crate::docker_lifecycle::recreate_instance_stopped(inst).await
+    };
+    if let Err(e) = rebuild_res {
         // 容器重建失败：bind 卷已在，数据无损
         journal::append_instance(&inst.id, &format!("数据目录迁移：容器重建失败（{e}）。数据卷已指向宿主 {root}/{vol}，重试迁移或面板「重建」可恢复。"));
         return Err(format!("重建应用容器失败（数据已在新目录，无损）：{e}"));
     }
     journal::append_instance(&inst.id, &format!("数据目录迁移：换卷完成，数据现位于宿主 {root}/{vol}"));
-
-    // 4) 恢复原运行状态（重建容器默认已启动；迁移前未运行的按原样停回）
-    if !was_running {
-        let _ = crate::docker_lifecycle::stop_instance(inst).await;
-    }
     journal::append_panel("INFO", &format!("应用 {} 数据目录已迁移到宿主 {root}/{vol}", inst.name));
     Ok(())
 }
