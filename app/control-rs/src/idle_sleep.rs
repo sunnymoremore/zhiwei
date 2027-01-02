@@ -152,18 +152,24 @@ pub async fn wake(inst: &crate::apps::AppRecord) -> Result<bool, String> {
     // 先清计时，避免唤醒瞬间又被 tick 判定连续空闲
     idle_since().lock().unwrap().remove(&inst.id);
     ensure_running(inst).await?;
-    // 等容器真正进入 running 且上游 KasmVNC(3000) 端口就绪：
-    // 仅等 running 会让 /remote 兜底转发撞上「容器已起、KasmVNC 尚未监听」的窗口，首帧 502
-    // （生产实测 1.4.0-snapshot 复现）。故再等 TCP 端口可连，再放行反代。
+    // 等容器真正进入 running 且上游 KasmVNC(3000) HTTP 就绪：
+    // 仅等 running 会让 /remote 兜底转发撞上「容器已起、桌面服务尚未就绪」的窗口，首帧 502/503
+    // （生产实测 1.4.0-snapshot 复现：TCP 端口已通但 Express 仍返 503）。
+    // 故用 HTTP GET / 探活，直到上游返回非 5xx，再放行反代。
     let deadline = Instant::now() + WAKE_BOOT_TIMEOUT;
-    let target = format!("{}:3000", inst.container_name);
+    let probe_url = format!("http://{}:3000/", inst.container_name);
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(3)).build();
     let mut upstream_ready = false;
     while Instant::now() < deadline {
-        if crate::docker_shared::instance_runtime(&inst.container_name).await == "running"
-            && tokio::net::TcpStream::connect(&target).await.is_ok()
-        {
-            upstream_ready = true;
-            break;
+        if crate::docker_shared::instance_runtime(&inst.container_name).await == "running" {
+            if let Ok(c) = &client {
+                if let Ok(resp) = c.get(&probe_url).send().await {
+                    if !resp.status().is_server_error() {
+                        upstream_ready = true;
+                        break;
+                    }
+                }
+            }
         }
         tokio::time::sleep(Duration::from_millis(1000)).await;
     }
