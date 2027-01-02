@@ -1,5 +1,6 @@
-// 系统管理 →「应用」→ 休眠策略（1.4.0 重构）
-// 两条相互独立的全局规则（空闲时长 / 每日定时）+ 单应用策略列表；所有改动即时保存。
+// 系统管理 →「应用」→ 休眠策略（1.4.0）
+// 全局只有一条规则：空闲自动休眠；每日定时休眠/唤醒属于单个应用的「单独设置」。
+// 所有改动即时保存。
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../../client';
 import type { AppWithStatus } from '../../client/types';
@@ -9,7 +10,7 @@ import { IcChevronDown } from '../../glyphs';
 const QUICK_MINUTES = [5, 15, 30, 60];
 type Mode = 'inherit' | 'off' | 'custom';
 type CustomPatch = { idleMinutes?: number | null; sleepAt?: string | null; wakeAt?: string | null };
-type GlobalView = { enabled: boolean; minutes: number; sleepAt: string; wakeAt: string };
+type GlobalView = { enabled: boolean; minutes: number };
 
 function MoonIcon({ size = 18 }: { size?: number }) {
   return (
@@ -28,12 +29,7 @@ function displayMode(a: AppWithStatus, exclude: string[]): Mode {
 function appPolicySummary(a: AppWithStatus, mode: Mode, global: GlobalView): string {
   if (mode === 'off') return '永不休眠 · 始终常驻';
   if (mode === 'inherit') {
-    const parts = [
-      global.enabled ? `空闲 ${global.minutes} 分钟` : '空闲未启用',
-      global.sleepAt ? `定时 ${global.sleepAt} 休眠` : '',
-      global.wakeAt ? `定时 ${global.wakeAt} 唤醒` : '',
-    ].filter(Boolean);
-    return `跟随全局 · ${parts.join(' / ')}`;
+    return global.enabled ? `跟随全局 · 空闲 ${global.minutes} 分钟` : '跟随全局 · 空闲休眠未启用';
   }
   const c = a.idleSleep || {};
   const parts = [
@@ -41,7 +37,7 @@ function appPolicySummary(a: AppWithStatus, mode: Mode, global: GlobalView): str
     c.sleepAt ? `定时 ${c.sleepAt} 休眠` : '',
     c.wakeAt ? `定时 ${c.wakeAt} 唤醒` : '',
   ].filter(Boolean);
-  return parts.join(' · ');
+  return parts.length ? parts.join(' · ') : '仅生效未设置项';
 }
 
 function AppPolicyRow({
@@ -173,7 +169,7 @@ function AppPolicyRow({
             />
           </div>
           <div className="idle-app-editor-note">
-            空闲时长与定时可只设其一，留空表示不启用；定时按面板本地时间执行，应用级策略优先于全局（全局开关关闭时仍生效）。
+            空闲时长与定时可只设其一；到点时正在观看会跳过休眠、由空闲时长兜底；定时唤醒仅恢复此前休眠的本应用，手动停用不会被启动。策略独立于全局开关，全局关闭时仍生效。
           </div>
         </div>
       )}
@@ -187,8 +183,6 @@ export function IdleSleepSection({ onChanged }: { onChanged?: () => void }) {
   const [on, setOn] = useState(false);
   const [minutes, setMinutes] = useState(30);
   const [minutesText, setMinutesText] = useState('30');
-  const [sleepAt, setSleepAt] = useState('');
-  const [wakeAt, setWakeAt] = useState('');
   const [exclude, setExclude] = useState<string[]>([]);
   const [apps, setApps] = useState<AppWithStatus[]>([]);
   const [busy, setBusy] = useState(false);
@@ -214,8 +208,6 @@ export function IdleSleepSection({ onChanged }: { onChanged?: () => void }) {
         setOn(!!c.idleSleepEnabled);
         setMinutes(m);
         setMinutesText(String(m));
-        setSleepAt(c.idleSleepAt || '');
-        setWakeAt(c.idleWakeAt || '');
         setExcludeBoth(Array.isArray(c.idleSleepExcludeIds) ? c.idleSleepExcludeIds : []);
       })
       .catch(() => {});
@@ -243,8 +235,6 @@ export function IdleSleepSection({ onChanged }: { onChanged?: () => void }) {
       setOn(!!r.idleSleepEnabled);
       setMinutes(m);
       setMinutesText(String(m));
-      setSleepAt(r.idleSleepAt || '');
-      setWakeAt(r.idleWakeAt || '');
       setExcludeBoth(Array.isArray(r.idleSleepExcludeIds) ? r.idleSleepExcludeIds : []);
     });
 
@@ -261,22 +251,6 @@ export function IdleSleepSection({ onChanged }: { onChanged?: () => void }) {
     const n = Number(raw);
     if (!Number.isInteger(n) || n < 1 || n > 1440) return;
     minutesTimer.current = window.setTimeout(() => applyMinutes(n), 450);
-  };
-
-  const setSchedule = (which: 'sleepAt' | 'wakeAt', value: string) => {
-    const nextSleep = which === 'sleepAt' ? value : sleepAt;
-    const nextWake = which === 'wakeAt' ? value : wakeAt;
-    if (nextSleep && nextWake && nextSleep === nextWake) {
-      toast('定时休眠与定时唤醒的时刻不能相同', 'error');
-      return;
-    }
-    if (which === 'sleepAt') {
-      setSleepAt(value);
-      saveGlobal({ idleSleepAt: value || null });
-    } else {
-      setWakeAt(value);
-      saveGlobal({ idleWakeAt: value || null });
-    }
   };
 
   const refreshApps = async () => {
@@ -333,16 +307,15 @@ export function IdleSleepSection({ onChanged }: { onChanged?: () => void }) {
     });
   };
 
-  const global: GlobalView = { enabled: on, minutes, sleepAt, wakeAt };
-  const scheduleOn = !!(sleepAt || wakeAt);
+  const global: GlobalView = { enabled: on, minutes };
   const customCount = apps.filter((a) => displayMode(a, exclude) === 'custom').length;
+  const schedCount = apps.filter((a) => (a.idleSleep?.mode === 'custom') && (a.idleSleep.sleepAt || a.idleSleep.wakeAt)).length;
   const summaryParts = [
     on ? `空闲 ${minutes} 分钟休眠` : '空闲休眠未启用',
-    sleepAt ? `定时 ${sleepAt} 休眠` : '',
-    wakeAt ? `定时 ${wakeAt} 唤醒` : '',
     customCount ? `${customCount} 个应用单独设置` : '',
+    schedCount ? `${schedCount} 个应用定时计划` : '',
   ].filter(Boolean);
-  const active = on || scheduleOn || customCount > 0;
+  const active = on || customCount > 0;
 
   return (
     <div className={'idle-cfg' + (active ? ' is-on' : '') + (open ? ' is-open' : '')}>
@@ -376,12 +349,12 @@ export function IdleSleepSection({ onChanged }: { onChanged?: () => void }) {
 
       {open && (
         <div className="idle-cfg-body">
-          {/* 规则一：空闲自动休眠（与每日定时完全独立） */}
+          {/* 全局唯一规则：空闲自动休眠。每日定时属于单个应用的「单独设置」 */}
           <div className={'idle-rule' + (on ? ' is-on' : ' is-off')}>
             <div className="idle-rule-head">
               <div className="idle-cfg-label">
-                <b>规则一 · 空闲自动休眠</b>
-                <span>无人观看桌面超过设定时长后休眠；打开应用时原地唤醒，免扫码</span>
+                <b>全局 · 空闲自动休眠</b>
+                <span>无人观看桌面超过设定时长后休眠；打开应用时原地唤醒，免扫码。每日定时休眠/唤醒请在下方单个应用里设置</span>
               </div>
               <div className="idle-rule-actions">
                 <span className={'idle-rule-badge' + (on ? ' is-on' : '')}>{on ? '已开启' : '已关闭'}</span>
@@ -426,66 +399,16 @@ export function IdleSleepSection({ onChanged }: { onChanged?: () => void }) {
                 />
                 <span className="idle-min-unit">分钟</span>
               </div>
-              {!on && <div className="idle-rule-off-note">开关已关闭，上方时长暂不生效；可以先设好再开启。</div>}
+              {!on && <div className="idle-rule-off-note">开关已关闭，上方时长暂不生效；可以先设好再开启。在下方选择「单独设置」的应用不受此开关影响。</div>}
             </div>
           </div>
 
-          {/* 规则二：每日定时计划（无需开启空闲开关） */}
-          <div className={'idle-rule' + (scheduleOn ? ' is-on' : '')}>
-            <div className="idle-rule-head">
-              <div className="idle-cfg-label">
-                <b>规则二 · 每日定时计划</b>
-                <span>按面板本地时间每天执行，与上方「空闲自动休眠」开关相互独立，无需开启上方开关</span>
-              </div>
-              <span className={'idle-rule-badge' + (scheduleOn ? ' is-on' : '')}>{scheduleOn ? '已设置' : '未设置'}</span>
-            </div>
-            <div className="idle-rule-body">
-              <div className="idle-sched">
-                <label className="idle-sched-item">
-                  <span>定时休眠</span>
-                  <input
-                    type="time"
-                    className="input idle-time"
-                    aria-label="每日定时休眠时刻"
-                    value={sleepAt}
-                    disabled={busy}
-                    onChange={(e) => setSchedule('sleepAt', e.target.value)}
-                  />
-                  {sleepAt && (
-                    <button type="button" className="idle-sched-clear" disabled={busy} onClick={() => setSchedule('sleepAt', '')} title="清除定时休眠">
-                      ×
-                    </button>
-                  )}
-                </label>
-                <label className="idle-sched-item">
-                  <span>定时唤醒</span>
-                  <input
-                    type="time"
-                    className="input idle-time"
-                    aria-label="每日定时唤醒时刻"
-                    value={wakeAt}
-                    disabled={busy}
-                    onChange={(e) => setSchedule('wakeAt', e.target.value)}
-                  />
-                  {wakeAt && (
-                    <button type="button" className="idle-sched-clear" disabled={busy} onClick={() => setSchedule('wakeAt', '')} title="清除定时唤醒">
-                      ×
-                    </button>
-                  )}
-                </label>
-              </div>
-              <div className="idle-sched-note">
-                两项可只设其一，留空即不启用；到点时正在观看的应用会跳过休眠，定时唤醒仅恢复此前休眠的应用，不会启动手动停用的应用。
-              </div>
-            </div>
-          </div>
-
-          {/* 单应用策略：统一入口，取代旧「全局永不休眠名单」 */}
+          {/* 单应用策略：统一入口，取代旧「全局永不休眠名单」与全局定时 */}
           <div className="idle-rule">
             <div className="idle-rule-head">
               <div className="idle-cfg-label">
                 <b>单个应用设置</b>
-                <span>每个应用可选「跟随全局 / 永不休眠 / 单独设置」；应用级策略优先于上面两条全局规则</span>
+                <span>每个应用可选「跟随全局 / 永不休眠 / 单独设置」；应用级策略优先于全局，选「单独设置」可配空闲时长与每日定时休眠/唤醒</span>
               </div>
             </div>
             <div className="idle-app-policy-list">
@@ -511,7 +434,7 @@ export function IdleSleepSection({ onChanged }: { onChanged?: () => void }) {
           </div>
 
           <div className="idle-cfg-foot">
-            免扫码原理：休眠仅停止容器，登录态与聊天记录保存在数据卷中；点开应用时原地启动并自动恢复上次桌面。所有改动即时保存，无需手动点保存。
+            优先级说明：应用级策略优先于全局；「永不休眠」覆盖一切休眠动作；空闲与定时先到先触发；到定时休眠点时正在观看的应用跳过（由空闲时长兜底）；已休眠的应用到定时唤醒点会被唤醒，手动停用的应用不会被定时唤醒启动。免扫码原理：休眠仅停止容器，登录态与聊天记录保存在数据卷中。所有改动即时保存。
           </div>
         </div>
       )}

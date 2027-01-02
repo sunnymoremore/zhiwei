@@ -578,24 +578,18 @@ const aiApi = {
       idleSleepEnabled: boolean;
       idleSleepMinutes: number;
       idleSleepExcludeIds: string[];
-      idleSleepAt: string | null;
-      idleWakeAt: string | null;
     }>('/api/public/panel-config'),
   panelConfigSave: (patch: {
     audioBridgeEnabled?: boolean;
     idleSleepEnabled?: boolean;
     idleSleepMinutes?: number;
     idleSleepExcludeIds?: string[];
-    idleSleepAt?: string | null;
-    idleWakeAt?: string | null;
   }) =>
     sendRequest<{
       audioBridgeEnabled: boolean;
       idleSleepEnabled: boolean;
       idleSleepMinutes: number;
       idleSleepExcludeIds: string[];
-      idleSleepAt: string | null;
-      idleWakeAt: string | null;
     }>('/api/admin/panel-config', { method: 'POST', body: JSON.stringify(patch) }),
   // 唤醒休眠的应用（原地启动，数据卷与登录态保留）
   wakeApp: (id: string) =>
@@ -610,8 +604,6 @@ const aiApi = {
       idleSleepEnabled: boolean;
       idleSleepMinutes: number;
       idleSleepExcludeIds: string[];
-      idleSleepAt: string | null;
-      idleWakeAt: string | null;
       autoReply: { enabled: boolean; byEnv: boolean };
       unreadNotify: { enabled: boolean; pollSec: number; byEnv: boolean };
       adaptivePoll: { enabled: boolean };

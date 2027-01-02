@@ -37,9 +37,7 @@ export function AppIdleSleepDialog({
       .then((c) => {
         const parts = [
           c.idleSleepEnabled ? `空闲 ${c.idleSleepMinutes} 分钟` : '空闲休眠关闭',
-          c.idleSleepAt ? `每天 ${c.idleSleepAt} 休眠` : '',
-          c.idleWakeAt ? `每天 ${c.idleWakeAt} 唤醒` : '',
-        ].filter(Boolean);
+        ];
         setGlobalDesc(parts.join(' · '));
         setExcludeIds(Array.isArray(c.idleSleepExcludeIds) ? c.idleSleepExcludeIds : []);
       })

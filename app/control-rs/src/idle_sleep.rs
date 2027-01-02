@@ -3,22 +3,31 @@
 //! 设计目标：在「常驻占资源」与「完全关停」之间，给长期无人观看的桌面应用释放内存/CPU，
 //! 同时保留数据卷里的微信登录态与聊天记录，用户再次打开时无感唤醒（免扫码）。
 //!
-//! 配置位于 registry.settings.panelConfig（全局开关，默认关闭，不影响现有行为）：
+//! 全局配置位于 registry.settings.panelConfig（默认关闭，不影响现有行为）：
 //!   idleSleepEnabled: bool        空闲休眠总开关，默认 false
 //!   idleSleepMinutes: u32         无 viewer 连续空闲分钟数，默认 30（钳制 1..=1440）
-//!   idleSleepExcludeIds: string[] 永不休眠的应用 id 列表（定时休眠同样尊重此排除）
-//!   idleSleepAt: string|null      每日定时休眠时刻 "HH:MM"（面板本地时区 zwtime），空=不启用
-//!   idleWakeAt: string|null       每日定时唤醒时刻 "HH:MM"（面板本地时区 zwtime），空=不启用
+//!   idleSleepExcludeIds: string[] 全局永不休眠的应用 id 列表（仅对 inherit 应用生效）
 //!
-//! 定时休眠/唤醒与空闲休眠相互独立：各自按时刻非空即生效，每天最多触发一次（按本地日期去重，
-//! 持久化到 idle-sleep.json，面板重启不会重复触发）。定时唤醒只恢复「此前由休眠机制停掉」的应用，
-//! 绝不启动用户手动停用/未安装客户端的应用；定时休眠跳过正在观看的应用与排除项。
-//!
-//! 应用级覆盖（1.4.0）：每个应用可在 registry.apps[].idleSleep 设置独立策略：
-//!   mode: "inherit"（默认，跟随全局）| "off"（永不休眠）| "custom"（独立空闲时长/定时）
+//! 定时休眠/唤醒只存在于应用级策略（registry.apps[].idleSleep）：
+//!   mode: "inherit"（默认，跟随全局空闲休眠）| "off"（永不休眠）| "custom"（独立设置）
 //!   custom 下 idleMinutes / sleepAt / wakeAt 任一非空即生效，且全局开关关闭时也可单独生效。
-//! 生效策略统一由 effective_policy() 计算，空闲休眠与定时休眠/唤醒均按此执行，
-//! 定时去重按应用 id 持久化到 idle-sleep.json（面板重启不重复触发）。
+//!
+//! ── 多种动作叠加的优先级（同 tick 内执行顺序自上而下，互有幂等保护）──────────
+//! 1) 定时唤醒 > 定时休眠 > 空闲休眠：同一分钟既是 sleepAt 又是 wakeAt 时只唤醒
+//!    （前端禁止同值，后端兜底跳过该分钟的休眠动作）。
+//! 2) 已休眠应用碰到自己的定时休眠点：容器已停，sleepable_status 返回 None，保持休眠
+//!    不动作（当天记去重，不会反复尝试）。
+//! 3) 已休眠应用碰到定时唤醒点：无论它此前因空闲休眠还是定时休眠进入休眠态，一律唤醒。
+//! 4) 正在被观看（有 viewer）时到达定时休眠点：本次跳过（记去重），用户离开后由
+//!    空闲计时兜底休眠——绝不在有人使用时打断。
+//! 5) 定时唤醒后无人使用：idle_since 计时已清零，重新按 idle_minutes 空闲计时，
+//!    达到阈值后再次休眠（节能优先，属预期行为）。
+//! 6) 手动停用/未安装/创建安装中的应用：不参与任何休眠与定时唤醒动作
+//!    （定时唤醒只遍历 sleeping 标记，即休眠系统自己停掉的应用）。
+//! 7) "off" 永不休眠覆盖一切休眠动作；custom 的空闲与定时相互独立、先到先触发。
+//!
+//! 定时任务每天每应用每类最多触发一次（按应用 id + 本地日期去重，持久化到
+//! idle-sleep.json，面板重启不会重复触发）。
 //!
 //! 活跃判定直接复用 remote_viewers::has_viewer（15s 前端心跳、45s stale 自动释放），
 //! 无需改 guest：没有 viewer 只代表「没人在看桌面」，连续空闲达阈值才休眠。
@@ -55,19 +64,11 @@ pub struct IdleSleepConfig {
     pub enabled: bool,
     pub idle_minutes: u32,
     pub exclude_ids: Vec<String>,
-    pub sleep_at: Option<String>,
-    pub wake_at: Option<String>,
 }
 
 impl Default for IdleSleepConfig {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            idle_minutes: DEFAULT_IDLE_MINUTES,
-            exclude_ids: Vec::new(),
-            sleep_at: None,
-            wake_at: None,
-        }
+        Self { enabled: false, idle_minutes: DEFAULT_IDLE_MINUTES, exclude_ids: Vec::new() }
     }
 }
 
@@ -89,6 +90,8 @@ pub fn parse_hhmm(raw: &str) -> Option<String> {
 }
 
 /// 从 panelConfig 解析配置（缺省/非法值一律回落到安全默认：关闭）。
+/// 旧版全局 idleSleepAt/idleWakeAt 已废弃（定时下沉到应用级），此处不再读取；
+/// registry 中残留值由 routes_ops::panel_config_set 保存时顺带清除。
 pub fn config_from_settings(settings: &Value) -> IdleSleepConfig {
     let pc = settings.get("panelConfig");
     let enabled = pc.and_then(|v| v.get("idleSleepEnabled")).and_then(|v| v.as_bool()).unwrap_or(false);
@@ -99,9 +102,7 @@ pub fn config_from_settings(settings: &Value) -> IdleSleepConfig {
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect())
         .unwrap_or_default();
-    let sleep_at = pc.and_then(|v| v.get("idleSleepAt")).and_then(|v| v.as_str()).and_then(parse_hhmm);
-    let wake_at = pc.and_then(|v| v.get("idleWakeAt")).and_then(|v| v.as_str()).and_then(parse_hhmm);
-    IdleSleepConfig { enabled, idle_minutes, exclude_ids, sleep_at, wake_at }
+    IdleSleepConfig { enabled, idle_minutes, exclude_ids }
 }
 
 pub fn config_of(s: &AppState) -> IdleSleepConfig {
@@ -144,8 +145,9 @@ pub fn effective_policy(inst: &crate::apps::AppRecord, global: &IdleSleepConfig)
                 mode: "inherit",
                 idle_enabled: global.enabled && !excluded,
                 idle_minutes: global.idle_minutes,
-                sleep_at: if excluded { None } else { global.sleep_at.clone() },
-                wake_at: global.wake_at.clone(),
+                // 全局已无定时计划：inherit 应用只继承空闲休眠，定时仅 custom 可设
+                sleep_at: None,
+                wake_at: None,
             }
         }
     }
@@ -314,7 +316,9 @@ async fn sleepable_status(inst: &crate::apps::AppRecord, is_provisioning: bool) 
 }
 
 /// 每日定时唤醒 / 定时休眠（面板本地时区 zwtime，按应用生效策略、每天每应用每类最多一次）。
-/// 定时唤醒只恢复 sleeping 标记中的应用；定时休眠跳过正在观看与创建安装中的应用。
+/// sleep_at/wake_at 只来自应用级 custom 策略（inherit 恒为 None，即全局无定时）。
+/// 叠加优先级见模块注释 1)–7)：定时唤醒只恢复 sleeping 标记中的应用；
+/// 已休眠应用碰到定时休眠点保持休眠；正在观看的应用跳过休眠、由空闲计时兜底。
 async fn tick_scheduled(s: &AppState, cfg: &IdleSleepConfig) {
     let now = zwtime::now();
     let today = format!("{:04}-{:02}-{:02}", now.year(), now.month(), now.day());
@@ -454,7 +458,7 @@ mod tests {
     #[test]
     fn config_defaults_to_disabled() {
         let c = config_from_settings(&json!({}));
-        assert_eq!(c, IdleSleepConfig { enabled: false, idle_minutes: 30, exclude_ids: vec![], sleep_at: None, wake_at: None });
+        assert_eq!(c, IdleSleepConfig { enabled: false, idle_minutes: 30, exclude_ids: vec![] });
     }
 
     #[test]
@@ -464,6 +468,7 @@ mod tests {
                 "idleSleepEnabled": true,
                 "idleSleepMinutes": 45,
                 "idleSleepExcludeIds": ["app-a", " app-b ", ""],
+                // 旧版全局定时字段已废弃：即使残留也不影响解析
                 "idleSleepAt": "23:00",
                 "idleWakeAt": " 7:30 "
             }
@@ -471,8 +476,6 @@ mod tests {
         assert!(c.enabled);
         assert_eq!(c.idle_minutes, 45);
         assert_eq!(c.exclude_ids, vec!["app-a", "app-b"]);
-        assert_eq!(c.sleep_at.as_deref(), Some("23:00"));
-        assert_eq!(c.wake_at.as_deref(), Some("07:30"));
 
         let c2 = config_from_settings(&json!({ "panelConfig": { "idleSleepMinutes": 99999 } }));
         assert_eq!(c2.idle_minutes, MAX_IDLE_MINUTES);
@@ -490,9 +493,6 @@ mod tests {
         assert_eq!(parse_hhmm(" 08:0 ").as_deref(), None);
         assert_eq!(parse_hhmm("8:00").as_deref(), Some("08:00"));
         assert_eq!(parse_hhmm(" 08:05 ").as_deref(), Some("08:05"));
-        let c = config_from_settings(&json!({ "panelConfig": { "idleSleepAt": "25:00", "idleWakeAt": "6:00" } }));
-        assert_eq!(c.sleep_at, None);
-        assert_eq!(c.wake_at.as_deref(), Some("06:00"));
     }
 
     #[test]
@@ -547,14 +547,15 @@ mod tests {
 
     #[test]
     fn effective_policy_inherit_and_exclude() {
+        // 全局配置残留旧定时字段也不下发：inherit 应用永远没有定时计划
         let g = config_from_settings(&json!({
             "panelConfig": { "idleSleepEnabled": true, "idleSleepMinutes": 40, "idleSleepExcludeIds": ["keep"], "idleSleepAt": "23:00", "idleWakeAt": "07:00" }
         }));
         let normal = effective_policy(&test_inst("a", None, None, None, None), &g);
-        assert_eq!(normal, EffectivePolicy { mode: "inherit", idle_enabled: true, idle_minutes: 40, sleep_at: Some("23:00".into()), wake_at: Some("07:00".into()) });
+        assert_eq!(normal, EffectivePolicy { mode: "inherit", idle_enabled: true, idle_minutes: 40, sleep_at: None, wake_at: None });
 
         let excluded = effective_policy(&test_inst("keep", None, None, None, None), &g);
-        assert_eq!(excluded, EffectivePolicy { mode: "inherit", idle_enabled: false, idle_minutes: 40, sleep_at: None, wake_at: Some("07:00".into()) });
+        assert_eq!(excluded, EffectivePolicy { mode: "inherit", idle_enabled: false, idle_minutes: 40, sleep_at: None, wake_at: None });
 
         let off = effective_policy(&test_inst("b", Some("off"), None, None, None), &g);
         assert!(!off.idle_enabled && off.sleep_at.is_none() && off.wake_at.is_none());
