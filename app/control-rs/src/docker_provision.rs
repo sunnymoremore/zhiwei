@@ -135,8 +135,9 @@ pub fn parse_data_root(raw: &str) -> Option<String> {
     if v.is_empty() {
         return None;
     }
-    // 干净绝对路径：/ 开头，字符白名单，不允许 .. 段
-    if !v.starts_with('/') || !v.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) || v.split('/').any(|s| s == "..") {
+    // 干净绝对路径：/ 开头，字符白名单（含路径分隔符 / 本身，1.3.1 修复：此前白名单漏了
+    // '/' 导致任何合法路径都被判非法、自定义 ZW_DATA_ROOT 全部失败），不允许 .. 段
+    if !v.starts_with('/') || !v.chars().all(|c| c.is_ascii_alphanumeric() || "/.-_".contains(c)) || v.split('/').any(|s| s == "..") {
         return None;
     }
     Some(v)
@@ -386,5 +387,25 @@ mod tests {
         assert!(!is_volume_name("zhiwei-data-")); // tail 为空
         assert!(!is_volume_name("zhiwei app-data-x")); // 含空格
         assert!(!is_volume_name("no-suffix"));
+    }
+
+    #[test]
+    fn data_root_validation() {
+        // 1.3.1 修复：白名单此前漏 '/'，合法绝对路径全部被误判
+        assert_eq!(parse_data_root("/vol2/1000/zhiwei").as_deref(), Some("/vol2/1000/zhiwei"));
+        assert_eq!(parse_data_root("/vol1/zhiwei/").as_deref(), Some("/vol1/zhiwei"));
+        assert_eq!(parse_data_root(" /data/zw ").as_deref(), Some("/data/zw"));
+        assert_eq!(parse_data_root("/mnt/app.data_1-x").as_deref(), Some("/mnt/app.data_1-x"));
+        // 非法输入维持拒绝
+        assert_eq!(parse_data_root(""), None);
+        assert_eq!(parse_data_root("   "), None);
+        assert_eq!(parse_data_root("relative/path"), None);
+        assert_eq!(parse_data_root("/has space/x"), None);
+        assert_eq!(parse_data_root("/中文/x"), None);
+        assert_eq!(parse_data_root("/a/../b"), None);
+        assert_eq!(parse_data_root("D:\\zhiwei"), None);
+        // 结尾多余斜杠归一；全斜杠清空后为 None
+        assert_eq!(parse_data_root("/vol2///").as_deref(), Some("/vol2"));
+        assert_eq!(parse_data_root("///"), None);
     }
 }

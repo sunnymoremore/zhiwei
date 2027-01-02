@@ -205,6 +205,7 @@ services:
       - ZW_INSTANCE_MEM_HARD_MB=${ZW_INSTANCE_MEM_HARD_MB:-2500}
       - ZW_WATCHDOG_INTERVAL_SEC=${ZW_WATCHDOG_INTERVAL_SEC:-300}
       - ZW_WATCHDOG_HEALTH_FAILS=${ZW_WATCHDOG_HEALTH_FAILS:-0}
+      # [Reserved] VNC responsiveness probe: not yet wired in the Rust panel; the value has no effect for now.
       # 桌面连接 / 页面反复无应答（KasmVNC 卡死）时自动重启应用；设 0 只断开并记日志、不自动重启。
       - ZW_STUCK_HEAL=${ZW_STUCK_HEAL:-1}
 

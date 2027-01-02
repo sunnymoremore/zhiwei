@@ -211,6 +211,7 @@ services:
       - ZW_INSTANCE_MEM_HARD_MB=${ZW_INSTANCE_MEM_HARD_MB:-2500}
       - ZW_WATCHDOG_INTERVAL_SEC=${ZW_WATCHDOG_INTERVAL_SEC:-300}
       - ZW_WATCHDOG_HEALTH_FAILS=${ZW_WATCHDOG_HEALTH_FAILS:-0}
+      # [预留] VNC 响应探测：Rust 版面板尚未接线，设值暂无效果；内存自愈与 ZW_STUCK_HEAL 正常工作。
       # 桌面连接 / 页面反复无应答（KasmVNC 卡死）时自动重启应用；设 0 只断开并记日志、不自动重启。
       - ZW_STUCK_HEAL=${ZW_STUCK_HEAL:-1}
 
