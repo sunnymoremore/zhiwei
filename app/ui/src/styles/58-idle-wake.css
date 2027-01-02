@@ -1,0 +1,397 @@
+/* ========================================================================
+ * 1.4.0 空闲自动休眠：应用页配置卡 + 唤醒过渡界面
+ * 全部走设计令牌，深浅色自适应；见 DESIGN.md。
+ * ======================================================================== */
+
+/* ---------- 应用页：空闲自动休眠配置卡 ---------- */
+.idle-cfg {
+  margin: 2px 0 14px;
+  background: var(--surface);
+  border-radius: var(--r-card);
+  box-shadow: var(--lift);
+  overflow: hidden;
+}
+.idle-cfg-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.idle-cfg-ic {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--neutral-tint);
+  color: var(--muted);
+}
+.idle-cfg.is-on .idle-cfg-ic {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.idle-cfg-lead {
+  flex: 1;
+  min-width: 0;
+}
+.idle-cfg-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+.idle-cfg-badge {
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--neutral-tint);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.idle-cfg-badge.is-on {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.idle-cfg-summary {
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.idle-switch {
+  flex: none;
+  position: relative;
+  width: 42px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--control-line);
+  cursor: pointer;
+  transition: background 0.18s var(--ease);
+}
+.idle-switch[aria-checked="true"] {
+  background: var(--accent-fill);
+}
+.idle-switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0 0 0 / 0.2);
+  transition: transform 0.18s var(--ease);
+}
+.idle-switch[aria-checked="true"] .idle-switch-knob {
+  transform: translateX(18px);
+}
+.idle-cfg-more {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--r-small);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s;
+}
+.idle-cfg-more:hover {
+  background: rgba(var(--shadow) / 0.06);
+}
+.idle-cfg.is-open .idle-cfg-more svg {
+  transform: rotate(180deg);
+}
+.idle-cfg-body {
+  border-top: 1px solid var(--separator);
+  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.idle-cfg-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.idle-cfg-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.idle-cfg-label b {
+  font-size: 13px;
+  color: var(--text);
+}
+.idle-cfg-label span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.idle-cfg-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.idle-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.idle-chip {
+  padding: 5px 11px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.idle-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.idle-chip.is-active {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.idle-minutes {
+  width: 76px;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+.idle-app-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.idle-app-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.idle-app-chip:hover {
+  border-color: var(--accent);
+}
+.idle-app-chip.is-checked {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.idle-app-check {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+}
+.idle-cfg-foot {
+  padding-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+/* ---------- 唤醒过渡界面 ---------- */
+.wake-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--base);
+  padding: 24px;
+}
+.wake-card {
+  width: min(420px, 100%);
+  padding: 36px 32px 30px;
+  background: var(--surface);
+  border-radius: 18px;
+  box-shadow: var(--lift);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.wake-emblem {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 18px;
+}
+.wake-halo {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.wake-halo-a {
+  background: radial-gradient(circle, rgba(var(--green-rgb) / 0.14), transparent 68%);
+}
+.wake-halo-b {
+  border: 1px solid rgba(var(--green-rgb) / 0.22);
+  transform: scale(0.86);
+}
+.wake-card.is-waking .wake-halo-a {
+  animation: wake-breathe 1.8s ease-in-out infinite;
+}
+.wake-card.is-waking .wake-halo-b {
+  border-style: dashed;
+  animation: wake-spin 8s linear infinite;
+}
+.wake-card.is-error .wake-halo-a {
+  background: radial-gradient(circle, var(--danger-tint), transparent 68%);
+}
+.wake-disc {
+  position: relative;
+  z-index: 1;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-tint);
+  color: var(--accent);
+  box-shadow: 0 6px 18px rgba(var(--green-rgb) / 0.12);
+}
+.wake-card.is-waking .wake-disc {
+  background: var(--accent-fill);
+  color: #fff;
+}
+.wake-card.is-error .wake-disc {
+  background: var(--danger-tint);
+  color: var(--danger);
+  box-shadow: none;
+}
+.wake-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--r-pill);
+  background: var(--neutral-tint);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.wake-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.wake-pill.is-active {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.wake-pill.is-active .wake-pill-dot {
+  animation: wake-pulse 1.2s ease-in-out infinite;
+}
+.wake-pill.is-error {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+.wake-title {
+  margin-top: 14px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+.wake-desc {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--muted);
+  max-width: 34ch;
+}
+.wake-card.is-error .wake-desc {
+  color: var(--danger);
+}
+.wake-progress {
+  width: 100%;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--trough);
+  overflow: hidden;
+  margin-top: 22px;
+}
+.wake-progress-bar {
+  display: block;
+  width: 40%;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: var(--accent-fill);
+  animation: wake-slide 1.3s ease-in-out infinite;
+}
+.wake-assurances {
+  margin-top: 22px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px;
+}
+.wake-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  background: var(--neutral-tint);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.wake-tag svg {
+  color: var(--accent);
+}
+.wake-btn {
+  margin-top: 22px;
+  height: 40px;
+  padding: 0 20px;
+  gap: 6px;
+}
+@keyframes wake-breathe {
+  0%, 100% { transform: scale(0.96); opacity: 0.7; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+@keyframes wake-spin {
+  to { transform: scale(0.86) rotate(360deg); }
+}
+@keyframes wake-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+@keyframes wake-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wake-progress-bar { animation-duration: 1.3s !important; animation-iteration-count: infinite !important; }
+  .wake-pill.is-active .wake-pill-dot { animation-duration: 1.2s !important; animation-iteration-count: infinite !important; }
+}

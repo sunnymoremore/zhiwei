@@ -63,6 +63,7 @@ import {
   FUNC_KEYS,
 } from './desktopUtils.js';
 
+import { WakeStage } from './workspace/WakeStage';
 import { useScheduled } from './workspace/useScheduled';
 import { useAiReply } from './workspace/useAiReply';
 import { useAdaptivePoll } from './workspace/useAdaptivePoll';
@@ -1625,34 +1626,20 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
           </div>
         </div>
       ) : sleeping ? (
-        <div className="iv-stage iv-center">
-          <div className="iv-notice">
-            {waking ? <div className="spinner" /> : null}
-            <div className="iv-notice-title">{waking ? '正在唤醒应用…' : '应用已休眠'}</div>
-            <div className="iv-notice-sub">
-              {wakeErr
-                ? wakeErr
-                : '该应用因长时间无人使用已自动休眠以节省资源，登录态与数据均已保留，唤醒后可继续使用。'}
-            </div>
-            {wakeErr && (
-              <button
-                type="button"
-                className="btn btn-primary iv-notice-btn"
-                onClick={() => {
-                  setWakeErr('');
-                  setWaking(true);
-                  api
-                    .wakeApp(id)
-                    .then(() => reload())
-                    .catch((e: any) => setWakeErr(e?.message || '唤醒失败，请重试'))
-                    .finally(() => setWaking(false));
-                }}
-              >
-                重试唤醒
-              </button>
-            )}
-          </div>
-        </div>
+        <WakeStage
+          appName={inst.name}
+          waking={waking}
+          wakeErr={wakeErr}
+          onRetry={() => {
+            setWakeErr('');
+            setWaking(true);
+            api
+              .wakeApp(id)
+              .then(() => reload())
+              .catch((e: any) => setWakeErr(e?.message || '唤醒失败，请重试'))
+              .finally(() => setWaking(false));
+          }}
+        />
       ) : offline ? (
         <div className="iv-stage iv-center">
           <div className="iv-notice">

@@ -41,6 +41,7 @@ import { ImageNetworkSection } from './admin/ImageNetworkSection';
 import { FilesTab } from './admin/FilesTab';
 import { OfficeEditorCard } from './desktop/OfficeEditorCard';
 import { PermissionsTab } from './admin/PermissionsTab';
+import { IdleSleepSection } from './admin/IdleSleepSection';
 import { ModelManagerSection } from './admin/ModelManagerSection';
 import { NightRestartDialog } from './admin/NightRestartDialog';
 import { InstanceAdminCard } from './admin/InstanceAdminCard';
@@ -551,6 +552,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
                     </button>
                   </div>
                 )}
+                <IdleSleepSection />
                 {instances.length === 0 ? (
                   <EmptyState
                     icon={<IcMonitor size={44} />}
