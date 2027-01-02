@@ -192,9 +192,16 @@ async fn resolve_data_root() -> Result<(), String> {
 
 // ---------- 辅助容器（root + 宿主根挂载 /zhiwei-root，跑一次性脚本） ----------
 async fn run_data_root_helper(root: &str, image: &str, script: &str, read_only: bool) -> Result<(), String> {
+    run_helper_with_binds(root, image, script, read_only, &[]).await
+}
+
+/// run_data_root_helper 的通用版：可额外挂载（迁移时把原数据卷挂 /src:ro 用）。
+async fn run_helper_with_binds(root: &str, image: &str, script: &str, read_only: bool, extra_binds: &[String]) -> Result<(), String> {
     let d = docker();
     let name = format!("zw-helper-{}", chrono::Utc::now().timestamp_millis());
     let ro_suffix = if read_only { ":ro" } else { "" };
+    let mut binds = vec![format!("{root}:/zhiwei-root{ro_suffix}")];
+    binds.extend(extra_binds.iter().cloned());
     let config = bollard::models::ContainerCreateBody {
         image: Some(image.to_string()),
         entrypoint: Some(vec!["sh".into(), "-c".into()]),
@@ -202,7 +209,7 @@ async fn run_data_root_helper(root: &str, image: &str, script: &str, read_only: 
         user: Some("0".into()),
         labels: Some(HashMap::from([("zhiwei.helper".into(), "data-root".into())])),
         host_config: Some(bollard::models::HostConfig {
-            binds: Some(vec![format!("{root}:/zhiwei-root{ro_suffix}")]),
+            binds: Some(binds),
             network_mode: Some("none".into()),
             ..Default::default()
         }),
@@ -267,22 +274,105 @@ pub async fn ensure_instance_volume(inst: &AppRecord, image: &str) -> Result<(),
         false,
     )
     .await?;
+    create_bind_volume(&inst.volume_name, &root).await?;
+    journal::append_instance(&inst.id, &format!("数据目录：宿主 {dir}（ZW_DATA_ROOT）"));
+    journal::append_panel("INFO", &format!("应用 {} 的数据目录建在宿主 {dir}", inst.id));
+    Ok(())
+}
+
+/// 在数据根下创建同名 bind 卷（ensure/migrate 共用）。
+async fn create_bind_volume(volume_name: &str, root: &str) -> Result<(), String> {
+    let dir = format!("{root}/{volume_name}");
     docker()
         .create_volume(VolumeCreateRequest {
-            name: Some(inst.volume_name.clone()),
+            name: Some(volume_name.to_string()),
             driver: Some("local".into()),
             driver_opts: Some(HashMap::from([
                 ("type".into(), "none".into()),
                 ("o".into(), "bind".into()),
-                ("device".into(), dir.clone()),
+                ("device".into(), dir),
             ])),
-            labels: Some(HashMap::from([("zhiwei.data-root".into(), root.clone())])),
+            labels: Some(HashMap::from([("zhiwei.data-root".into(), root.to_string())])),
             cluster_volume_spec: None,
         })
         .await
         .map_err(|e| format!("准备数据目录失败：{e}"))?;
-    journal::append_instance(&inst.id, &format!("数据目录：宿主 {dir}（ZW_DATA_ROOT）"));
-    journal::append_panel("INFO", &format!("应用 {} 的数据目录建在宿主 {dir}", inst.id));
+    Ok(())
+}
+
+/// 把既有应用数据从「Docker 默认命名卷」迁到 ZW_DATA_ROOT 宿主目录（1.3.2 新增；
+/// 供 1.3.1 前创建的应用在填入 ZW_DATA_ROOT 后迁移）。
+///
+/// 崩溃安全序列：停容器 → 复制（原卷全程不动）→ 条目数校验 → 删原卷 →
+/// 同名重建 bind 卷 → 恢复原运行状态。删除原卷之前它始终持有完整数据；
+/// 删除之后（如面板重启）ensure_instance_volume 也能在下次启动自愈重建 bind 卷，
+/// 使用的正是已复制完成的宿主目录——全程不会出现数据只剩一份在危险位置的窗口。
+pub async fn migrate_instance_volume(inst: &AppRecord, image: &str) -> Result<(), String> {
+    if data_root_raw().is_empty() {
+        return Err("面板未设置 ZW_DATA_ROOT，无需迁移".into());
+    }
+    if !is_volume_name(&inst.volume_name) {
+        return Err(format!("数据卷名 {} 不合法", inst.volume_name));
+    }
+    resolve_data_root().await?;
+    let root = data_root().ok_or_else(|| format!("ZW_DATA_ROOT={} 不可用", data_root_raw()))?;
+    let vol = &inst.volume_name;
+    let info = docker().inspect_volume(vol).await;
+    if let Ok(v) = &info {
+        if v.labels.contains_key("zhiwei.data-root") {
+            return Err("该应用已在用自定义数据目录，无需迁移".into());
+        }
+    }
+
+    // 0) 原始运行状态（结束时恢复）
+    let was_running = crate::docker_shared::inspect_container(&inst.container_name)
+        .await
+        .map(|c| c.state.as_ref().and_then(|s| s.running) == Some(true))
+        .unwrap_or(false);
+
+    // 卷缺失 = 上次迁移已删原卷但未完成建卷（中断续走）：宿主目录里就是已复制的数据
+    if info.is_err() {
+        let container_exists = crate::docker_shared::inspect_container(&inst.container_name).await.is_some();
+        if !container_exists {
+            return Err("应用尚未创建（没有数据卷），无需迁移".into());
+        }
+        journal::append_instance(&inst.id, "数据目录迁移：检测到上次迁移中断（原卷已移除），续走建卷步骤…");
+        create_bind_volume(vol, &root).await?;
+        journal::append_instance(&inst.id, &format!("数据目录迁移：建卷完成，数据在宿主 {root}/{vol}"));
+        journal::append_panel("INFO", &format!("应用 {}（中断续走）数据目录在宿主 {root}/{vol}", inst.name));
+        return Ok(());
+    }
+
+    // 1) 停容器（数据停止变化，复制是一致快照）
+    if was_running {
+        journal::append_instance(&inst.id, "数据目录迁移：先停止容器…");
+        crate::docker_lifecycle::stop_instance(inst).await?;
+    }
+
+    // 2) 复制原卷内容到数据根目录 + 条目数校验（原卷全程不动，中断可安全重试）
+    let script = format!(
+        "set -e; mkdir -p /zhiwei-root/{v} && cp -a /src/. /zhiwei-root/{v}/ && a=$(find /src | wc -l) && b=$(find /zhiwei-root/{v} | wc -l) && echo \\\"migrated entries: $a\\\" && [ \\\"$a\\\" -gt 0 ] && [ \\\"$a\\\" = \\\"$b\\\" ] || {{ echo \\\"entry count mismatch: src=$a dst=$b\\\"; exit 9; }}",
+        v = vol
+    );
+    journal::append_instance(&inst.id, "数据目录迁移：复制数据（原卷不动；条目数校验通过才继续）…");
+    run_helper_with_binds(&root, image, &script, false, &[format!("{vol}:/src:ro")])
+        .await
+        .map_err(|e| format!("数据复制失败（原卷未受影响，可重试）：{e}"))?;
+
+    // 3) 换卷：删原命名卷（数据已在 {root}/{vol}）→ 同名建 bind 卷
+    docker()
+        .remove_volume(vol, Some(RemoveVolumeOptions { force: true }))
+        .await
+        .map_err(|e| format!("移除原数据卷失败（宿主目录 {root}/{vol} 已是完整副本）：{e}"))?;
+    create_bind_volume(vol, &root).await?;
+    journal::append_instance(&inst.id, &format!("数据目录迁移：换卷完成，数据现位于宿主 {root}/{vol}"));
+
+    // 4) 恢复原运行状态
+    if was_running {
+        journal::append_instance(&inst.id, "数据目录迁移：启动容器…");
+        crate::docker_lifecycle::ensure_running(inst).await?;
+    }
+    journal::append_panel("INFO", &format!("应用 {} 数据目录已迁移到宿主 {root}/{vol}", inst.name));
     Ok(())
 }
 

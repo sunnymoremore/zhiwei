@@ -137,6 +137,12 @@ const appsApi = {
       method: 'POST',
       body: JSON.stringify(patch),
     }),
+  // 数据目录迁移（1.3.2）：把 Docker 默认命名卷迁到 ZW_DATA_ROOT 宿主目录（后台执行）
+  migrateAppDataRoot: (id: string) =>
+    sendRequest<{ ok: boolean; migrating: boolean }>(`/api/admin/apps/${id}/migrate-data-root`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   listOrphanVolumes: () =>
     sendRequest<{ volumes: { name: string; createdAt?: string; sizeBytes?: number }[] }>('/api/admin/unused-volumes'),
   deleteOrphanVolume: (name: string) => sendRequest(`/api/admin/unused-volumes/${encodeURIComponent(name)}`, { method: 'DELETE' }),
@@ -559,7 +565,7 @@ const aiApi = {
   sharedConfigSave: (patch: { dir: string; isolation: 'global' | 'user'; ro: boolean }) =>
     sendRequest<SharedConfig>('/api/admin/shared-config', { method: 'POST', body: JSON.stringify(patch) }),
   // 面板功能开关（登录可读 / 管理员可写）：音频桥等
-  panelConfig: () => sendRequest<{ audioBridgeEnabled: boolean }>('/api/public/panel-config'),
+  panelConfig: () => sendRequest<{ audioBridgeEnabled: boolean; dataRootSet: boolean }>('/api/public/panel-config'),
   panelConfigSave: (patch: { audioBridgeEnabled?: boolean }) =>
     sendRequest<{ audioBridgeEnabled: boolean }>('/api/admin/panel-config', { method: 'POST', body: JSON.stringify(patch) }),
   // 全局功能开关聚合（系统管理 →「权限」）

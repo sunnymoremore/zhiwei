@@ -288,6 +288,9 @@ fn panel_flags(s: &AppState) -> Value {
     let pc = st.get("panelConfig");
     json!({
         "audioBridgeEnabled": pc.and_then(|v| v.get("audioBridgeEnabled")).and_then(|v| v.as_bool()).unwrap_or(false),
+        // ZW_DATA_ROOT 已设置且合法：应用卡片显示「迁移到自定义数据目录」入口（1.3.2）
+        "dataRootSet": !crate::docker_provision::data_root_raw().is_empty()
+            && crate::docker_provision::data_root_error().is_none(),
     })
 }
 

@@ -1,7 +1,9 @@
 // Split out of Admin.tsx (P1-7).
+import { useEffect, useState } from 'react';
 import { api, appPreset, createProgressText, type AppWithStatus } from '../../client';
 import { InstanceIcon } from '../../AppGlyph';
 import { GridName, PenMark, RowMenu, type RowMenuItem, StateWord } from '../../widgets';
+import { useUI } from '../../overlays';
 import { BUSY_PHASES, imageTagMatchesVersion } from '../adminUtils.js';
 
 export function InstanceAdminCard({
@@ -50,6 +52,12 @@ export function InstanceAdminCard({
   onRebuild: () => void;
 }) {
   const wx = inst.appStatus;
+  const { toast, confirm } = useUI();
+  // ZW_DATA_ROOT 已设置时（panel-config dataRootSet）才显示迁移入口（1.3.2）
+  const [dataRootSet, setDataRootSet] = useState(false);
+  useEffect(() => {
+    api.panelConfig().then((c) => setDataRootSet(!!c.dataRootSet)).catch(() => {});
+  }, []);
   const busy = BUSY_PHASES.includes(wx.phase);
   const installed = wx.installed && wx.phase !== 'downloading';
   const offline = inst.guest !== 'running';
@@ -146,6 +154,28 @@ export function InstanceAdminCard({
       ),
     },
     { label: '数据卷', title: '备份/恢复、上传 PC 微信数据、文件管理', onClick: onVolume },
+    ...(dataRootSet && !working
+      ? [
+          {
+            label: '迁移到自定义数据目录',
+            title: '把应用数据从 Docker 默认存储迁到 ZW_DATA_ROOT 指定的宿主目录（后台执行）',
+            onClick: () => {
+              void confirm({
+                title: '迁移数据目录？',
+                body: '将自动执行：停止应用 → 复制数据到自定义目录并校验 → 切换数据卷 → 恢复启动。' +
+                  '过程中微信会短暂离线（约几秒到几分钟，视数据量而定）；复制校验通过前原始数据不会被改动，' +
+                  '中断可安全重试。详见「日志」。',
+                confirmText: '开始迁移',
+              }).then((yes) => {
+                if (!yes) return;
+                api.migrateAppDataRoot(inst.id)
+                  .then(() => toast('迁移已开始，进度见「日志」', 'ok'))
+                  .catch((e) => toast(e?.message || '迁移发起失败', 'error'));
+              });
+            },
+          } as RowMenuItem,
+        ]
+      : []),
     { sep: true },
     { label: '删除应用', danger: true, onClick: onDelete },
   ];

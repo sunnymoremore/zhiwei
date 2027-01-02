@@ -167,6 +167,39 @@ pub async fn reset_device_id(State(s): State<Arc<AppState>>, _admin: AdminUser, 
     }
 }
 
+// ---------- POST /api/admin/apps/{id}/migrate-data-root （后台数据目录迁移，1.3.2 新增） ----------
+pub async fn migrate_data_root(
+    State(s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let inst = find_app(&s, &id)?;
+    {
+        let mut map = s.provisioning.lock().await;
+        if map.contains_key(&inst.id) {
+            return Err(ApiError::ApiError409("应用正在安装/更新，等它结束后再迁移".into()));
+        }
+        map.insert(inst.id.clone(), chrono::Utc::now().timestamp_millis());
+    }
+    journal::append_instance(&inst.id, "开始数据目录迁移（停容器 → 复制 → 校验 → 换卷 → 启动，详见应用日志）…");
+    journal::append_panel("INFO", &format!("应用「{}」(id={id}) 发起数据目录迁移", inst.name));
+    let s2 = s.clone();
+    let inst2 = inst.clone();
+    tokio::spawn(async move {
+        match docker_provision::migrate_instance_volume(&inst2, &docker_shared::wechat_image()).await {
+            Ok(()) => {
+                journal::append_instance(&inst2.id, "数据目录迁移完成 ✅");
+            }
+            Err(e) => {
+                journal::append_instance(&inst2.id, &format!("数据目录迁移失败：{e}"));
+                journal::append_panel("ERROR", &format!("应用「{}」数据目录迁移失败：{e}", inst2.name));
+            }
+        }
+        s2.provisioning.lock().await.remove(&inst2.id);
+    });
+    Ok(Json(json!({ "ok": true, "migrating": true })))
+}
+
 // ---------- DELETE /api/admin/apps/{id}?purge=1 ----------
 #[derive(Debug, serde::Deserialize)]
 pub struct PurgeQuery {
