@@ -253,7 +253,16 @@ async fn run_helper_with_binds(root: &str, image: &str, script: &str, read_only:
         let mut wait = std::pin::pin!(wait);
         let status = match wait.next().await {
             Some(Ok(s)) => s.status_code,
-            Some(Err(e)) => return Err(format!("{e}")),
+            // bollard 对「退出码非 0」也走 Err(DockerContainerWaitError)：兜住并附退出码 + 输出尾部
+            Some(Err(e)) => {
+                let code = if let bollard::errors::Error::DockerContainerWaitError { code, .. } = &e { Some(*code) } else { None };
+                let tail = helper_logs_tail(d, &c).await;
+                let base = match code {
+                    Some(c) => format!("辅助容器退出码 {c}"),
+                    None => format!("{e}"),
+                };
+                return Err(if tail.is_empty() { base } else { format!("{base}，输出尾部：{tail}") });
+            }
             None => return Err("辅助容器无退出码".into()),
         };
         if status != 0 {
@@ -394,7 +403,7 @@ pub async fn migrate_instance_volume(inst: &AppRecord, image: &str) -> Result<()
 
     // 2) 复制原卷内容到数据根目录 + 条目数校验（原卷全程不动，中断可安全重试）
     let script = format!(
-        "set -e; mkdir -p /zhiwei-root/{v} && cp -a /src/. /zhiwei-root/{v}/ && a=$(find /src | wc -l) && b=$(find /zhiwei-root/{v} | wc -l) && echo \\\"migrated entries: $a\\\" && [ \\\"$a\\\" -gt 0 ] && [ \\\"$a\\\" = \\\"$b\\\" ] || {{ echo \\\"entry count mismatch: src=$a dst=$b\\\"; exit 9; }}",
+        "set -e; mkdir -p /zhiwei-root/{v} && cp -a /src/. /zhiwei-root/{v}/ && a=$(find /src | wc -l) && b=$(find /zhiwei-root/{v} | wc -l) && echo \"migrated entries: $a\" && [ \"$a\" -gt 0 ] && [ \"$a\" = \"$b\" ] || {{ echo \"entry count mismatch: src=$a dst=$b\"; exit 9; }}",
         v = vol
     );
     journal::append_instance(&inst.id, "数据目录迁移：复制数据（原卷不动；条目数校验通过才继续）…");
@@ -402,22 +411,34 @@ pub async fn migrate_instance_volume(inst: &AppRecord, image: &str) -> Result<()
         return resume_on_fail(inst, was_running, "数据复制", e).await;
     }
 
-    // 3) 换卷：删原命名卷（数据已在 {root}/{vol}）→ 同名建 bind 卷
+    // 3) 换卷：删容器（已停止容器仍引用卷，必须先删才能删卷）→ 删原命名卷 → 建 bind 卷 → 重建容器
+    if let Err(e) = crate::docker_lifecycle::remove_container_by_id(&inst.container_name).await {
+        return resume_on_fail(inst, was_running, "移除应用容器", e).await;
+    }
     if let Err(e) = docker()
         .remove_volume(vol, Some(RemoveVolumeOptions { force: true }))
         .await
     {
-        return resume_on_fail(inst, was_running, "移除原数据卷", format!("{e}（宿主目录 {root}/{vol} 已是完整副本）")).await;
+        // 卷删失败：立即按原配置重建容器（复用原命名卷），数据无损
+        let msg = format!("{e}");
+        let _ = crate::docker_lifecycle::run_instance(inst, true).await;
+        return resume_on_fail(inst, was_running, "移除原数据卷", format!("{msg}（宿主目录 {root}/{vol} 已是完整副本）")).await;
     }
     if let Err(e) = create_bind_volume(vol, &root).await {
-        return resume_on_fail(inst, was_running, "创建 bind 卷", e).await;
+        // bind 卷建失败：原卷已删但数据完整在宿主目录；绝不重建容器指向空卷，等重试续走建卷
+        journal::append_instance(&inst.id, &format!("数据目录迁移：建 bind 卷失败（{e}）。数据已完整保存在宿主 {root}/{vol}，应用容器暂缺，重新点「迁移」将续走建卷并恢复应用。"));
+        return Err(format!("创建 bind 卷失败（原卷已删除，数据安全在宿主目录 {root}/{vol}；重新迁移可续走）：{e}"));
+    }
+    if let Err(e) = crate::docker_lifecycle::run_instance(inst, true).await {
+        // 容器重建失败：bind 卷已在，数据无损
+        journal::append_instance(&inst.id, &format!("数据目录迁移：容器重建失败（{e}）。数据卷已指向宿主 {root}/{vol}，重试迁移或面板「重建」可恢复。"));
+        return Err(format!("重建应用容器失败（数据已在新目录，无损）：{e}"));
     }
     journal::append_instance(&inst.id, &format!("数据目录迁移：换卷完成，数据现位于宿主 {root}/{vol}"));
 
-    // 4) 恢复原运行状态
-    if was_running {
-        journal::append_instance(&inst.id, "数据目录迁移：启动容器…");
-        crate::docker_lifecycle::ensure_running(inst).await?;
+    // 4) 恢复原运行状态（重建容器默认已启动；迁移前未运行的按原样停回）
+    if !was_running {
+        let _ = crate::docker_lifecycle::stop_instance(inst).await;
     }
     journal::append_panel("INFO", &format!("应用 {} 数据目录已迁移到宿主 {root}/{vol}", inst.name));
     Ok(())
