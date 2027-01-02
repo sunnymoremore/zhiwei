@@ -395,3 +395,31 @@
   .wake-progress-bar { animation-duration: 1.3s !important; animation-iteration-count: infinite !important; }
   .wake-pill.is-active .wake-pill-dot { animation-duration: 1.2s !important; animation-iteration-count: infinite !important; }
 }
+
+/* ---------- 休眠状态色：与在线（绿）/停用（灰）区分的靛紫 ---------- */
+.st-sleep {
+  background: #8e8cd8;
+  color: #5b52b0;
+}
+.tag-sleep {
+  background: rgba(142 140 216 / 0.16);
+  color: #5b52b0;
+}
+:root[data-theme="dark"] .st-sleep {
+  background: #a78bfa;
+  color: #c4b5fd;
+}
+:root[data-theme="dark"] .tag-sleep {
+  background: rgba(167 139 250 / 0.18);
+  color: #c4b5fd;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .st-sleep {
+    background: #a78bfa;
+    color: #c4b5fd;
+  }
+  :root[data-theme="auto"] .tag-sleep {
+    background: rgba(167 139 250 / 0.18);
+    color: #c4b5fd;
+  }
+}

@@ -17,11 +17,14 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
   // v1.3.0 反馈：主页筛选由顶部状态统计栏目点击驱动（应用=全部 / 在线 / 离线-其它），不再提供下拉框；
   // 再点一次当前统计取消筛选。侧栏应用列表固定只显示在线应用。
   const [statFilter, setStatFilter] = useState<HomeStatFilter>('all');
-  const visibleInstances = filterAppInstances(instances, statFilter);
+  // 1.4.0：主页不列出「已停用」（st-off）的应用；休眠（st-sleep）单列并支持快速唤醒。
+  const activeInstances = instances.filter((i) => appStatusOf(i).cls !== 'st-off');
+  const hiddenStopped = instances.length - activeInstances.length;
+  const visibleInstances = filterAppInstances(activeInstances, statFilter);
   const nav = useNavigate();
   const isAdmin = user?.role === 'admin';
   const isViewer = user?.role === 'viewer';
-  const online = instances.filter((i) => appStatusOf(i).cls === 'st-on').length;
+  const online = activeInstances.filter((i) => appStatusOf(i).cls === 'st-on').length;
   const toggleStat = (mode: HomeStatFilter) => setStatFilter((m) => (m === mode ? 'all' : mode));
 
   return (
@@ -40,7 +43,7 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
         </h1>
 
         {/* App overview stat strip: counts readable at a glance; clickable to filter the grid below */}
-        {loaded && instances.length > 0 && (
+        {loaded && activeInstances.length > 0 && (
           <div className="home-stats" role="group" aria-label="应用状态筛选：点击统计筛选下方应用">
             <button
               type="button"
@@ -49,7 +52,7 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
               title="显示全部应用"
               onClick={() => toggleStat('all')}
             >
-              <span className="stat-num">{instances.length}</span>
+              <span className="stat-num">{activeInstances.length}</span>
               <span className="stat-label">应用</span>
             </button>
             <button
@@ -66,16 +69,24 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
               type="button"
               className={'stat-cell' + (statFilter === 'off' ? ' on' : '')}
               aria-pressed={statFilter === 'off'}
-              title="只显示离线 / 其它状态应用"
+              title="只显示休眠 / 其它状态应用"
               onClick={() => toggleStat('off')}
             >
-              <span className="stat-num">{instances.length - online}</span>
-              <span className="stat-label">离线 / 其它</span>
+              <span className="stat-num">{activeInstances.length - online}</span>
+              <span className="stat-label">休眠 / 其它</span>
             </button>
           </div>
         )}
 
-        <p className="sheet-sub">{loaded ? (instances.length ? '点一个应用进入。' : '还没有可用的应用。') : '正在读取应用…'}</p>
+        <p className="sheet-sub">
+          {loaded
+            ? activeInstances.length
+              ? '点一个应用进入；休眠的应用可直接唤醒。'
+              : hiddenStopped > 0
+                ? '当前没有可用应用（已停用的应用未列出）。'
+                : '还没有可用的应用。'
+            : '正在读取应用…'}
+        </p>
 
         {user?.mustChangePassword && (
           <button type="button" className="warn-banner" onClick={onChangePassword}>
@@ -95,7 +106,7 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
             我的应用
             {statFilter !== 'all' && (
               <button type="button" className="btn-text" onClick={() => setStatFilter('all')}>
-                （已按{statFilter === 'on' ? '在线' : '离线 / 其它'}筛选，取消）
+                （已按{statFilter === 'on' ? '在线' : '休眠 / 其它'}筛选，取消）
               </button>
             )}
           </h2>
@@ -115,14 +126,20 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
           </span>
         </div>
 
-        {loaded && instances.length === 0 ? (
+        {loaded && activeInstances.length === 0 ? (
           <div className="empty-state">
             <div className="empty-blob">
               <img src="/favicon.svg" alt="" />
             </div>
-            <div className="empty-title">还没有应用</div>
-            <div className="empty-sub">{isAdmin ? '创建一个应用即可开始使用' : '请联系系统管理员为你分配应用'}</div>
-            {isAdmin && (
+            <div className="empty-title">{hiddenStopped > 0 ? '暂无可用应用' : '还没有应用'}</div>
+            <div className="empty-sub">
+              {hiddenStopped > 0
+                ? `有 ${hiddenStopped} 个已停用应用未列出${isAdmin ? '，可在「系统管理」中启动' : ''}`
+                : isAdmin
+                  ? '创建一个应用即可开始使用'
+                  : '请联系系统管理员为你分配应用'}
+            </div>
+            {isAdmin && hiddenStopped === 0 && (
               <button type="button" className="btn btn-primary" onClick={() => nav('/admin?create=app')}>
                 新建应用
               </button>
@@ -131,7 +148,7 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
         ) : loaded && visibleInstances.length === 0 ? (
           <div className="empty-state">
             <div className="empty-title">当前筛选下没有应用</div>
-            <div className="empty-sub">点击上方状态统计（应用 / 在线 / 离线-其它）可切换或取消筛选。</div>
+            <div className="empty-sub">点击上方状态统计（应用 / 在线 / 休眠-其它）可切换或取消筛选。</div>
           </div>
         ) : (
           <div className="inst-grid" role="group" aria-label="我的应用">
@@ -185,6 +202,22 @@ function HomeEntry({ inst, isAdmin, isViewer }: { inst: AppWithStatus; isAdmin: 
         {isViewer ? '查看日志' : '进入'}
       </button>
     );
+  } else if (st.cls === 'st-sleep') {
+    detail = '内存已释放 · 免扫码恢复';
+    action = isViewer ? (
+      <button type="button" className="btn entry-btn" onClick={open}>
+        查看日志
+      </button>
+    ) : (
+      <button
+        type="button"
+        className="btn btn-primary entry-btn"
+        disabled={busy}
+        onClick={() => run(() => api.wakeApp(inst.id), '已唤醒，正在恢复桌面…')}
+      >
+        {busy ? '唤醒中…' : '快速唤醒'}
+      </button>
+    );
   } else if (st.cls === 'st-busy') {
     detail =
       inst.provision?.state === 'creating'
@@ -235,7 +268,13 @@ function HomeEntry({ inst, isAdmin, isViewer }: { inst: AppWithStatus; isAdmin: 
       </button>
     ) : null;
   }
-  const stamp: Record<string, string> = { 'st-on': 'tag-on', 'st-busy': 'tag-busy', 'st-warn': 'tag-warn', 'st-off': 'tag-muted' };
+  const stamp: Record<string, string> = {
+    'st-on': 'tag-on',
+    'st-sleep': 'tag-sleep',
+    'st-busy': 'tag-busy',
+    'st-warn': 'tag-warn',
+    'st-off': 'tag-muted',
+  };
 
   return (
     <article className="inst-card">

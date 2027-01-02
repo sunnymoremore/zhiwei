@@ -12,8 +12,11 @@ export function Sidebar({ collapsed, onToggleCollapsed }: { collapsed: boolean; 
   const { user, logout } = useAuth();
   const { confirm } = useUI();
   const { instances } = useInstances();
-  // v1.3.0 反馈：侧栏应用列表固定只显示在线应用，不再提供筛选下拉
-  const visibleInstances = instances.filter((i) => appStatusOf(i).cls === 'st-on');
+  // 侧栏显示在线与休眠应用（停用不列出）；点休眠应用即进入并自动唤醒
+  const visibleInstances = instances.filter((i) => {
+    const cls = appStatusOf(i).cls;
+    return cls === 'st-on' || cls === 'st-sleep';
+  });
   const nav = useNavigate();
   const loc = useLocation();
   const isAdmin = user?.role === 'admin';
@@ -50,7 +53,7 @@ export function Sidebar({ collapsed, onToggleCollapsed }: { collapsed: boolean; 
 
       <div className="sb-list">
         {visibleInstances.length === 0 && (
-          <div className="sb-empty">{instances.length === 0 ? '暂无可用应用' : '暂无在线应用'}</div>
+          <div className="sb-empty">{instances.length === 0 ? '暂无可用应用' : '暂无在线或休眠应用'}</div>
         )}
         {visibleInstances.map((inst) => {
           const on = loc.pathname === `/i/${inst.id}`;
@@ -61,7 +64,7 @@ export function Sidebar({ collapsed, onToggleCollapsed }: { collapsed: boolean; 
               key={inst.id}
               className={'sb-item sb-inst' + (on ? ' on' : '')}
               onClick={() => openInst(inst.id)}
-              title={`${inst.name} · ${st.text}${isViewer ? '（只读，点击查看日志）' : ''}`}
+              title={`${inst.name} · ${st.text}${st.cls === 'st-sleep' && !isViewer ? '（点击进入唤醒）' : ''}${isViewer ? '（只读，点击查看日志）' : ''}`}
             >
               <span className="sb-avatar">
                 <InstanceIcon icon={inst.icon} appType={inst.kind} size={34} radius={10} />
