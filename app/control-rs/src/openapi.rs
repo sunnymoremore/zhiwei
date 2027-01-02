@@ -138,6 +138,7 @@ const ROUTES: &[(&str, &[&str])] = &[
     ("/api/apps/{id}/wake", &["post"]),
     ("/api/admin/apps/update-status", &["get"]),
     ("/api/admin/apps/update-all", &["post"]),
+    ("/api/admin/apps/check-updates", &["post"]),
     ("/api/admin/unused-volumes", &["get"]),
     ("/api/admin/unused-volumes/{name}", &["delete"]),
     ("/api/admin/leftover-containers", &["get"]),

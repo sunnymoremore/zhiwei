@@ -335,6 +335,14 @@ function HomeEntry({ inst, isAdmin, isViewer }: { inst: AppWithStatus; isAdmin: 
       <div className="ic-meta">
         <span className="ic-app">{prof.label}</span>
         {detail && <span className="ic-detail">{detail}</span>}
+        {isAdmin && inst.appUpdate?.available && (
+          <span
+            className="tag tag-warn"
+            title={`${inst.appUpdate.note || `应用本体官方有新版本：${inst.appUpdate.current} → ${inst.appUpdate.latest}`}；可在系统管理更新`}
+          >
+            有新版本
+          </span>
+        )}
         {failNote && <span className="is-fail-text">{failNote}</span>}
       </div>
       {installing && wx.percent >= 0 && (

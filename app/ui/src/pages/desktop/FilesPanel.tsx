@@ -43,7 +43,7 @@ export function FilesPanel({
   setFilePreview,
 }: {
   id: string;
-  setPanel: Dispatch<SetStateAction<'files' | 'clip' | 'settings' | null>>;
+  setPanel: (p: null) => void;
   files: TFile[];
   fileQuery: string;
   setFileQuery: Dispatch<SetStateAction<string>>;

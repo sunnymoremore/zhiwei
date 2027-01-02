@@ -600,6 +600,9 @@ const aiApi = {
   // 唤醒休眠的应用（原地启动，数据卷与登录态保留）
   wakeApp: (id: string) =>
     sendRequest<{ ok: boolean; woke: boolean; sleeping: boolean }>(`/api/apps/${id}/wake`, { method: 'POST' }),
+  // 立即检查应用本体（WorkBuddy / QQ / Thunderbird / 微信）官方最新版本
+  checkAppUpdates: () =>
+    sendRequest<{ ok: boolean; checked: number; available: number }>('/api/admin/apps/check-updates', { method: 'POST' }),
   // 全局功能开关聚合（系统管理 →「权限」）
   featureFlags: () =>
     sendRequest<{

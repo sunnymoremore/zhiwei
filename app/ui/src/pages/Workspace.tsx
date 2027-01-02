@@ -114,9 +114,10 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
   const recordClipRef = useRef<(t: string, source?: 'manual' | 'auto') => void>(() => {});
   const [loadStuck, setLoadStuck] = useState(false); // iframe hasn't loaded for a long time (suspected app unresponsiveness)
   const [dragging, setDragging] = useState(false);
-  // Floating panels are mutually exclusive (0.1.4): only one of files / clipboard / settings open at a time — previously three independent booleans could all expand,
+  // Floating panels are mutually exclusive (0.1.4): only one of files / clipboard / settings / GitHub 一键登录 open at a time —
+  // previously three independent booleans plus GithubQuickLogin's own state could all expand,
   // stacking several panels over the desktop like multiple dropdown menus open at once. Opening one closes the others.
-  const [panel, setPanel] = useState<'files' | 'clip' | 'settings' | null>(null);
+  const [panel, setPanel] = useState<'files' | 'clip' | 'settings' | 'login' | null>(null);
   const showFiles = panel === 'files';
   // Esc closes the current floating panel (RowMenu popovers handle Esc themselves; no conflict)
   useEffect(() => {
@@ -1489,7 +1490,12 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
             {/* GitHub 应用：管理员在顶栏一键登录（填账号密码 / 2FA 自动 / 打开登录页） */}
             {isGithubApp && isAdmin && id && (
               <Suspense fallback={null}>
-                <GithubQuickLogin id={id} toast={toast} />
+                <GithubQuickLogin
+                  id={id}
+                  toast={toast}
+                  open={panel === 'login'}
+                  onOpenChange={(v) => setPanel(v ? 'login' : null)}
+                />
               </Suspense>
             )}
             {isAdmin && functionalTabs.length > 0 && (

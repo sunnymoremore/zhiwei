@@ -89,6 +89,12 @@ pub async fn list_apps(State(s): State<Arc<AppState>>, current: CurrentUser) -> 
                 view["appStatus"] = status;
             }
             view["imageVersion"] = image_version.map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
+            // 应用本体官方版本更新提醒（仅管理员可见；独立于镜像升级，休眠/停用应用不检查）
+            if is_admin {
+                view["appUpdate"] = crate::app_updates::get(&inst.id)
+                    .map(|u| serde_json::to_value(u).unwrap_or(serde_json::Value::Null))
+                    .unwrap_or(serde_json::Value::Null);
+            }
             // 校验口径：列表接口平铺 mountDrift 布尔（inspect Mounts vs 应有 binds，/shared 必挂）
             // 校验口径（snake_case）：inspect Mounts.Destination 不含 /shared 即 true
             view["mount_drift"] = json!(rebuild.get("mount_drift").and_then(|v| v.as_bool()).unwrap_or(false));

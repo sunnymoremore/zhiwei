@@ -368,6 +368,11 @@ pub async fn update_status(State(s): State<Arc<AppState>>, _admin: AdminUser) ->
     })))
 }
 
+// ---------- POST /api/admin/apps/check-updates （立即检查应用本体官方版本） ----------
+pub async fn check_updates(State(s): State<Arc<AppState>>, _admin: AdminUser) -> Json<serde_json::Value> {
+    Json(crate::app_updates::check_now(&s).await)
+}
+
 // ---------- POST /api/admin/apps/update-all （后台批量升级） ----------
 pub async fn update_all(State(s): State<Arc<AppState>>, _admin: AdminUser) -> ApiResult<Json<serde_json::Value>> {
     {

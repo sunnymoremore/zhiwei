@@ -98,6 +98,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
   const [upg, setUpg] = useState<{ outdatedCount: number; outdatedIds: string[]; remoteNewer: boolean } | null>(null); // apps with outdated images + a newer image available remotely
   const [panelVer, setPanelVer] = useState<ReleaseInfo | null>(null); // panel release info (red dot on the About tab when a new release exists, v0.5.18)
   const [upgradingAll, setUpgradingAll] = useState(false);
+  const [checkingAppUpdates, setCheckingAppUpdates] = useState(false);
   const [upgProgress, setUpgProgress] = useState(''); // one-click upgrade progress text ("2/5 · upgrading xxx...")
   const [verOpen, setVerOpen] = useState(false); // 指定版本升级（应用镜像 tag）展开态
   const [tagInst, setTagInst] = useState<AppWithStatus | null>(null); // 单应用「指定镜像升级」对话框目标
@@ -393,6 +394,20 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
 
   // One-click upgrade every "image outdated" app. The backend runs it asynchronously (pull all images first, then rebuild one by one; can take minutes),
   // and we poll upgrade-status for progress instead of letting a single call hang (the old synchronous wait was reported as "stuck forever").
+  // 应用本体（第三方客户端）官方版本检查：与面板版本、镜像升级完全独立
+  const checkAppUpdatesNow = async () => {
+    setCheckingAppUpdates(true);
+    try {
+      const r = await api.checkAppUpdates();
+      toast(r.available ? `发现 ${r.available} 个应用有新版本` : '已检查，应用均为最新版本', 'ok');
+      await load();
+    } catch (e: any) {
+      toast(e?.message || '检查失败，请稍后重试', 'error');
+    } finally {
+      setCheckingAppUpdates(false);
+    }
+  };
+
   const upgradeAll = async () => {
     const n = upg?.outdatedCount || 0;
     const ok = await confirm({
@@ -446,6 +461,8 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
     }
     load();
   };
+
+  const appUpdateApps = instances.filter((i) => !!i.appUpdate?.available);
 
   return (
     <div className="ws-page">
@@ -551,6 +568,32 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
                     </span>
                     <button type="button" className="btn btn-primary s-btn" disabled={upgradingAll} onClick={upgradeAll}>
                       {upgradingAll ? `升级中 ${upgProgress || '…'}` : '全部升级'}
+                    </button>
+                  </div>
+                )}
+                {appUpdateApps.length > 0 && (
+                  <div className="upgrade-banner">
+                    <span className="upgrade-banner-ic">
+                      <IcAlert size={18} />
+                    </span>
+                    <span className="upgrade-banner-text">
+                      <b>{appUpdateApps.length} 个应用客户端有新版本</b>
+                      <span>
+                        {appUpdateApps
+                          .map((a) => `${a.name}（${a.appUpdate!.current} → ${a.appUpdate!.latest}）`)
+                          .join('、')}
+                        ；在对应应用卡片「设置」→「更新…」下载，登录态与数据保留。
+                      </span>
+                    </span>
+                    <button type="button" className="btn-text" disabled={checkingAppUpdates} onClick={() => void checkAppUpdatesNow()}>
+                      {checkingAppUpdates ? '检查中…' : '重新检查'}
+                    </button>
+                  </div>
+                )}
+                {appUpdateApps.length === 0 && (
+                  <div className="idle-cfg-foot" style={{ paddingTop: 2 }}>
+                    <button type="button" className="btn-text" disabled={checkingAppUpdates} onClick={() => void checkAppUpdatesNow()}>
+                      {checkingAppUpdates ? '正在检查应用官方版本…' : '检查应用客户端官方更新'}
                     </button>
                   </div>
                 )}

@@ -58,6 +58,7 @@ mod remote_heal;
 mod remote_viewers;
 mod night_restart;
 mod idle_sleep;
+mod app_updates;
 mod link_open;
 mod lock_probe;
 mod hostguard;
@@ -168,6 +169,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(routes_instances_admin::update_status),
         )
         .route("/api/admin/apps/update-all", post(routes_instances_admin::update_all))
+        .route("/api/admin/apps/check-updates", post(routes_instances_admin::check_updates))
         .route("/api/admin/unused-volumes", get(routes_instances_admin::unused_volumes))
         .route(
             "/api/admin/unused-volumes/{name}",
@@ -763,6 +765,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     crate::scheduled_send::start_scheduled_scheduler(state.clone()); // 定时发送调度（30s tick）
     crate::night_restart::start(state.clone()); // 夜间定时重启调度（60s tick，每 app 开关，默认关）
     crate::idle_sleep::start(state.clone()); // 空闲自动休眠调度（60s tick，panelConfig 开关，默认关）
+    crate::app_updates::start(state.clone()); // 应用本体官方版本检查（20s 首检 + 每 6h，best-effort）
     crate::chatbackup::start_chat_backup_scheduler(state.clone()); // 聊天自动增量备份调度（默认关，ZW_CHAT_BACKUP_AUTO=1 启用）
     crate::link_open::start_link_open_poller(state.clone()); // 链接快开轮询（2s tick，按 app autoOpenLink 开关）
     // 面板版本更新检查：启动后异步补一次（对齐 Node startUpdateChecker 的 4s 一次性 setTimeout）。

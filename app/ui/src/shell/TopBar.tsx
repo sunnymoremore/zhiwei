@@ -39,6 +39,8 @@ export function TopBar({
       .then((v) => setHasUpdate(!!v.hasUpdate))
       .catch(() => {});
   }, [isAdmin, loc.pathname]);
+  // 应用本体官方版本更新提醒：管理员顶栏汇总（与面板版本、镜像升级彼此独立）
+  const appUpdateCount = isAdmin ? instances.filter((i) => !!i.appUpdate?.available).length : 0;
 
   // Top-right user menu: account info + system admin/settings + change password + sign out (consolidates scattered topbar buttons)
   const userMenu: RowMenuItem[] = [
@@ -46,8 +48,10 @@ export function TopBar({
     {
       label: isAdmin ? '系统管理' : '设置',
       onClick: () => go('/admin'),
-      title: isAdmin && hasUpdate ? '有新版本可用' : undefined,
-      badge: isAdmin && hasUpdate ? <span className="menu-dot" /> : undefined,
+      title: isAdmin
+        ? [hasUpdate ? '面板有新版本可用' : '', appUpdateCount ? `${appUpdateCount} 个应用有新版本` : ''].filter(Boolean).join(' · ') || undefined
+        : undefined,
+      badge: isAdmin && (hasUpdate || appUpdateCount > 0) ? <span className="menu-dot" /> : undefined,
     },
     { label: '修改密码', onClick: onChangePassword },
     { sep: true as const },

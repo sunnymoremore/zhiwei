@@ -359,9 +359,19 @@ export interface AutoReplyDraft {
   elapsedMs: number;
 }
 
+/** 应用本体（第三方客户端）官方版本更新提醒；独立于面板版本与 guest 镜像版本 */
+export interface AppUpdateInfo {
+  current: string;
+  latest: string;
+  available: boolean;
+  checkedAt: number;
+  note?: string;
+}
+
 export interface AppWithStatus extends PanelApp {
   guest: UpdatePhase;
   appStatus: AppStatus;
+  appUpdate?: AppUpdateInfo | null; // 仅管理员可见；有新版本时非空
   imageVersion?: string | null; // app image version (CI release like "1.4.0"; self-built as image short id; null when the container is missing)
   sleeping?: boolean; // 空闲自动休眠中：容器已停止但数据卷与登录态保留，打开时自动唤醒
   provision?: ProvisionMeta; // only present when the container has not been created yet

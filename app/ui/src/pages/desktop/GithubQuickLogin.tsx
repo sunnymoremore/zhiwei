@@ -29,8 +29,26 @@ export function __clearProbeCacheForTests() {
   probeCache.clear();
 }
 
-export function GithubQuickLogin({ id, toast }: { id: string; toast: Toast }) {
-  const [open, setOpen] = useState(false);
+export function GithubQuickLogin({
+  id,
+  toast,
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  id: string;
+  toast: Toast;
+  /** 受控模式：由宿主把一键登录纳入统一浮层互斥（文件 / 剪贴板 / 设置 / 一键登录同时只开一个） */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [innerOpen, setInnerOpen] = useState(false);
+  const open = controlledOpen ?? innerOpen;
+  // 受控时开关完全交给宿主，避免与其他浮层同时展开互相遮挡；单测/独立挂载时退回内部 state。
+  const setOpen = (next: boolean | ((v: boolean) => boolean)) => {
+    const val = typeof next === 'function' ? next(open) : next;
+    if (controlledOpen === undefined) setInnerOpen(val);
+    onOpenChange?.(val);
+  };
   const [accounts, setAccounts] = useState<GithubPublicAccount[] | null>(null);
   const [aid, setAid] = useState('');
   const [busyAid, setBusyAid] = useState('');

@@ -103,7 +103,14 @@ export function InstanceAdminCard({
   const menuItems: RowMenuItem[] = [
     { group: '运维' },
     ...(!offline && profile.needsInstall
-      ? [{ label: installed ? profile.updateLabel : '下载安装', onClick: () => onTrigger(inst, installed ? 'update' : 'install') }]
+      ? [{
+          label: installed ? profile.updateLabel : '下载安装',
+          title: inst.appUpdate?.available
+            ? `官方发布新版本 ${inst.appUpdate.latest}（当前 ${inst.appUpdate.current}），点此下载更新，登录态与数据保留`
+            : undefined,
+          onClick: () => onTrigger(inst, installed ? 'update' : 'install'),
+          badge: inst.appUpdate?.available ? <span className="tag tag-warn">有新版本</span> : undefined,
+        }]
       : []),
     {
       label: '升级应用',
@@ -199,6 +206,14 @@ export function InstanceAdminCard({
             {outdated && !acting && (
               <span className="tag tag-warn" title="该应用的镜像落后于最新版，可在应用页「指定版本升级」更新">
                 可升级
+              </span>
+            )}
+            {inst.appUpdate?.available && !acting && (
+              <span
+                className="tag tag-warn"
+                title={`${inst.appUpdate.note || `应用本体官方有新版本：${inst.appUpdate.current} → ${inst.appUpdate.latest}`}；在菜单「${profile.updateLabel}」下载更新`}
+              >
+                应用有新版本
               </span>
             )}
             {!createFailed && (
