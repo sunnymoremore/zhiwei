@@ -334,6 +334,41 @@ async fn create_bind_volume(volume_name: &str, root: &str) -> Result<(), String>
     Ok(())
 }
 
+/// 数据目录迁移的复制脚本（在应用镜像内以 root 运行，`src` 为原卷只读挂载，`dst` 为数据根下的目标目录）。
+///
+/// 为什么不能只 `cp -a`：fnOS 的 /vol3（ext4 + trimacl）上容器内 `cp -a` 复制到宿主目录后
+/// 权限位并不保留，会退化成目标目录权限（实测 600 变 755，私有数据库/凭据在宿主上全局可读）。
+/// 因此在复制之后按源路径逐项 `chmod --reference` 回填，并在换卷前逐项校验条目数与权限位；
+/// 任何不一致都以非零码退出，此时原卷尚未删除，可安全重试。
+pub(crate) fn migration_helper_script(src: &str, dst: &str) -> String {
+    const TEMPLATE: &str = r#"set -eu
+SRC="__SRC__"
+DST="__DST__"
+mkdir -p "$DST"
+chmod --reference="$SRC" "$DST" || { echo "chmod failed: root dir"; exit 8; }
+cp -a "$SRC/." "$DST/"
+find "$SRC" -mindepth 1 ! -type l | while IFS= read -r s; do
+  r=${s#"$SRC"}
+  chmod --reference="$s" "$DST$r" || { echo "chmod failed: $r"; exit 8; }
+done
+a=$(find "$SRC" | wc -l)
+b=$(find "$DST" | wc -l)
+if [ "$a" -le 0 ] || [ "$a" != "$b" ]; then
+  echo "entry count mismatch: src=$a dst=$b"; exit 9
+fi
+find "$SRC" -mindepth 1 ! -type l | while IFS= read -r s; do
+  r=${s#"$SRC"}
+  m1=$(stat -c %a "$s")
+  m2=$(stat -c %a "$DST$r" 2>/dev/null || echo missing)
+  if [ "$m1" != "$m2" ]; then
+    echo "mode mismatch: $r src=$m1 dst=$m2"; exit 8
+  fi
+done
+echo "migrated entries: $a"
+"#;
+    TEMPLATE.replace("__SRC__", src).replace("__DST__", dst)
+}
+
 /// 把既有应用数据从「Docker 默认命名卷」迁到 ZW_DATA_ROOT 宿主目录（1.3.2 新增；
 /// 供 1.3.1 前创建的应用在填入 ZW_DATA_ROOT 后迁移）。
 ///
@@ -401,12 +436,9 @@ pub async fn migrate_instance_volume(inst: &AppRecord, image: &str) -> Result<()
         Err(format!("{stage}失败（原卷未受影响，可重试）：{e}"))
     }
 
-    // 2) 复制原卷内容到数据根目录 + 条目数校验（原卷全程不动，中断可安全重试）
-    let script = format!(
-        "set -e; mkdir -p /zhiwei-root/{v} && cp -a /src/. /zhiwei-root/{v}/ && a=$(find /src | wc -l) && b=$(find /zhiwei-root/{v} | wc -l) && echo \"migrated entries: $a\" && [ \"$a\" -gt 0 ] && [ \"$a\" = \"$b\" ] || {{ echo \"entry count mismatch: src=$a dst=$b\"; exit 9; }}",
-        v = vol
-    );
-    journal::append_instance(&inst.id, "数据目录迁移：复制数据（原卷不动；条目数校验通过才继续）…");
+    // 2) 复制原卷内容到数据根目录 + 条目数/权限位校验（原卷全程不动，中断可安全重试）
+    let script = migration_helper_script("/src", &format!("/zhiwei-root/{vol}"));
+    journal::append_instance(&inst.id, "数据目录迁移：复制数据（原卷不动；条目数与权限位校验通过才继续）…");
     if let Err(e) = run_helper_with_binds(&root, image, &script, false, &[format!("{vol}:/src:ro")]).await {
         return resume_on_fail(inst, was_running, "数据复制", e).await;
     }
@@ -570,5 +602,56 @@ mod tests {
         // 结尾多余斜杠归一；全斜杠清空后为 None
         assert_eq!(parse_data_root("/vol2///").as_deref(), Some("/vol2"));
         assert_eq!(parse_data_root("///"), None);
+    }
+
+    #[test]
+    fn migration_script_substitutes_paths_and_checks_modes() {
+        let s = migration_helper_script("/src", "/zhiwei-root/zhiwei-data-abc123");
+        assert!(!s.contains("__SRC__") && !s.contains("__DST__"));
+        assert!(s.contains("SRC=\"/src\""));
+        assert!(s.contains("DST=\"/zhiwei-root/zhiwei-data-abc123\""));
+        // fnOS 丢失权限位的修复：复制后按源路径回填，并在换卷前逐项校验
+        assert!(s.contains("chmod --reference=\"$s\" \"$DST$r\""));
+        assert!(s.contains("mode mismatch"));
+        assert!(s.contains("entry count mismatch"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn migration_script_preserves_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("zw-mig-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        let dst = base.join("dst");
+        std::fs::create_dir_all(src.join("d700")).unwrap();
+        std::fs::create_dir_all(src.join("nested/deep")).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        let write_mode = |p: &std::path::Path, mode: u32| {
+            std::fs::write(p, b"x").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        write_mode(&src.join("f600"), 0o600);
+        write_mode(&src.join("f640"), 0o640);
+        write_mode(&src.join("f644"), 0o644);
+        write_mode(&src.join("f755"), 0o755);
+        write_mode(&src.join("d700/inner"), 0o600);
+        write_mode(&src.join("nested/deep/file"), 0o640);
+        std::fs::set_permissions(src.join("d700"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink("f600", src.join("link")).unwrap();
+
+        let script = migration_helper_script(src.to_str().unwrap(), dst.to_str().unwrap());
+        let out = std::process::Command::new("sh").arg("-c").arg(&script).output().unwrap();
+        assert!(out.status.success(), "script failed: {}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dst.join("f600")), 0o600);
+        assert_eq!(mode(&dst.join("f640")), 0o640);
+        assert_eq!(mode(&dst.join("f644")), 0o644);
+        assert_eq!(mode(&dst.join("f755")), 0o755);
+        assert_eq!(mode(&dst.join("d700")), 0o700);
+        assert_eq!(mode(&dst.join("d700/inner")), 0o600);
+        assert_eq!(mode(&dst.join("nested/deep/file")), 0o640);
+        assert_eq!(std::fs::read_link(dst.join("link")).unwrap().to_str(), Some("f600"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
