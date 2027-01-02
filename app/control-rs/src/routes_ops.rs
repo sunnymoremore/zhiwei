@@ -292,6 +292,8 @@ fn panel_flags(s: &AppState) -> Value {
         "idleSleepEnabled": idle.enabled,
         "idleSleepMinutes": idle.idle_minutes,
         "idleSleepExcludeIds": idle.exclude_ids,
+        "idleSleepAt": idle.sleep_at,
+        "idleWakeAt": idle.wake_at,
     })
 }
 
@@ -310,7 +312,11 @@ pub async fn panel_config_set(
     let idle_enabled = body.get("idleSleepEnabled").and_then(|v| v.as_bool());
     let idle_minutes = body.get("idleSleepMinutes").and_then(|v| v.as_u64());
     let idle_exclude = body.get("idleSleepExcludeIds").and_then(|v| v.as_array());
-    if audio.is_some() || idle_enabled.is_some() || idle_minutes.is_some() || idle_exclude.is_some() {
+    let idle_sleep_at = body.get("idleSleepAt").map(|v| v.as_str().and_then(crate::idle_sleep::parse_hhmm));
+    let idle_wake_at = body.get("idleWakeAt").map(|v| v.as_str().and_then(crate::idle_sleep::parse_hhmm));
+    if audio.is_some() || idle_enabled.is_some() || idle_minutes.is_some() || idle_exclude.is_some()
+        || idle_sleep_at.is_some() || idle_wake_at.is_some()
+    {
         s.ai_settings.mutate_settings(|settings| {
             let cur = settings.as_object_mut().unwrap().entry("panelConfig").or_insert_with(|| json!({}));
             if let Some(o) = cur.as_object_mut() {
@@ -328,10 +334,22 @@ pub async fn panel_config_set(
                     let ids: Vec<String> = v.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();
                     o.insert("idleSleepExcludeIds".into(), json!(ids));
                 }
+                if let Some(v) = idle_sleep_at.as_ref() {
+                    o.insert("idleSleepAt".into(), json!(v));
+                }
+                if let Some(v) = idle_wake_at.as_ref() {
+                    o.insert("idleWakeAt".into(), json!(v));
+                }
             }
         })?;
         if let Some(v) = idle_enabled {
             crate::journal::append_panel("INFO", &format!("面板功能开关更新：idleSleepEnabled={v}"));
+        }
+        if idle_sleep_at.is_some() || idle_wake_at.is_some() {
+            crate::journal::append_panel(
+                "INFO",
+                &format!("休眠定时计划更新：休眠={:?} 唤醒={:?}", idle_sleep_at.clone().flatten(), idle_wake_at.clone().flatten()),
+            );
         }
     }
     Ok(Json(panel_flags(&s)))
@@ -346,6 +364,8 @@ pub async fn feature_flags_get(State(s): State<Arc<AppState>>, _admin: AdminUser
         "idleSleepEnabled": flags.get("idleSleepEnabled").cloned().unwrap_or_else(|| json!(false)),
         "idleSleepMinutes": flags.get("idleSleepMinutes").cloned().unwrap_or_else(|| json!(30)),
         "idleSleepExcludeIds": flags.get("idleSleepExcludeIds").cloned().unwrap_or_else(|| json!([])),
+        "idleSleepAt": flags.get("idleSleepAt").cloned().unwrap_or(Value::Null),
+        "idleWakeAt": flags.get("idleWakeAt").cloned().unwrap_or(Value::Null),
         "autoReply": s.ai_settings.auto_reply_enabled_get(),
         "unreadNotify": s.ai_settings.unread_notify_get(),
         "adaptivePoll": s.ai_settings.adaptive_poll_get(),

@@ -12,17 +12,35 @@ export function Sidebar({ collapsed, onToggleCollapsed }: { collapsed: boolean; 
   const { user, logout } = useAuth();
   const { confirm } = useUI();
   const { instances } = useInstances();
-  // 侧栏显示在线与休眠应用（停用不列出）；点休眠应用即进入并自动唤醒
-  const visibleInstances = instances.filter((i) => {
-    const cls = appStatusOf(i).cls;
-    return cls === 'st-on' || cls === 'st-sleep';
-  });
+  // 侧栏分「在线 / 休眠中」两组显示（停用不列出）；点休眠应用即进入并自动唤醒
+  const onlineInstances = instances.filter((i) => appStatusOf(i).cls === 'st-on');
+  const sleepingInstances = instances.filter((i) => appStatusOf(i).cls === 'st-sleep');
   const nav = useNavigate();
   const loc = useLocation();
   const isAdmin = user?.role === 'admin';
   const isViewer = user?.role === 'viewer';
   const go = (p: string) => nav(p);
   const openInst = (id: string) => (isViewer ? window.open(api.memberLogsUrl(id), '_blank', 'noopener,noreferrer') : go(`/i/${id}`));
+  const renderInst = (inst: (typeof instances)[number]) => {
+    const on = loc.pathname === `/i/${inst.id}`;
+    const st = appStatusOf(inst);
+    return (
+      <button
+        type="button"
+        key={inst.id}
+        className={'sb-item sb-inst' + (on ? ' on' : '')}
+        onClick={() => openInst(inst.id)}
+        title={`${inst.name} · ${st.text}${st.cls === 'st-sleep' && !isViewer ? '（点击进入唤醒）' : ''}${isViewer ? '（只读，点击查看日志）' : ''}`}
+      >
+        <span className="sb-avatar">
+          <InstanceIcon icon={inst.icon} appType={inst.kind} size={34} radius={10} />
+          <span className={'sb-dot ' + st.cls} />
+        </span>
+        <span className="sb-label">{inst.name}</span>
+        <span className="sr-only">{st.text}</span>
+      </button>
+    );
+  };
 
   // Show a red dot on the "system admin" entry when a new version exists (system admins only, since upgrading the panel requires them on the host).
   // Depends on loc.pathname: re-check once per navigation (cached server-side, negligible cost) so the dot appears promptly after the first check on a fresh start.
@@ -52,29 +70,21 @@ export function Sidebar({ collapsed, onToggleCollapsed }: { collapsed: boolean; 
       </nav>
 
       <div className="sb-list">
-        {visibleInstances.length === 0 && (
+        {onlineInstances.length === 0 && sleepingInstances.length === 0 && (
           <div className="sb-empty">{instances.length === 0 ? '暂无可用应用' : '暂无在线或休眠应用'}</div>
         )}
-        {visibleInstances.map((inst) => {
-          const on = loc.pathname === `/i/${inst.id}`;
-          const st = appStatusOf(inst);
-          return (
-            <button
-              type="button"
-              key={inst.id}
-              className={'sb-item sb-inst' + (on ? ' on' : '')}
-              onClick={() => openInst(inst.id)}
-              title={`${inst.name} · ${st.text}${st.cls === 'st-sleep' && !isViewer ? '（点击进入唤醒）' : ''}${isViewer ? '（只读，点击查看日志）' : ''}`}
-            >
-              <span className="sb-avatar">
-                <InstanceIcon icon={inst.icon} appType={inst.kind} size={34} radius={10} />
-                <span className={'sb-dot ' + st.cls} />
-              </span>
-              <span className="sb-label">{inst.name}</span>
-              <span className="sr-only">{st.text}</span>
-            </button>
-          );
-        })}
+        {onlineInstances.length > 0 && (
+          <>
+            <div className="sb-group-label">在线</div>
+            {onlineInstances.map(renderInst)}
+          </>
+        )}
+        {sleepingInstances.length > 0 && (
+          <>
+            <div className="sb-group-label sb-group-sleep">休眠中</div>
+            {sleepingInstances.map(renderInst)}
+          </>
+        )}
       </div>
 
       <div className="sb-footer">

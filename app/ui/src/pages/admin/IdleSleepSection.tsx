@@ -22,6 +22,8 @@ export function IdleSleepSection() {
   const [on, setOn] = useState(false);
   const [minutes, setMinutes] = useState(30);
   const [exclude, setExclude] = useState<string[]>([]);
+  const [sleepAt, setSleepAt] = useState('');
+  const [wakeAt, setWakeAt] = useState('');
   const [apps, setApps] = useState<AppWithStatus[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -31,6 +33,8 @@ export function IdleSleepSection() {
         setOn(!!c.idleSleepEnabled);
         setMinutes(Number(c.idleSleepMinutes) || 30);
         setExclude(Array.isArray(c.idleSleepExcludeIds) ? c.idleSleepExcludeIds : []);
+        setSleepAt(c.idleSleepAt || '');
+        setWakeAt(c.idleWakeAt || '');
       })
       .catch(() => {});
     api.listApps()
@@ -38,17 +42,29 @@ export function IdleSleepSection() {
       .catch(() => {});
   }, []);
 
+  const scheduleSummary = [sleepAt ? `每天 ${sleepAt} 休眠` : '', wakeAt ? `每天 ${wakeAt} 唤醒` : '']
+    .filter(Boolean)
+    .join(' · ');
+
   const save = async (overrideOn?: boolean) => {
+    if (sleepAt && wakeAt && sleepAt === wakeAt) {
+      toast('定时休眠与定时唤醒的时刻不能相同', 'error');
+      return;
+    }
     setBusy(true);
     try {
       const r = await api.panelConfigSave({
         idleSleepEnabled: overrideOn ?? on,
         idleSleepMinutes: Math.min(1440, Math.max(1, Math.floor(Number(minutes) || 30))),
         idleSleepExcludeIds: exclude,
+        idleSleepAt: sleepAt || null,
+        idleWakeAt: wakeAt || null,
       });
       setOn(!!r.idleSleepEnabled);
       setMinutes(Number(r.idleSleepMinutes) || 30);
       setExclude(Array.isArray(r.idleSleepExcludeIds) ? r.idleSleepExcludeIds : []);
+      setSleepAt(r.idleSleepAt || '');
+      setWakeAt(r.idleWakeAt || '');
       toast(r.idleSleepEnabled ? '空闲自动休眠已开启' : '空闲自动休眠已关闭', 'ok');
     } catch (e: any) {
       toast(e?.message || '保存失败', 'error');
@@ -70,8 +86,8 @@ export function IdleSleepSection() {
             <span className={'idle-cfg-badge' + (on ? ' is-on' : '')}>{on ? '已开启' : '已关闭'}</span>
           </div>
           <div className="idle-cfg-summary">
-            {on
-              ? `无人观看 ${minutes} 分钟后自动释放内存/CPU，再次打开自动唤醒（免扫码）${exclude.length ? ` · ${exclude.length} 个应用永不休眠` : ''}`
+            {on || scheduleSummary
+              ? `无人观看 ${minutes} 分钟后自动释放内存/CPU，再次打开自动唤醒（免扫码）${exclude.length ? ` · ${exclude.length} 个应用永不休眠` : ''}${scheduleSummary ? ` · ${scheduleSummary}` : ''}`
               : '按需让长时间无人使用的应用休眠以节省资源，数据卷与登录态均保留'}
           </div>
         </div>
@@ -131,6 +147,53 @@ export function IdleSleepSection() {
               <button type="button" className="btn btn-primary s-btn" disabled={busy} onClick={() => void save()}>
                 {busy ? '保存中…' : '保存'}
               </button>
+            </div>
+          </div>
+
+          <div className="idle-cfg-row">
+            <div className="idle-cfg-label">
+              <b>每日定时计划</b>
+              <span>按面板本地时间每天执行；留空表示不启用，与空闲休眠相互独立</span>
+            </div>
+            <div className="idle-sched">
+              <label className="idle-sched-item">
+                <span>定时休眠</span>
+                <input
+                  type="time"
+                  className="input idle-time"
+                  aria-label="每日定时休眠时刻"
+                  value={sleepAt}
+                  disabled={busy}
+                  onChange={(e) => setSleepAt(e.target.value)}
+                />
+                {sleepAt && (
+                  <button type="button" className="idle-sched-clear" disabled={busy} onClick={() => setSleepAt('')} title="清除定时休眠">
+                    ×
+                  </button>
+                )}
+              </label>
+              <label className="idle-sched-item">
+                <span>定时唤醒</span>
+                <input
+                  type="time"
+                  className="input idle-time"
+                  aria-label="每日定时唤醒时刻"
+                  value={wakeAt}
+                  disabled={busy}
+                  onChange={(e) => setWakeAt(e.target.value)}
+                />
+                {wakeAt && (
+                  <button type="button" className="idle-sched-clear" disabled={busy} onClick={() => setWakeAt('')} title="清除定时唤醒">
+                    ×
+                  </button>
+                )}
+              </label>
+              <button type="button" className="btn btn-primary s-btn" disabled={busy} onClick={() => void save()}>
+                {busy ? '保存中…' : '保存计划'}
+              </button>
+            </div>
+            <div className="idle-sched-note">
+              到点时正在观看的应用会跳过休眠；定时唤醒仅恢复此前休眠的应用，不会启动手动停用的应用。
             </div>
           </div>
 

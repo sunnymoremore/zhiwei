@@ -14,17 +14,19 @@ import { filterAppInstances, type HomeStatFilter } from './appFilter';
 export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => void; onChangePassword: () => void }) {
   const { user } = useAuth();
   const { instances, loaded } = useInstances();
-  // v1.3.0 反馈：主页筛选由顶部状态统计栏目点击驱动（应用=全部 / 在线 / 离线-其它），不再提供下拉框；
-  // 再点一次当前统计取消筛选。侧栏应用列表固定只显示在线应用。
+  // 主页筛选由顶部状态统计栏目点击驱动（应用=全部 / 在线 / 休眠），再点一次取消筛选。
+  // 1.4.0：停用（st-off）不列出；休眠（st-sleep）与在线应用分为独立区块，休眠卡支持快速唤醒。
   const [statFilter, setStatFilter] = useState<HomeStatFilter>('all');
-  // 1.4.0：主页不列出「已停用」（st-off）的应用；休眠（st-sleep）单列并支持快速唤醒。
   const activeInstances = instances.filter((i) => appStatusOf(i).cls !== 'st-off');
   const hiddenStopped = instances.length - activeInstances.length;
-  const visibleInstances = filterAppInstances(activeInstances, statFilter);
+  const sleeping = activeInstances.filter((i) => appStatusOf(i).cls === 'st-sleep');
+  const mainApps = activeInstances.filter((i) => appStatusOf(i).cls !== 'st-sleep');
+  const visibleMain = filterAppInstances(mainApps, statFilter);
+  const visibleSleeping = statFilter === 'on' ? [] : sleeping;
   const nav = useNavigate();
   const isAdmin = user?.role === 'admin';
   const isViewer = user?.role === 'viewer';
-  const online = activeInstances.filter((i) => appStatusOf(i).cls === 'st-on').length;
+  const online = mainApps.filter((i) => appStatusOf(i).cls === 'st-on').length;
   const toggleStat = (mode: HomeStatFilter) => setStatFilter((m) => (m === mode ? 'all' : mode));
 
   return (
@@ -67,13 +69,13 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
             </button>
             <button
               type="button"
-              className={'stat-cell' + (statFilter === 'off' ? ' on' : '')}
-              aria-pressed={statFilter === 'off'}
-              title="只显示休眠 / 其它状态应用"
-              onClick={() => toggleStat('off')}
+              className={'stat-cell' + (statFilter === 'sleep' ? ' on' : '')}
+              aria-pressed={statFilter === 'sleep'}
+              title="只显示休眠中的应用"
+              onClick={() => toggleStat('sleep')}
             >
-              <span className="stat-num">{activeInstances.length - online}</span>
-              <span className="stat-label">休眠 / 其它</span>
+              <span className="stat-num stat-num-sleep">{sleeping.length}</span>
+              <span className="stat-label">休眠</span>
             </button>
           </div>
         )}
@@ -81,7 +83,9 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
         <p className="sheet-sub">
           {loaded
             ? activeInstances.length
-              ? '点一个应用进入；休眠的应用可直接唤醒。'
+              ? sleeping.length
+                ? '点一个应用进入；休眠的应用单独列在下方，可直接快速唤醒。'
+                : '点一个应用进入。'
               : hiddenStopped > 0
                 ? '当前没有可用应用（已停用的应用未列出）。'
                 : '还没有可用的应用。'
@@ -100,31 +104,6 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
             <span className="btn warn-cta">立即修改</span>
           </button>
         )}
-
-        <div className="section-row">
-          <h2 className="section-title">
-            我的应用
-            {statFilter !== 'all' && (
-              <button type="button" className="btn-text" onClick={() => setStatFilter('all')}>
-                （已按{statFilter === 'on' ? '在线' : '休眠 / 其它'}筛选，取消）
-              </button>
-            )}
-          </h2>
-          <span className="section-row-actions">
-            {isAdmin && (
-              <>
-                <button type="button" className="btn-text btn-text-icon" onClick={() => nav('/admin?create=app')}>
-                  <IcPlus size={16} />
-                  新建应用
-                </button>
-                <button type="button" className="btn-text btn-text-icon" onClick={() => nav('/admin')}>
-                  系统管理
-                  <IcChevronRight size={16} />
-                </button>
-              </>
-            )}
-          </span>
-        </div>
 
         {loaded && activeInstances.length === 0 ? (
           <div className="empty-state">
@@ -145,17 +124,73 @@ export function HomeView({ onOpenMenu, onChangePassword }: { onOpenMenu: () => v
               </button>
             )}
           </div>
-        ) : loaded && visibleInstances.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-title">当前筛选下没有应用</div>
-            <div className="empty-sub">点击上方状态统计（应用 / 在线 / 休眠-其它）可切换或取消筛选。</div>
-          </div>
         ) : (
-          <div className="inst-grid" role="group" aria-label="我的应用">
-            {visibleInstances.map((inst) => (
-              <HomeEntry key={inst.id} inst={inst} isAdmin={isAdmin} isViewer={isViewer} />
-            ))}
-          </div>
+          <>
+            {visibleMain.length > 0 && (
+              <>
+                <div className="section-row">
+                  <h2 className="section-title">
+                    我的应用
+                    {statFilter !== 'all' && (
+                      <button type="button" className="btn-text" onClick={() => setStatFilter('all')}>
+                        （已按{statFilter === 'on' ? '在线' : '休眠'}筛选，取消）
+                      </button>
+                    )}
+                  </h2>
+                  <span className="section-row-actions">
+                    {isAdmin && (
+                      <>
+                        <button type="button" className="btn-text btn-text-icon" onClick={() => nav('/admin?create=app')}>
+                          <IcPlus size={16} />
+                          新建应用
+                        </button>
+                        <button type="button" className="btn-text btn-text-icon" onClick={() => nav('/admin')}>
+                          系统管理
+                          <IcChevronRight size={16} />
+                        </button>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="inst-grid" role="group" aria-label="我的应用">
+                  {visibleMain.map((inst) => (
+                    <HomeEntry key={inst.id} inst={inst} isAdmin={isAdmin} isViewer={isViewer} />
+                  ))}
+                </div>
+              </>
+            )}
+
+            {visibleSleeping.length > 0 && (
+              <div className="sleep-zone">
+                <div className="section-row">
+                  <h2 className="section-title sleep-zone-title">
+                    <span className="sleep-zone-moon tag-sleep" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z" />
+                      </svg>
+                    </span>
+                    休眠中
+                    <span className="sleep-zone-count tag-sleep">{visibleSleeping.length}</span>
+                  </h2>
+                  <span className="section-row-actions">
+                    <span className="sleep-zone-note">内存已释放 · 点「快速唤醒」免扫码恢复</span>
+                  </span>
+                </div>
+                <div className="inst-grid" role="group" aria-label="休眠中的应用">
+                  {visibleSleeping.map((inst) => (
+                    <HomeEntry key={inst.id} inst={inst} isAdmin={isAdmin} isViewer={isViewer} />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {loaded && visibleMain.length === 0 && visibleSleeping.length === 0 && (
+              <div className="empty-state">
+                <div className="empty-title">{statFilter === 'sleep' ? '当前没有休眠的应用' : '当前没有在线的应用'}</div>
+                <div className="empty-sub">点击上方状态统计（应用 / 在线 / 休眠）可切换或取消筛选。</div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

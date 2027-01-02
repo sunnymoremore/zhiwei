@@ -558,27 +558,33 @@ const aiApi = {
   sharedConfig: () => sendRequest<SharedConfig>('/api/admin/shared-config'),
   sharedConfigSave: (patch: { dir: string; isolation: 'global' | 'user'; ro: boolean }) =>
     sendRequest<SharedConfig>('/api/admin/shared-config', { method: 'POST', body: JSON.stringify(patch) }),
-  // 面板功能开关（登录可读 / 管理员可写）：音频桥、空闲自动休眠
+  // 面板功能开关（登录可读 / 管理员可写）：音频桥、空闲自动休眠与定时计划
   panelConfig: () =>
     sendRequest<{
       audioBridgeEnabled: boolean;
       idleSleepEnabled: boolean;
       idleSleepMinutes: number;
       idleSleepExcludeIds: string[];
+      idleSleepAt: string | null;
+      idleWakeAt: string | null;
     }>('/api/public/panel-config'),
   panelConfigSave: (patch: {
     audioBridgeEnabled?: boolean;
     idleSleepEnabled?: boolean;
     idleSleepMinutes?: number;
     idleSleepExcludeIds?: string[];
+    idleSleepAt?: string | null;
+    idleWakeAt?: string | null;
   }) =>
     sendRequest<{
       audioBridgeEnabled: boolean;
       idleSleepEnabled: boolean;
       idleSleepMinutes: number;
       idleSleepExcludeIds: string[];
+      idleSleepAt: string | null;
+      idleWakeAt: string | null;
     }>('/api/admin/panel-config', { method: 'POST', body: JSON.stringify(patch) }),
-  // 唤醒空闲休眠的应用（原地启动，数据卷与登录态保留）
+  // 唤醒休眠的应用（原地启动，数据卷与登录态保留）
   wakeApp: (id: string) =>
     sendRequest<{ ok: boolean; woke: boolean; sleeping: boolean }>(`/api/apps/${id}/wake`, { method: 'POST' }),
   // 全局功能开关聚合（系统管理 →「权限」）
@@ -588,6 +594,8 @@ const aiApi = {
       idleSleepEnabled: boolean;
       idleSleepMinutes: number;
       idleSleepExcludeIds: string[];
+      idleSleepAt: string | null;
+      idleWakeAt: string | null;
       autoReply: { enabled: boolean; byEnv: boolean };
       unreadNotify: { enabled: boolean; pollSec: number; byEnv: boolean };
       adaptivePoll: { enabled: boolean };
