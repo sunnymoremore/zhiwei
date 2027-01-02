@@ -384,6 +384,12 @@ async fn tick_scheduled(s: &AppState, cfg: &IdleSleepConfig) {
     }
 }
 
+/// 应用是否应处于「空闲计时」状态：容器必须正在运行（已休眠/已停止时挂钟不计入空闲）、
+/// 策略允许空闲休眠、且不在创建安装中或有人观看。纯函数便于单测。
+pub fn should_track_idle(running: bool, idle_enabled: bool, busy: bool) -> bool {
+    running && idle_enabled && !busy
+}
+
 /// 单轮调度：定时唤醒/休眠 + 空闲休眠。
 /// 空闲部分按每应用有效策略判定（应用级优先、全局回落），无 viewer 且连续空闲达阈值 → stop；
 /// 同时负责清理「已被手动启动」的休眠标记，以及无策略应用复位计时。
@@ -399,14 +405,21 @@ pub async fn tick(s: &AppState, cfg: &IdleSleepConfig) {
     let provisioning = s.provisioning.lock().await.clone();
     for inst in apps {
         let policy = effective_policy(&inst, cfg);
-        // 若此前休眠、现在容器已在运行（例如管理员手动启动），清掉休眠标记恢复常态。
-        if sleeping().lock().unwrap().sleeping.contains_key(&inst.id)
-            && crate::docker_shared::instance_runtime(&inst.container_name).await == "running"
-        {
-            let mut f = sleeping().lock().unwrap();
-            clear_sleeping_locked(&mut f, &inst.id, true);
+        let running = crate::docker_shared::instance_runtime(&inst.container_name).await == "running";
+        // 若此前休眠、现在容器已在运行（管理员手动启动 / 外部 docker start，未经面板唤醒）：
+        // 清掉休眠标记恢复常态，并**把空闲计时清零**——否则会拿着休眠前（或休眠期间累计）的
+        // 空闲时间，在外部拉起后下一轮 tick（60s 内）立刻又把它休眠回去。
+        if running && sleeping().lock().unwrap().sleeping.contains_key(&inst.id) {
+            {
+                let mut f = sleeping().lock().unwrap();
+                clear_sleeping_locked(&mut f, &inst.id, true);
+            }
+            idle_since().lock().unwrap().remove(&inst.id);
         }
-        if !policy.idle_enabled || provisioning.contains_key(&inst.id) || crate::remote_viewers::has_viewer(&inst.id) {
+        let busy = provisioning.contains_key(&inst.id) || crate::remote_viewers::has_viewer(&inst.id);
+        // 容器未运行（已休眠/已停止）时不累计空闲时间：休眠期间挂钟照走，若继续计时，
+        // 容器只要被外部拉起就会立刻满足「连续空闲达阈值」再次被休眠。
+        if !should_track_idle(running, policy.idle_enabled, busy) {
             idle_since().lock().unwrap().remove(&inst.id);
             continue;
         }
@@ -493,6 +506,17 @@ mod tests {
         assert_eq!(parse_hhmm(" 08:0 ").as_deref(), None);
         assert_eq!(parse_hhmm("8:00").as_deref(), Some("08:00"));
         assert_eq!(parse_hhmm(" 08:05 ").as_deref(), Some("08:05"));
+    }
+
+    #[test]
+    fn idle_timer_only_tracks_while_running() {
+        // 正常：运行中、策略启用、无人观看 → 计时
+        assert!(should_track_idle(true, true, false));
+        // 已休眠/手动停止：不累计空闲时间（否则休眠期间挂钟照走，外部拉起即被判满 30 分钟又休眠回去）
+        assert!(!should_track_idle(false, true, false));
+        // 策略关闭 / 正在观看 / 安装中：不计时
+        assert!(!should_track_idle(true, false, false));
+        assert!(!should_track_idle(true, true, true));
     }
 
     #[test]

@@ -61,9 +61,9 @@ export function ChatBackupPanel({ instId, disabled }: { instId: string; disabled
   const doRestore = async (e: import('../../client').ChatBackupEntry) => {
     const ok = await confirm({
       title: '恢复到此备份？',
-      body: `将恢复到 ${fmtDate(e.createdAt)} 的${e.kind === 'full' ? '全量' : '增量'}备份${
+      body: `将恢复到 ${fmtDate(e.createdAt)} 的${kindName(e.kind)}备份${
         e.kind === 'inc' ? '（会从其全量基线依次回放增量）' : ''
-      }。当前聊天数据会被覆盖，不可撤销；恢复期间应用会停止后自动启动。`,
+      }。恢复前会先自动备份当前聊天数据（列表里会新增一条「恢复前」备份，可随时用它退回）；恢复期间应用会停止后自动启动。`,
       danger: true,
       confirmText: '覆盖恢复',
     });
@@ -100,6 +100,10 @@ export function ChatBackupPanel({ instId, disabled }: { instId: string; disabled
     }
   };
 
+  // guard = 恢复前自动保护备份（同样含全部文件，可当基线用）
+  const isBase = (k: string) => k === 'full' || k === 'guard';
+  const kindName = (k: string) => (k === 'full' ? '全量' : k === 'guard' ? '恢复前' : '增量');
+
   const entries = chain?.entries || [];
   const offline = disabled || !!busy;
 
@@ -129,7 +133,7 @@ export function ChatBackupPanel({ instId, disabled }: { instId: string; disabled
               <div className="entry-main">
                 <div className="entry-body">
                   <span className="entry-name mono">
-                    <span className={`chatbk-tag ${e.kind}`}>{e.kind === 'full' ? '全量' : '增量'}</span>
+                    <span className={`chatbk-tag ${e.kind}`}>{kindName(e.kind)}</span>
                     {fmtDate(e.createdAt)}
                   </span>
                   <div className="entry-meta">
@@ -139,8 +143,8 @@ export function ChatBackupPanel({ instId, disabled }: { instId: string; disabled
                 </div>
               </div>
               <div className="entry-state">
-                <span className={`tag ${e.kind === 'full' ? 'tag-busy' : 'tag-muted'}`}>
-                  {e.kind === 'full' ? '基线' : `基于 ${e.base?.slice(0, 13) || '—'}`}
+                <span className={`tag ${isBase(e.kind) ? 'tag-busy' : 'tag-muted'}`}>
+                  {isBase(e.kind) ? '基线' : `基于 ${e.base?.slice(0, 13) || '—'}`}
                 </span>
               </div>
               <div className="entry-act">

@@ -148,12 +148,13 @@ async fn freeze_app(container: &str, kind: &str) -> Result<(bool, Arc<dyn Fn() -
 
 // ---------- 枚举 / 快照 / 差异（对齐 enumerateFiles / snapshot / diffFiles） ----------
 async fn enumerate_files(container: &str, kind: &str) -> Result<Vec<FileRec>, String> {
-    let abs: Vec<String> = targets_for(kind).iter().map(|t| format!("/config/{t}")).collect();
-    let mut cmd: Vec<&str> = vec!["find"];
-    let mut abs_refs: Vec<&str> = abs.iter().map(|s| s.as_str()).collect();
-    cmd.append(&mut abs_refs);
-    cmd.extend_from_slice(&["-type", "f", "-printf", "%p\\t%T@\\t%s\\n"]);
-    let out = exec_capture(container, &cmd, "root").await?;
+    let mut sh = String::from("find");
+    for t in targets_for(kind) {
+        sh.push_str(&format!(" /config/{t}"));
+    }
+    // 目标目录缺失（例如恢复到早期备份后某个目录还不存在）不应让整个枚举失败
+    sh.push_str(" -type f -printf '%p\\t%T@\\t%s\\n' 2>/dev/null; true");
+    let out = exec_capture(container, &["sh", "-c", &sh], "root").await?;
     let mut recs: Vec<FileRec> = Vec::new();
     for line in out.split('\n') {
         if line.is_empty() {
@@ -304,8 +305,34 @@ fn parse_keep() -> u64 {
         .unwrap_or(0)
 }
 
+/// 保留策略要丢弃的旧条目数：以最后一个「全量或保护备份（guard）」为当前轮基线，
+/// 其之前再多留 keep 条历史。纯函数便于单测。
+fn retention_drop_count(entries: &[BackupEntry], keep: u64) -> usize {
+    let last_full = entries.iter().rposition(|e| e.kind == "full" || e.kind == "guard");
+    last_full.map(|lf| lf.saturating_sub(keep as usize)).unwrap_or(0)
+}
+
+/// 恢复到第 idx 条时，向前找到的基线下标：full 与 guard（恢复前保护备份，同样含全部文件）都可作基线。
+fn restore_base_index(entries: &[BackupEntry], idx: usize) -> usize {
+    let mut b = idx;
+    while b > 0 && entries[b].kind != "full" && entries[b].kind != "guard" {
+        b -= 1;
+    }
+    b
+}
+
 // ---------- 备份主流程（对齐 runBackup） ----------
 pub async fn run_backup(inst: &AppRecord, kind: BackupKind, on_stage: &Arc<dyn Fn(&str) + Send + Sync>) -> Result<BackupResult, String> {
+    run_backup_kind(inst, kind, true, on_stage).await
+}
+
+/// 恢复前的自动保护备份：打包当前全部聊天文件，作为独立基线入链（kind = "guard"），
+/// 但**不触发保留策略**——保护备份绝不能顺手把用户正要恢复的那份旧基线删掉。
+pub async fn run_guard_backup(inst: &AppRecord, on_stage: &Arc<dyn Fn(&str) + Send + Sync>) -> Result<BackupResult, String> {
+    run_backup_kind(inst, "guard", false, on_stage).await
+}
+
+async fn run_backup_kind(inst: &AppRecord, kind: BackupKind, prune: bool, on_stage: &Arc<dyn Fn(&str) + Send + Sync>) -> Result<BackupResult, String> {
     let mut chain = read_chain(&inst.id);
     let last = chain.entries.last().cloned();
     if kind == "inc" && last.is_none() {
@@ -358,16 +385,16 @@ pub async fn run_backup(inst: &AppRecord, kind: BackupKind, on_stage: &Arc<dyn F
         journal::append_instance(&inst.id, &format!("聊天备份完成：{id}（{kind}，{} 文件，{:.1} MB）", entry.file_count, bytes as f64 / 1048576.0));
 
         // 保留策略：KEEP = 额外保留的旧轮次（默认 0 = 只留当前轮）。
-        // 绝不删最后一个全量基线及其增量——删基线会让后续增量无法恢复。
-        let keep = parse_keep();
-        let last_full = chain.entries.iter().rposition(|e| e.kind == "full");
-        let can_drop = last_full.map(|lf| lf.saturating_sub(keep as usize)).unwrap_or(0);
-        if can_drop > 0 {
-            let drop: Vec<BackupEntry> = chain.entries.drain(..can_drop).collect();
-            for e in &drop {
-                let _ = std::fs::remove_file(dir.join(&e.file));
+        // 绝不删最后一个全量基线（含恢复前保护备份 guard）及其增量——删基线会让后续增量无法恢复。
+        if prune {
+            let can_drop = retention_drop_count(&chain.entries, parse_keep());
+            if can_drop > 0 {
+                let drop: Vec<BackupEntry> = chain.entries.drain(..can_drop).collect();
+                for e in &drop {
+                    let _ = std::fs::remove_file(dir.join(&e.file));
+                }
+                write_chain(&inst.id, &chain);
             }
-            write_chain(&inst.id, &chain);
         }
         Ok(BackupResult { entry, skipped: false })
     })()
@@ -405,44 +432,160 @@ pub fn delete_backup(inst_id: &str, entry_id: &str) -> bool {
     true
 }
 
-// ---------- 恢复（对齐 restoreBackup）：从全量基线起按链序解包到 /config ----------
-pub async fn restore_backup(inst: &AppRecord, entry_id: &str, on_stage: &Arc<dyn Fn(&str) + Send + Sync>) -> Result<(), String> {
-    let chain = read_chain(&inst.id);
-    let idx = chain.entries.iter().position(|e| e.id == entry_id).ok_or_else(|| "备份记录不存在（面板可能清理过）".to_string())?;
-    let was_running = inspect_container(&inst.container_name).await.map(|s| s.state.as_ref().and_then(|st| st.running) == Some(true)).unwrap_or(false);
-    if was_running {
-        on_stage("停止应用");
-        crate::docker_lifecycle::stop_instance(inst).await.map_err(|e| format!("停止应用失败：{e}"))?;
-    }
-    let result = (|| async {
-        let mut base_idx = idx;
-        while base_idx > 0 && chain.entries[base_idx].kind != "full" {
-            base_idx -= 1;
+// ---------- 恢复：流式解包到 /config（不再整读内存）+ 恢复前自动备份 + 增删对齐备份点 ----------
+
+/// 把本地 tar.gz 以 stdin 流喂给容器内 `tar -xzf - -C /config`（root，`--numeric-owner` 保留属主）。
+/// 面板侧只用 256KB 缓冲，内存占用与备份体积无关；tar 退出码非 0 即失败。
+async fn extract_archive_streaming(container: &str, path: &std::path::Path) -> Result<(), String> {
+    use futures_util::StreamExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let d = docker();
+    let exec_opts = bollard::exec::CreateExecOptions::<String> {
+        cmd: Some(vec!["tar".into(), "-xzf".into(), "-".into(), "-C".into(), "/config".into(), "--numeric-owner".into()]),
+        attach_stdin: Some(true),
+        attach_stdout: Some(true),
+        attach_stderr: Some(true),
+        tty: Some(false),
+        user: Some("root".into()),
+        ..Default::default()
+    };
+    let exec = d.create_exec(container, exec_opts).await.map_err(|e| format!("创建恢复 exec 失败：{e}"))?;
+    let started = d
+        .start_exec(&exec.id, Some(bollard::exec::StartExecOptions { detach: false, tty: false, output_capacity: None }))
+        .await
+        .map_err(|e| format!("启动恢复 exec 失败：{e}"))?;
+    let (mut output, mut input) = match started {
+        bollard::exec::StartExecResults::Attached { output, input } => (output, input),
+        bollard::exec::StartExecResults::Detached => return Err("恢复 exec 未附加输入".into()),
+    };
+    // 必须并发排空输出：tar 的 stderr 写满管道会阻塞它继续读 stdin，写入端就会卡死
+    let drain = tokio::spawn(async move {
+        let mut err = String::new();
+        while let Some(chunk) = output.next().await {
+            if let Ok(bollard::container::LogOutput::StdErr { message }) = chunk {
+                if err.len() < 8192 {
+                    err.push_str(&String::from_utf8_lossy(&message));
+                }
+            }
         }
+        err
+    });
+    let mut file = tokio::fs::File::open(path).await.map_err(|e| format!("打开备份文件失败：{e}"))?;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut io_err: Option<String> = None;
+    loop {
+        match file.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Err(e) = input.write_all(&buf[..n]).await {
+                    io_err = Some(format!("写入恢复流失败：{e}"));
+                    break;
+                }
+            }
+            Err(e) => {
+                io_err = Some(format!("读取备份文件失败：{e}"));
+                break;
+            }
+        }
+    }
+    let _ = input.shutdown().await;
+    drop(input);
+    let stderr = drain.await.unwrap_or_default();
+    let info = d.inspect_exec(&exec.id).await.map_err(|e| format!("读取恢复退出码失败：{e}"))?;
+    let code = info.exit_code.unwrap_or(0);
+    if let Some(e) = io_err {
+        // 写端先失败通常是 tar 提前退出（空间不足/归档损坏），stderr 更有诊断价值
+        let detail = if stderr.trim().is_empty() {
+            e
+        } else {
+            format!("{e}（tar: {}）", stderr.trim().chars().take(300).collect::<String>())
+        };
+        return Err(detail);
+    }
+    if code != 0 {
+        let detail = if stderr.trim().is_empty() { "无错误输出".to_string() } else { stderr.trim().chars().take(300).collect() };
+        return Err(format!("解包失败（tar 退出码 {code}）：{detail}"));
+    }
+    Ok(())
+}
+
+/// 清理备份点之后新增的文件（例如此后新收到的文件、新的 WAL/SHM）：
+/// 恢复到某份备份 = 文件集合也回到该备份，避免残留文件与恢复出的聊天库不一致。
+async fn prune_extra_files(container: &str, kind: &str, keep: &HashMap<String, (i64, u64)>) -> Result<usize, String> {
+    let recs = enumerate_files(container, kind).await?;
+    let mut n = 0usize;
+    for r in recs {
+        if !keep.contains_key(&r.p) {
+            exec_capture(container, &["rm", "-f", "--", &format!("/config/{}", r.p)], "root").await?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+// ---------- 恢复（对齐 restoreBackup）：从全量/保护基线起按链序流式解包到 /config ----------
+pub async fn restore_backup(inst: &AppRecord, entry_id: &str, on_stage: &Arc<dyn Fn(&str) + Send + Sync>) -> Result<(), String> {
+    {
+        let chain0 = read_chain(&inst.id);
+        if !chain0.entries.iter().any(|e| e.id == entry_id) {
+            return Err("备份记录不存在（面板可能清理过）".into());
+        }
+    }
+    let was_running = inspect_container(&inst.container_name).await.map(|s| s.state.as_ref().and_then(|st| st.running) == Some(true)).unwrap_or(false);
+    if !was_running {
+        // 恢复前自动备份要 exec 进容器读数据：先临时拉起，恢复完成后仍停回原状态
+        on_stage("临时启动应用（恢复前自动备份需要）");
+        if let Err(e) = crate::docker_lifecycle::ensure_running(inst).await {
+            return Err(format!("临时启动应用失败（恢复前自动备份需要可 exec 的容器）：{e}"));
+        }
+    }
+    // 恢复前自动备份当前数据：保护失败即中止（此时数据一字未动）
+    on_stage("恢复前备份当前数据（自动）");
+    let guard = match run_guard_backup(inst, on_stage).await {
+        Ok(r) => r,
+        Err(e) => {
+            if !was_running {
+                let _ = crate::docker_lifecycle::stop_instance(inst).await;
+            }
+            journal::append_instance(&inst.id, &format!("聊天备份恢复中止：恢复前自动备份失败：{e}"));
+            return Err(format!("恢复前自动备份当前数据失败：{e}；已中止恢复，当前数据未改动"));
+        }
+    };
+    journal::append_instance(&inst.id, &format!("聊天备份恢复前已自动保护备份当前数据：{}", guard.entry.id));
+    // 走到这里应用一定是运行中的（原本运行，或为恢复前备份临时拉起）：解包前必须停掉，避免边写边被应用改动
+    on_stage("停止应用");
+    crate::docker_lifecycle::stop_instance(inst).await.map_err(|e| format!("停止应用失败：{e}"))?;
+    let result = (|| async {
+        let chain = read_chain(&inst.id);
+        let idx = chain.entries.iter().position(|e| e.id == entry_id).ok_or_else(|| "备份记录不存在（面板可能清理过）".to_string())?;
+        let mut base_idx = restore_base_index(&chain.entries, idx);
         let seq = &chain.entries[base_idx..=idx];
         for e in seq {
             let p = backup_file_path(&inst.id, &e.id).ok_or_else(|| format!("备份文件缺失：{}", e.id))?;
             on_stage(&format!("恢复 {}（{}）", e.id, e.kind));
-            let data = std::fs::read(&p).map_err(|err| format!("读取备份文件失败：{err}"))?;
-            // 本地 gzip 解压后流式写入容器根
-            use std::io::Read;
-            let mut decoder = flate2::read::GzDecoder::new(&data[..]);
-            let mut plain = Vec::new();
-            decoder.read_to_end(&mut plain).map_err(|err| format!("解压备份失败：{err}"))?;
-            let stream = futures_util::stream::iter(vec![Ok(bytes::Bytes::from(plain))]);
-            upload_tar_to(&inst.container_name, "/", stream).await.map_err(|e| format!("写入备份失败：{e}"))?;
+            extract_archive_streaming(&inst.container_name, &p).await.map_err(|err| format!("恢复 {} 失败：{err}", e.id))?;
             if e.kind == "inc" {
                 if let Some(removed) = &e.removed {
                     if !removed.is_empty() {
                         on_stage("清理已删除的文件");
                         for rel in removed {
-                            let _ = exec_capture(&inst.container_name, &["rm", "-f", &format!("/config/{rel}")], "root").await;
+                            let _ = exec_capture(&inst.container_name, &["rm", "-f", "--", &format!("/config/{rel}")], "root").await;
                         }
                     }
                 }
             }
         }
-        journal::append_instance(&inst.id, &format!("聊天备份恢复完成：恢复到 {entry_id}"));
+        // 文件集合对齐到该备份点：删掉备份之后新增的文件
+        on_stage("清理备份之后新增的文件");
+        let keep = &chain.entries[idx].map;
+        let pruned = match prune_extra_files(&inst.container_name, inst.kind(), keep).await {
+            Ok(n) => n,
+            Err(e) => {
+                journal::append_instance(&inst.id, &format!("聊天备份恢复：清理备份后新增文件出错（不影响已恢复数据）：{e}"));
+                0
+            }
+        };
+        journal::append_instance(&inst.id, &format!("聊天备份恢复完成：恢复到 {entry_id}（清理备份后新增文件 {pruned} 个）"));
         Ok(())
     })()
     .await;
@@ -517,6 +660,46 @@ mod tests {
         assert!(backup_defer_reason(12, 4.0, 8, "", "2").is_none());
         // 非法 token 忽略
         assert!(backup_defer_reason(3, 0.0, 8, "x,3", "0").is_none());
+    }
+
+    fn entry(id: &str, kind: &str) -> BackupEntry {
+        BackupEntry {
+            id: id.into(),
+            kind: kind.into(),
+            file: format!("{id}.tar.gz"),
+            created_at: 0,
+            bytes: 0,
+            file_count: 0,
+            map: HashMap::new(),
+            base: None,
+            removed: None,
+        }
+    }
+
+    #[test]
+    fn restore_base_index_treats_guard_as_base_and_walks_back_to_full() {
+        let es = vec![entry("full-1", "full"), entry("inc-2", "inc"), entry("guard-3", "guard"), entry("inc-4", "inc")];
+        assert_eq!(restore_base_index(&es, 0), 0);
+        assert_eq!(restore_base_index(&es, 1), 0); // inc 回到 full 基线
+        assert_eq!(restore_base_index(&es, 2), 2); // 保护备份本身就是完整基线，无需再叠旧链
+        assert_eq!(restore_base_index(&es, 3), 2); // guard 之后的 inc 以 guard 为基线
+        // 旧链上没有任何 full（异常链）：一步步退到 0，不越界
+        let es2 = vec![entry("inc-1", "inc"), entry("inc-2", "inc")];
+        assert_eq!(restore_base_index(&es2, 1), 0);
+    }
+
+    #[test]
+    fn retention_never_drops_last_guard_or_full_baseline() {
+        // KEEP=0：只保留最后一个基线（full 或 guard）起的一轮
+        let es = vec![entry("full-1", "full"), entry("inc-2", "inc"), entry("guard-3", "guard"), entry("inc-4", "inc")];
+        assert_eq!(retention_drop_count(&es, 0), 2);
+        // KEEP=2：基线下标 2 之前再留 2 条 → 0
+        assert_eq!(retention_drop_count(&es, 2), 0);
+        // 仅 guard（恢复前保护备份刚建、尚无新 full）：它自己就是基线，之前的旧链在上一轮正常备份时已被清
+        let es2 = vec![entry("guard-1", "guard"), entry("inc-2", "inc")];
+        assert_eq!(retention_drop_count(&es2, 0), 0);
+        // 空链不越界
+        assert_eq!(retention_drop_count(&[], 0), 0);
     }
 
     #[test]

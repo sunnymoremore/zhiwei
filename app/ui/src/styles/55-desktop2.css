@@ -51,6 +51,11 @@
   background: rgba(128 138 157 / 0.14);
   color: var(--muted, #6b7280);
 }
+.chatbk-tag.guard {
+  background: rgba(46 157 120 / 0.16);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px rgba(46 157 120 / 0.45);
+}
 .btn.entry-btn.chatbk-del {
   color: var(--danger, #d64545);
 }

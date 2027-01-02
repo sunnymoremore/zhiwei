@@ -10,7 +10,7 @@ WORKSPACE_IMG="${2:?need: $0 <panel-image> <guest-image>}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./e2e-lib.sh
 . "$SCRIPT_DIR/e2e-lib.sh"
-for f in boot constraints proxy-upload clipboard-restart delete-dataroot; do
+for f in boot constraints proxy-upload clipboard-restart delete-dataroot chatbackup; do
   # shellcheck source=./e2e/$f.sh
   . "$SCRIPT_DIR/e2e/$f.sh"
 done
@@ -56,6 +56,7 @@ main() {
   stage_upload
   stage_clipboard
   stage_restart
+  stage_chatbackup
   stage_delete
   stage_dataroot
   echo

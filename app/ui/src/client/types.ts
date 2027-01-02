@@ -420,7 +420,7 @@ export interface VolumeItem {
 
 export interface ChatBackupEntry {
   id: string;
-  kind: 'full' | 'inc';
+  kind: 'full' | 'inc' | 'guard';
   file: string;
   createdAt: number;
   bytes: number;
