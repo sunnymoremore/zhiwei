@@ -4,6 +4,7 @@
 # 重启时优雅收尾、ZW_DATA_ROOT 误配硬失败、删除即清卷。各阶段封装在 kit/gate/e2e/*.sh，
 # 由底部 main 统一编排；资源一律 zhiwei-e2e-* 前缀，退出时整组清理。
 # 用法：kit/gate/panel-e2e.sh <panel-image> <guest-image>
+# 共享宿主（含生产 NAS）清理规则见 docs/shared-host-e2e-safety.md：只按已登记的 app id 清理，禁止模糊匹配。
 set -u
 PANEL_IMG="${1:?need: $0 <panel-image> <guest-image>}"
 WORKSPACE_IMG="${2:?need: $0 <panel-image> <guest-image>}"

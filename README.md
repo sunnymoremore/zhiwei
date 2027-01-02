@@ -496,6 +496,8 @@ npm test                           # 前后端各自的单测
 
 代码规范、目录结构与发版约定见 [CONTRIBUTING](CONTRIBUTING.md)；变更记录见 [CHANGELOG](CHANGELOG.md)。
 
+在共享 Docker 宿主（例如生产 NAS）上做 E2E 验证前，必读 [共享宿主 E2E 清理规则](docs/shared-host-e2e-safety.md)：只允许按显式测试 app id 清理，禁止 `name=zhiwei-app-` / `grep zhiwei-data` 等模糊匹配删除（2027-01-02 生产卷误删事故）。
+
 ## 许可证与免责声明
 
 本项目以 [GPL-3.0-only](LICENSE) 许可证开源：任何人可自由使用、修改与再分发，但分发衍生版本时必须同样以 GPL-3.0-only 开放源码。
