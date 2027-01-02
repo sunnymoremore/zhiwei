@@ -314,18 +314,18 @@ export function IdleSleepSection({ onChanged }: { onChanged?: () => void }) {
   };
 
   const saveAppCustom = (app: AppWithStatus, patch: CustomPatch) => {
-    const c = app.idleSleep || {};
-    const merged = {
-      mode: 'custom' as const,
-      idleMinutes: patch.idleMinutes !== undefined ? patch.idleMinutes : (c.idleMinutes ?? null),
-      sleepAt: patch.sleepAt !== undefined ? patch.sleepAt : (c.sleepAt || null),
-      wakeAt: patch.wakeAt !== undefined ? patch.wakeAt : (c.wakeAt || null),
-    };
-    if (merged.sleepAt && merged.wakeAt && merged.sleepAt === merged.wakeAt) {
-      toast('定时休眠与定时唤醒的时刻不能相同', 'error');
-      return;
-    }
     enqueue(async () => {
+      const c = appsRef.current.find((x) => x.id === app.id)?.idleSleep || {};
+      const merged = {
+        mode: 'custom' as const,
+        idleMinutes: patch.idleMinutes !== undefined ? patch.idleMinutes : (c.idleMinutes ?? null),
+        sleepAt: patch.sleepAt !== undefined ? patch.sleepAt : (c.sleepAt || null),
+        wakeAt: patch.wakeAt !== undefined ? patch.wakeAt : (c.wakeAt || null),
+      };
+      if (merged.sleepAt && merged.wakeAt && merged.sleepAt === merged.wakeAt) {
+        toast('定时休眠与定时唤醒的时刻不能相同', 'error');
+        return;
+      }
       await api.setAppIdleSleep(app.id, merged);
       await migrateExcludes(app.id);
       await refreshApps();
