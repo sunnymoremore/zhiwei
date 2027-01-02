@@ -317,4 +317,18 @@ describe('GithubQuickLogin', () => {
     expect(String(addCall[1].body)).not.toContain('secret-password');
     expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/github/open-login'))).toBe(false);
   });
+
+  it('受控模式：开关交给宿主统一互斥，点击只上报 onOpenChange，不自行展开卡片', () => {
+    const onOpenChange = vi.fn();
+    const { rerender } = render(
+      <GithubQuickLogin id="app1" toast={toast} open={false} onOpenChange={onOpenChange} />,
+    );
+    fireEvent.click(screen.getByText('一键登录'));
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+    expect(screen.queryByText('GitHub 账号')).toBeNull();
+    rerender(<GithubQuickLogin id="app1" toast={toast} open={true} onOpenChange={onOpenChange} />);
+    expect(screen.getByText('GitHub 账号')).toBeTruthy();
+    fireEvent.click(screen.getByText('收起'));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
 });
