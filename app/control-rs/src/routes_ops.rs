@@ -286,8 +286,12 @@ pub async fn admin_app_logs(
 fn panel_flags(s: &AppState) -> Value {
     let st = s.ai_settings.settings_public();
     let pc = st.get("panelConfig");
+    let idle = crate::idle_sleep::config_from_settings(&st);
     json!({
         "audioBridgeEnabled": pc.and_then(|v| v.get("audioBridgeEnabled")).and_then(|v| v.as_bool()).unwrap_or(false),
+        "idleSleepEnabled": idle.enabled,
+        "idleSleepMinutes": idle.idle_minutes,
+        "idleSleepExcludeIds": idle.exclude_ids,
     })
 }
 
@@ -303,14 +307,32 @@ pub async fn panel_config_set(
     Json(body): Json<Value>,
 ) -> ApiResult<Json<Value>> {
     let audio = body.get("audioBridgeEnabled").and_then(|v| v.as_bool());
-    if let Some(v) = audio {
+    let idle_enabled = body.get("idleSleepEnabled").and_then(|v| v.as_bool());
+    let idle_minutes = body.get("idleSleepMinutes").and_then(|v| v.as_u64());
+    let idle_exclude = body.get("idleSleepExcludeIds").and_then(|v| v.as_array());
+    if audio.is_some() || idle_enabled.is_some() || idle_minutes.is_some() || idle_exclude.is_some() {
         s.ai_settings.mutate_settings(|settings| {
             let cur = settings.as_object_mut().unwrap().entry("panelConfig").or_insert_with(|| json!({}));
             if let Some(o) = cur.as_object_mut() {
-                o.insert("audioBridgeEnabled".into(), json!(v));
+                if let Some(v) = audio {
+                    o.insert("audioBridgeEnabled".into(), json!(v));
+                }
+                if let Some(v) = idle_enabled {
+                    o.insert("idleSleepEnabled".into(), json!(v));
+                }
+                if let Some(v) = idle_minutes {
+                    let clamped = (v as u32).clamp(crate::idle_sleep::MIN_IDLE_MINUTES, crate::idle_sleep::MAX_IDLE_MINUTES);
+                    o.insert("idleSleepMinutes".into(), json!(clamped));
+                }
+                if let Some(v) = idle_exclude {
+                    let ids: Vec<String> = v.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect();
+                    o.insert("idleSleepExcludeIds".into(), json!(ids));
+                }
             }
         })?;
-        crate::journal::append_panel("INFO", &format!("面板功能开关更新：audioBridgeEnabled={v}"));
+        if let Some(v) = idle_enabled {
+            crate::journal::append_panel("INFO", &format!("面板功能开关更新：idleSleepEnabled={v}"));
+        }
     }
     Ok(Json(panel_flags(&s)))
 }
@@ -318,9 +340,12 @@ pub async fn panel_config_set(
 /// GET /api/admin/feature-flags —— 全局功能开关聚合（系统管理 →「权限」菜单）。
 /// 音频桥 / 自动回复总开关 / 通知轮询 / 自适应轮询，一处读取，切换走各自既有端点。
 pub async fn feature_flags_get(State(s): State<Arc<AppState>>, _admin: AdminUser) -> Json<Value> {
-    let audio = panel_flags(&s);
+    let flags = panel_flags(&s);
     Json(json!({
-        "audioBridgeEnabled": audio.get("audioBridgeEnabled").cloned().unwrap_or_else(|| json!(false)),
+        "audioBridgeEnabled": flags.get("audioBridgeEnabled").cloned().unwrap_or_else(|| json!(false)),
+        "idleSleepEnabled": flags.get("idleSleepEnabled").cloned().unwrap_or_else(|| json!(false)),
+        "idleSleepMinutes": flags.get("idleSleepMinutes").cloned().unwrap_or_else(|| json!(30)),
+        "idleSleepExcludeIds": flags.get("idleSleepExcludeIds").cloned().unwrap_or_else(|| json!([])),
         "autoReply": s.ai_settings.auto_reply_enabled_get(),
         "unreadNotify": s.ai_settings.unread_notify_get(),
         "adaptivePoll": s.ai_settings.adaptive_poll_get(),

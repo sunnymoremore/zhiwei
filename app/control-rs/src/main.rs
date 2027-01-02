@@ -57,6 +57,7 @@ mod routes_remote;
 mod remote_heal;
 mod remote_viewers;
 mod night_restart;
+mod idle_sleep;
 mod link_open;
 mod lock_probe;
 mod hostguard;
@@ -161,6 +162,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/apps", get(routes_instances::list_apps))
         .route("/api/apps/{id}/logs", get(routes_instances::app_logs))
         .route("/api/apps/{id}/selfcheck", post(routes_instances::selfcheck))
+        .route("/api/apps/{id}/wake", post(routes_instances::wake_app))
         .route(
             "/api/admin/apps/update-status",
             get(routes_instances_admin::update_status),
@@ -739,7 +741,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(middleware::from_fn(normalize_slashes))
         .service(build_router(state.clone()));
 
-    tracing::info!(%addr, routes = 42, "zhiwei-control (Rust) 启动，全量路由就绪");
+    tracing::info!(%addr, routes = 43, "zhiwei-control (Rust) 启动，全量路由就绪");
     // 启动即清空上传暂存目录（对齐 Node index.ts cleanSpoolDir）：启动瞬间无在途上传，整删安全。
     crate::volume::clean_spool_dir();
     // 整卷恢复被打断的启动收尾：先清遗留 helper 容器，再挪回/清理半写数据（对齐 recoverInterruptedRestores）。
@@ -759,6 +761,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     crate::auto_reply::start_auto_reply_poller(state.clone()); // AI 辅助轮询（内部动态读开关）
     crate::scheduled_send::start_scheduled_scheduler(state.clone()); // 定时发送调度（30s tick）
     crate::night_restart::start(state.clone()); // 夜间定时重启调度（60s tick，每 app 开关，默认关）
+    crate::idle_sleep::start(state.clone()); // 空闲自动休眠调度（60s tick，panelConfig 开关，默认关）
     crate::chatbackup::start_chat_backup_scheduler(state.clone()); // 聊天自动增量备份调度（默认关，ZW_CHAT_BACKUP_AUTO=1 启用）
     crate::link_open::start_link_open_poller(state.clone()); // 链接快开轮询（2s tick，按 app autoOpenLink 开关）
     // 面板版本更新检查：启动后异步补一次（对齐 Node startUpdateChecker 的 4s 一次性 setTimeout）。
@@ -770,6 +773,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     remote_heal::register_probes();
     remote_viewers::register_probes();
     night_restart::register_probes();
+    idle_sleep::register_probes();
     link_open::register_probes();
     pilot::register_probes();
     docker_shared::register_probes();

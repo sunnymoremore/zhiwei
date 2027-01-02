@@ -231,6 +231,9 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
   const [imeText, setImeText] = useState('');
   const [imeSending, setImeSending] = useState(false);
   const [starting, setStarting] = useState(false);
+  // 空闲自动休眠唤醒状态：进入已休眠应用时自动原地启动容器，恢复后由 3s 轮询自动切回桌面。
+  const [waking, setWaking] = useState(false);
+  const [wakeErr, setWakeErr] = useState('');
   const [control, setControl] = useState<{ free: boolean; mine: boolean; holder: string | null } | null>(null);
   // This page has been taken over by another tab (an app is displayed in only one place at a time): stop showing the desktop and wait for the user to click "Continue here"
   const [superseded, setSuperseded] = useState<ReplacedBy | null>(null);
@@ -441,7 +444,28 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
   const [probing, setProbing] = useState(true);
   const offline = inst ? inst.guest !== 'running' : false;
   const installed = !!inst && inst.appStatus.installed && inst.appStatus.phase !== 'downloading';
+  const sleeping = !!inst?.sleeping;
   const showVnc = !!inst && !offline && installed;
+
+  // 空闲自动休眠：进入休眠应用时自动唤醒（原地 start_container，保留登录态），成功后由 3s 轮询自动进入桌面。
+  useEffect(() => {
+    if (!sleeping || !id) return;
+    let cancelled = false;
+    setWakeErr('');
+    setWaking(true);
+    api
+      .wakeApp(id)
+      .then(() => reload())
+      .catch((e: any) => {
+        if (!cancelled) setWakeErr(e?.message || '唤醒失败，请重试');
+      })
+      .finally(() => {
+        if (!cancelled) setWaking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sleeping, id]);
 
   // Reset embedded state when switching apps（各领域状态由 workspace/ 各 hook 按 id 自行复位）
   useEffect(() => {
@@ -1598,6 +1622,35 @@ export default function InstanceView({ onOpenMenu }: { onOpenMenu: () => void })
             <div className="spinner" />
             <div className="iv-notice-title">应用创建中…</div>
             <div className="iv-notice-sub">{createProgressText(inst.provision)} ——完成后自动刷新，无需手动操作</div>
+          </div>
+        </div>
+      ) : sleeping ? (
+        <div className="iv-stage iv-center">
+          <div className="iv-notice">
+            {waking ? <div className="spinner" /> : null}
+            <div className="iv-notice-title">{waking ? '正在唤醒应用…' : '应用已休眠'}</div>
+            <div className="iv-notice-sub">
+              {wakeErr
+                ? wakeErr
+                : '该应用因长时间无人使用已自动休眠以节省资源，登录态与数据均已保留，唤醒后可继续使用。'}
+            </div>
+            {wakeErr && (
+              <button
+                type="button"
+                className="btn btn-primary iv-notice-btn"
+                onClick={() => {
+                  setWakeErr('');
+                  setWaking(true);
+                  api
+                    .wakeApp(id)
+                    .then(() => reload())
+                    .catch((e: any) => setWakeErr(e?.message || '唤醒失败，请重试'))
+                    .finally(() => setWaking(false));
+                }}
+              >
+                重试唤醒
+              </button>
+            )}
           </div>
         </div>
       ) : offline ? (

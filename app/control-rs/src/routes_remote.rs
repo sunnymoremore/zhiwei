@@ -587,6 +587,11 @@ pub async fn remote_proxy(
         return Err(ApiError::Forbidden("\u{65e0}\u{6743}\u{8bbf}\u{95ee}\u{8be5}\u{5e94}\u{7528}".into()));
     }
     let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("\u{5e94}\u{7528}\u{4e0d}\u{5b58}\u{5728}".into()))?;
+    // 空闲自动休眠的唤醒兜底：任何端（Web/小程序/直接 URL）打开桌面都经过此反代入口，
+    // 若该应用此前被自动休眠，先原地 start_container + 等待启动，再继续反代（未休眠时仅一次内存查找，零开销）。
+    if crate::idle_sleep::is_sleeping(&inst.id).is_some() {
+        crate::idle_sleep::wake(&inst).await.map_err(ApiError::Internal)?;
+    }
     // 不再向上游注入 Basic 认证（见下方两处注释）：面板会话即鉴权边界。
     let target_host = format!("{}:{}", inst.container_name, KASM_PORT);
     let query = uri.query().map(|q| format!("?{}", q)).unwrap_or_default();

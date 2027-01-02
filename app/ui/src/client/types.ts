@@ -357,6 +357,7 @@ export interface AppWithStatus extends PanelApp {
   guest: UpdatePhase;
   appStatus: AppStatus;
   imageVersion?: string | null; // app image version (CI release like "1.4.0"; self-built as image short id; null when the container is missing)
+  sleeping?: boolean; // 空闲自动休眠中：容器已停止但数据卷与登录态保留，打开时自动唤醒
   provision?: ProvisionMeta; // only present when the container has not been created yet
   mount_drift?: boolean; // 校验口径（snake_case）：inspect Mounts.Destination 不含 /shared 即 true
   mountDrift?: boolean; // 同上 camelCase 兼容

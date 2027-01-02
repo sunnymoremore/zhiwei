@@ -79,7 +79,15 @@ pub async fn list_apps(State(s): State<Arc<AppState>>, current: CurrentUser) -> 
             );
             let mut view = inst.public_view();
             view["guest"] = json!(guest);
-            view["appStatus"] = status;
+            // 空闲休眠期间容器已停止（exec 读不到 appStatus 会误报「未安装」），
+            // 用休眠前持久化的状态快照回填 installed/version，并标记 sleeping 供前端显示「唤醒」。
+            if let Some(snapshot) = crate::idle_sleep::is_sleeping(&inst.id) {
+                view["sleeping"] = json!(true);
+                view["appStatus"] = snapshot;
+            } else {
+                view["sleeping"] = json!(false);
+                view["appStatus"] = status;
+            }
             view["imageVersion"] = image_version.map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
             // 校验口径：列表接口平铺 mountDrift 布尔（inspect Mounts vs 应有 binds，/shared 必挂）
             // 校验口径（snake_case）：inspect Mounts.Destination 不含 /shared 即 true
@@ -95,6 +103,22 @@ pub async fn list_apps(State(s): State<Arc<AppState>>, current: CurrentUser) -> 
     });
     let out = futures_util::future::join_all(tasks).await;
     Ok(Json(json!({ "apps": out })))
+}
+
+/// POST /api/apps/{id}/wake —— 唤醒空闲休眠的应用（普通成员可调用，只需 can_open）。
+/// 幂等：未休眠直接返回 ok；休眠中原地 start_container 并等待进入 running，免扫码。
+pub async fn wake_app(
+    State(s): State<Arc<AppState>>,
+    current: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let user = s.users.find_by_id(&current.0.id).ok_or(ApiError::Unauthorized)?;
+    if !s.apps.can_open(&user, &id) {
+        return Err(ApiError::Forbidden("无权访问该应用".into()));
+    }
+    let inst = s.apps.find(&id).ok_or_else(|| ApiError::NotFound("应用不存在".into()))?;
+    let woke = crate::idle_sleep::wake(&inst).await.map_err(ApiError::Internal)?;
+    Ok(Json(json!({ "ok": true, "woke": woke, "sleeping": false })))
 }
 
 // ---------- GET /api/apps/{id}/logs （canAccess；历史日志 + 实时容器日志） ----------
