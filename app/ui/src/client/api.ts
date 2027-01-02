@@ -137,6 +137,19 @@ const appsApi = {
       method: 'POST',
       body: JSON.stringify(patch),
     }),
+  setAppIdleSleep: (
+    id: string,
+    patch: {
+      mode: 'inherit' | 'off' | 'custom';
+      idleMinutes?: number | null;
+      sleepAt?: string | null;
+      wakeAt?: string | null;
+    },
+  ) =>
+    sendRequest<{ ok: boolean; instance: PanelApp }>(`/api/admin/apps/${id}/idle-sleep`, {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
   listOrphanVolumes: () =>
     sendRequest<{ volumes: { name: string; createdAt?: string; sizeBytes?: number }[] }>('/api/admin/unused-volumes'),
   deleteOrphanVolume: (name: string) => sendRequest(`/api/admin/unused-volumes/${encodeURIComponent(name)}`, { method: 'DELETE' }),

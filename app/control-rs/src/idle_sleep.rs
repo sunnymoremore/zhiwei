@@ -14,6 +14,12 @@
 //! 持久化到 idle-sleep.json，面板重启不会重复触发）。定时唤醒只恢复「此前由休眠机制停掉」的应用，
 //! 绝不启动用户手动停用/未安装客户端的应用；定时休眠跳过正在观看的应用与排除项。
 //!
+//! 应用级覆盖（1.4.0）：每个应用可在 registry.apps[].idleSleep 设置独立策略：
+//!   mode: "inherit"（默认，跟随全局）| "off"（永不休眠）| "custom"（独立空闲时长/定时）
+//!   custom 下 idleMinutes / sleepAt / wakeAt 任一非空即生效，且全局开关关闭时也可单独生效。
+//! 生效策略统一由 effective_policy() 计算，空闲休眠与定时休眠/唤醒均按此执行，
+//! 定时去重按应用 id 持久化到 idle-sleep.json（面板重启不重复触发）。
+//!
 //! 活跃判定直接复用 remote_viewers::has_viewer（15s 前端心跳、45s stale 自动释放），
 //! 无需改 guest：没有 viewer 只代表「没人在看桌面」，连续空闲达阈值才休眠。
 //! 休眠 = docker_lifecycle::stop_instance（全释内存/CPU，卷保留登录态）；休眠前把
@@ -102,6 +108,49 @@ pub fn config_of(s: &AppState) -> IdleSleepConfig {
     config_from_settings(&s.ai_settings.settings_public())
 }
 
+/// 单应用最终生效的休眠策略（应用级优先，回落全局）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectivePolicy {
+    pub mode: &'static str,
+    pub idle_enabled: bool,
+    pub idle_minutes: u32,
+    pub sleep_at: Option<String>,
+    pub wake_at: Option<String>,
+}
+
+pub fn effective_policy(inst: &crate::apps::AppRecord, global: &IdleSleepConfig) -> EffectivePolicy {
+    match inst.idle_sleep.as_ref().map(|c| c.mode.as_str()).unwrap_or("inherit") {
+        "off" => EffectivePolicy {
+            mode: "off",
+            idle_enabled: false,
+            idle_minutes: global.idle_minutes,
+            sleep_at: None,
+            wake_at: None,
+        },
+        "custom" => {
+            let c = inst.idle_sleep.as_ref().unwrap();
+            let minutes = c.idle_minutes.unwrap_or(global.idle_minutes).clamp(MIN_IDLE_MINUTES, MAX_IDLE_MINUTES);
+            EffectivePolicy {
+                mode: "custom",
+                idle_enabled: c.idle_minutes.is_some(),
+                idle_minutes: minutes,
+                sleep_at: c.sleep_at.as_deref().and_then(parse_hhmm),
+                wake_at: c.wake_at.as_deref().and_then(parse_hhmm),
+            }
+        }
+        _ => {
+            let excluded = global.exclude_ids.iter().any(|x| x == &inst.id);
+            EffectivePolicy {
+                mode: "inherit",
+                idle_enabled: global.enabled && !excluded,
+                idle_minutes: global.idle_minutes,
+                sleep_at: if excluded { None } else { global.sleep_at.clone() },
+                wake_at: global.wake_at.clone(),
+            }
+        }
+    }
+}
+
 /// 休眠前的应用状态快照（重启期间 list_apps 回填，避免误报未安装）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SleepEntry {
@@ -113,11 +162,16 @@ struct SleepEntry {
 struct SleepFile {
     #[serde(default)]
     sleeping: HashMap<String, SleepEntry>,
-    /// 定时任务当日去重（本地日期 YYYY-MM-DD），面板重启不重复触发
+    /// 兼容旧版全局当日去重字段（保留，不再作为新调度依据）
     #[serde(default)]
     last_sleep_date: Option<String>,
     #[serde(default)]
     last_wake_date: Option<String>,
+    /// 定时任务按应用 id + 本地日期 YYYY-MM-DD 去重，面板重启不重复触发
+    #[serde(default)]
+    last_sleep_dates: HashMap<String, String>,
+    #[serde(default)]
+    last_wake_dates: HashMap<String, String>,
 }
 
 fn now_ms() -> u64 {
@@ -240,10 +294,10 @@ async fn do_sleep(inst: &crate::apps::AppRecord, status: Value, reason: &str) ->
     true
 }
 
-/// 应用当前是否适合休眠：非排除、非创建安装中、容器运行、客户端已安装、无 viewer。
-/// 返回休眠前 appStatus 快照，供 list_apps 回填。
-async fn sleepable_status(inst: &crate::apps::AppRecord, cfg: &IdleSleepConfig, is_provisioning: bool) -> Option<Value> {
-    if cfg.exclude_ids.iter().any(|x| x == &inst.id) || is_provisioning {
+/// 应用当前是否适合休眠：非创建安装中、容器运行、客户端已安装、无 viewer。
+/// 排除与策略已由 effective_policy 统一判定；返回休眠前 appStatus 快照供 list_apps 回填。
+async fn sleepable_status(inst: &crate::apps::AppRecord, is_provisioning: bool) -> Option<Value> {
+    if is_provisioning {
         return None;
     }
     if crate::docker_shared::instance_runtime(&inst.container_name).await != "running" {
@@ -259,86 +313,88 @@ async fn sleepable_status(inst: &crate::apps::AppRecord, cfg: &IdleSleepConfig, 
     Some(status)
 }
 
-/// 每日定时唤醒 / 定时休眠（按面板本地时区 zwtime，每天每类最多触发一次）。
-/// 定时唤醒只恢复 sleeping 标记中的应用；定时休眠同样跳过正在观看与排除项。
+/// 每日定时唤醒 / 定时休眠（面板本地时区 zwtime，按应用生效策略、每天每应用每类最多一次）。
+/// 定时唤醒只恢复 sleeping 标记中的应用；定时休眠跳过正在观看与创建安装中的应用。
 async fn tick_scheduled(s: &AppState, cfg: &IdleSleepConfig) {
     let now = zwtime::now();
     let today = format!("{:04}-{:02}-{:02}", now.year(), now.month(), now.day());
     let hhmm = format!("{:02}:{:02}", now.hour(), now.minute());
     let apps = s.apps.list();
+    let policies: HashMap<String, EffectivePolicy> = apps.iter().map(|a| (a.id.clone(), effective_policy(a, cfg))).collect();
 
     // 1) 定时唤醒优先于定时休眠，避免同一分钟「先醒后睡」。
-    if let Some(at) = &cfg.wake_at {
-        if at == &hhmm {
-            let fire = sleeping().lock().unwrap().last_wake_date.as_deref() != Some(today.as_str());
-            if fire {
-                {
-                    let mut f = sleeping().lock().unwrap();
-                    f.last_wake_date = Some(today.clone());
-                    persist_locked(&f);
+    let mut woke = 0usize;
+    let mut wake_failed = 0usize;
+    for id in sleeping_ids() {
+        if policies.get(&id).and_then(|p| p.wake_at.as_deref()) != Some(hhmm.as_str()) {
+            continue;
+        }
+        if sleeping().lock().unwrap().last_wake_dates.get(&id).map(|s| s.as_str()) == Some(today.as_str()) {
+            continue;
+        }
+        {
+            let mut f = sleeping().lock().unwrap();
+            f.last_wake_dates.insert(id.clone(), today.clone());
+            persist_locked(&f);
+        }
+        if let Some(inst) = apps.iter().find(|a| a.id == id) {
+            match wake(inst).await {
+                Ok(true) => woke += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    wake_failed += 1;
+                    journal::append_instance(&id, &format!("[idle-sleep] 定时唤醒失败：{}", crate::txt::trunc_chars(&e, 160)));
                 }
-                let ids = sleeping_ids();
-                let (mut ok, mut fail) = (0usize, 0usize);
-                for id in ids {
-                    if let Some(inst) = apps.iter().find(|a| a.id == id) {
-                        match wake(inst).await {
-                            Ok(true) => ok += 1,
-                            Ok(false) => {}
-                            Err(e) => {
-                                fail += 1;
-                                journal::append_instance(&id, &format!("[idle-sleep] 定时唤醒失败：{}", crate::txt::trunc_chars(&e, 160)));
-                            }
-                        }
-                    }
-                }
-                journal::append_panel("INFO", &format!("[idle-sleep] 定时唤醒 {at} 触发：成功 {ok} 个，失败 {fail} 个"));
             }
         }
     }
+    if woke + wake_failed > 0 {
+        journal::append_panel("INFO", &format!("[idle-sleep] 定时唤醒 {hhmm} 触发：成功 {woke} 个，失败 {wake_failed} 个"));
+    }
 
-    // 2) 定时休眠；若与定时唤醒同刻则跳过，防止刚唤醒又被停止。
-    if let Some(at) = &cfg.sleep_at {
-        if at == &hhmm && cfg.wake_at.as_deref() != Some(at.as_str()) {
-            let fire = sleeping().lock().unwrap().last_sleep_date.as_deref() != Some(today.as_str());
-            if fire {
-                {
-                    let mut f = sleeping().lock().unwrap();
-                    f.last_sleep_date = Some(today.clone());
-                    persist_locked(&f);
-                }
-                let provisioning = s.provisioning.lock().await.clone();
-                let mut count = 0usize;
-                for inst in &apps {
-                    if let Some(status) = sleepable_status(inst, cfg, provisioning.contains_key(&inst.id)).await {
-                        let reason = format!("[idle-sleep] 定时休眠 {at} 触发，自动休眠（释放内存/CPU，数据卷与登录态保留）");
-                        if do_sleep(inst, status, &reason).await {
-                            count += 1;
-                        }
-                    }
-                }
-                journal::append_panel("INFO", &format!("[idle-sleep] 定时休眠 {at} 触发：休眠 {count} 个应用"));
+    // 2) 定时休眠：按各自生效 sleep_at 触发；若该应用同一时刻设有 wake_at 则跳过，防止刚唤醒又被停止。
+    let provisioning = s.provisioning.lock().await.clone();
+    let mut slept = 0usize;
+    for inst in &apps {
+        let Some(p) = policies.get(&inst.id) else { continue };
+        if p.sleep_at.as_deref() != Some(hhmm.as_str()) || p.wake_at.as_deref() == Some(hhmm.as_str()) {
+            continue;
+        }
+        if sleeping().lock().unwrap().last_sleep_dates.get(&inst.id).map(|s| s.as_str()) == Some(today.as_str()) {
+            continue;
+        }
+        {
+            let mut f = sleeping().lock().unwrap();
+            f.last_sleep_dates.insert(inst.id.clone(), today.clone());
+            persist_locked(&f);
+        }
+        if let Some(status) = sleepable_status(inst, provisioning.contains_key(&inst.id)).await {
+            let reason = format!("[idle-sleep] 定时休眠 {hhmm} 触发（{}策略），自动休眠（释放内存/CPU，数据卷与登录态保留）", p.mode);
+            if do_sleep(inst, status, &reason).await {
+                slept += 1;
             }
         }
+    }
+    if slept > 0 {
+        journal::append_panel("INFO", &format!("[idle-sleep] 定时休眠 {hhmm} 触发：休眠 {slept} 个应用"));
     }
 }
 
 /// 单轮调度：定时唤醒/休眠 + 空闲休眠。
-/// 空闲部分遍历应用中无 viewer 且连续空闲达阈值、容器运行中、已安装、非排除项 → stop；
-/// 同时负责清理「已被手动启动」的休眠标记，以及配置关闭时复位计时。
+/// 空闲部分按每应用有效策略判定（应用级优先、全局回落），无 viewer 且连续空闲达阈值 → stop；
+/// 同时负责清理「已被手动启动」的休眠标记，以及无策略应用复位计时。
 pub async fn tick(s: &AppState, cfg: &IdleSleepConfig) {
     tick_scheduled(s, cfg).await;
-    if !cfg.enabled {
-        // 关闭时清空计时表，避免下次打开开关立刻休眠尚未重新观测的应用。
+    let apps = s.apps.list();
+    // 全局关闭且无应用单独启用空闲休眠、也无休眠标记时，零 Docker 调用直接返回。
+    let any_idle = cfg.enabled || apps.iter().any(|a| effective_policy(a, cfg).idle_enabled);
+    if !any_idle && sleeping().lock().unwrap().sleeping.is_empty() {
         idle_since().lock().unwrap().clear();
         return;
     }
-    let apps = s.apps.list();
     let provisioning = s.provisioning.lock().await.clone();
     for inst in apps {
-        if cfg.exclude_ids.iter().any(|x| x == &inst.id) {
-            idle_since().lock().unwrap().remove(&inst.id);
-            continue;
-        }
+        let policy = effective_policy(&inst, cfg);
         // 若此前休眠、现在容器已在运行（例如管理员手动启动），清掉休眠标记恢复常态。
         if sleeping().lock().unwrap().sleeping.contains_key(&inst.id)
             && crate::docker_shared::instance_runtime(&inst.container_name).await == "running"
@@ -346,16 +402,11 @@ pub async fn tick(s: &AppState, cfg: &IdleSleepConfig) {
             let mut f = sleeping().lock().unwrap();
             clear_sleeping_locked(&mut f, &inst.id, true);
         }
-        // 正在创建/安装/拉取的应用不休眠
-        if provisioning.contains_key(&inst.id) {
+        if !policy.idle_enabled || provisioning.contains_key(&inst.id) || crate::remote_viewers::has_viewer(&inst.id) {
             idle_since().lock().unwrap().remove(&inst.id);
             continue;
         }
-        if crate::remote_viewers::has_viewer(&inst.id) {
-            idle_since().lock().unwrap().remove(&inst.id);
-            continue;
-        }
-        let threshold = Duration::from_secs(cfg.idle_minutes as u64 * 60);
+        let threshold = Duration::from_secs(policy.idle_minutes as u64 * 60);
         let idle_long_enough = {
             let mut m = idle_since().lock().unwrap();
             let entry = m.entry(inst.id.clone()).or_insert_with(Instant::now);
@@ -364,7 +415,7 @@ pub async fn tick(s: &AppState, cfg: &IdleSleepConfig) {
         if !idle_long_enough {
             continue;
         }
-        let Some(status) = sleepable_status(&inst, cfg, false).await else {
+        let Some(status) = sleepable_status(&inst, false).await else {
             continue;
         };
         // 二次确认无 viewer（防止判定窗口内用户刚好点开桌面）
@@ -372,7 +423,7 @@ pub async fn tick(s: &AppState, cfg: &IdleSleepConfig) {
             idle_since().lock().unwrap().remove(&inst.id);
             continue;
         }
-        let reason = format!("[idle-sleep] 连续空闲 {} 分钟无人观看，自动休眠（释放内存/CPU，数据卷与登录态保留）", cfg.idle_minutes);
+        let reason = format!("[idle-sleep] 连续空闲 {} 分钟无人观看（{}策略），自动休眠（释放内存/CPU，数据卷与登录态保留）", policy.idle_minutes, policy.mode);
         do_sleep(&inst, status, &reason).await;
     }
 }
@@ -453,11 +504,71 @@ mod tests {
             )]),
             last_sleep_date: Some("2027-01-02".into()),
             last_wake_date: Some("2027-01-02".into()),
+            last_sleep_dates: HashMap::from([("inst-1".into(), "2027-01-02".into())]),
+            last_wake_dates: HashMap::from([("inst-1".into(), "2027-01-02".into())]),
         };
         let s = serde_json::to_string(&f).unwrap();
         let back: SleepFile = serde_json::from_str(&s).unwrap();
         assert_eq!(back.sleeping["inst-1"].status["installed"], true);
         assert_eq!(back.last_sleep_date.as_deref(), Some("2027-01-02"));
         assert_eq!(back.last_wake_date.as_deref(), Some("2027-01-02"));
+        assert_eq!(back.last_sleep_dates["inst-1"], "2027-01-02");
+        assert_eq!(back.last_wake_dates["inst-1"], "2027-01-02");
+    }
+
+    fn test_inst(id: &str, mode: Option<&str>, minutes: Option<u32>, sleep_at: Option<&str>, wake_at: Option<&str>) -> crate::apps::AppRecord {
+        crate::apps::AppRecord {
+            id: id.into(),
+            name: id.into(),
+            app_type: None,
+            icon: None,
+            container_name: format!("zw-{id}"),
+            volume_name: format!("vol-{id}"),
+            kasm_user: "u".into(),
+            kasm_password: "p".into(),
+            created_at: "2027-01-01T00:00:00Z".into(),
+            created_by: "admin".into(),
+            custom_launch: None,
+            mem_soft_limit_mb: None,
+            mem_hard_limit_mb: None,
+            night_restart: None,
+            create_error: None,
+            create_error_hint: None,
+            create_error_at: None,
+            image_tag: None,
+            idle_sleep: mode.map(|m| crate::apps::AppIdleSleep {
+                mode: m.into(),
+                idle_minutes: minutes,
+                sleep_at: sleep_at.map(str::to_string),
+                wake_at: wake_at.map(str::to_string),
+            }),
+        }
+    }
+
+    #[test]
+    fn effective_policy_inherit_and_exclude() {
+        let g = config_from_settings(&json!({
+            "panelConfig": { "idleSleepEnabled": true, "idleSleepMinutes": 40, "idleSleepExcludeIds": ["keep"], "idleSleepAt": "23:00", "idleWakeAt": "07:00" }
+        }));
+        let normal = effective_policy(&test_inst("a", None, None, None, None), &g);
+        assert_eq!(normal, EffectivePolicy { mode: "inherit", idle_enabled: true, idle_minutes: 40, sleep_at: Some("23:00".into()), wake_at: Some("07:00".into()) });
+
+        let excluded = effective_policy(&test_inst("keep", None, None, None, None), &g);
+        assert_eq!(excluded, EffectivePolicy { mode: "inherit", idle_enabled: false, idle_minutes: 40, sleep_at: None, wake_at: Some("07:00".into()) });
+
+        let off = effective_policy(&test_inst("b", Some("off"), None, None, None), &g);
+        assert!(!off.idle_enabled && off.sleep_at.is_none() && off.wake_at.is_none());
+    }
+
+    #[test]
+    fn effective_policy_custom_overrides_global_when_disabled() {
+        let g = config_from_settings(&json!({ "panelConfig": { "idleSleepEnabled": false, "idleSleepExcludeIds": ["a"] } }));
+        let custom = effective_policy(&test_inst("a", Some("custom"), Some(15), Some("22:30"), Some("6:05")), &g);
+        assert_eq!(custom, EffectivePolicy { mode: "custom", idle_enabled: true, idle_minutes: 15, sleep_at: Some("22:30".into()), wake_at: Some("06:05".into()) });
+
+        // custom 仅定时、无空闲时长时，空闲休眠不启用，但定时仍生效
+        let sched_only = effective_policy(&test_inst("b", Some("custom"), None, Some("23:15"), None), &g);
+        assert!(!sched_only.idle_enabled);
+        assert_eq!(sched_only.sleep_at.as_deref(), Some("23:15"));
     }
 }

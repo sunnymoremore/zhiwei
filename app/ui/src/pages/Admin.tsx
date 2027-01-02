@@ -44,6 +44,7 @@ import { PermissionsTab } from './admin/PermissionsTab';
 import { IdleSleepSection } from './admin/IdleSleepSection';
 import { ModelManagerSection } from './admin/ModelManagerSection';
 import { NightRestartDialog } from './admin/NightRestartDialog';
+import { AppIdleSleepDialog } from './admin/AppIdleSleepDialog';
 import { InstanceAdminCard } from './admin/InstanceAdminCard';
 import { InstanceIconEditor } from './admin/InstanceIconEditor';
 import { VolumeManager } from './admin/VolumeManager';
@@ -75,6 +76,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
   const [launchInst, setLaunchInst] = useState<AppWithStatus | null>(null); // custom launch-command dialog
   const [securityInst, setSecurityInst] = useState<AppWithStatus | null>(null); // security (memory thresholds) dialog
   const [nightInst, setNightInst] = useState<AppWithStatus | null>(null); // scheduled night-restart dialog
+  const [sleepInst, setSleepInst] = useState<AppWithStatus | null>(null); // per-app idle-sleep policy dialog
   const [volumeInst, setVolumeInst] = useState<AppWithStatus | null>(null); // data-volume management dialog
   const [iconInst, setIconInst] = useState<AppWithStatus | null>(null); // icon editor dialog
   const [acting, setActing] = useState<Record<string, string>>({}); // app id → in-progress action label (starting/upgrading...)
@@ -589,6 +591,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
                         onDelete={() => setDeleteInst(inst)}
                         onSecurity={() => setSecurityInst(inst)}
                         onNightRestart={() => setNightInst(inst)}
+                        onIdleSleep={() => setSleepInst(inst)}
                         onVolume={() => setVolumeInst(inst)}
                         onIcon={() => setIconInst(inst)}
                       />
@@ -945,6 +948,15 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
         <NightRestartDialog
           inst={nightInst}
           onClose={() => setNightInst(null)}
+          onDone={() => {
+            load();
+          }}
+        />
+      )}
+      {sleepInst && (
+        <AppIdleSleepDialog
+          inst={sleepInst}
+          onClose={() => setSleepInst(null)}
           onDone={() => {
             load();
           }}

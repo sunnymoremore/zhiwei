@@ -27,6 +27,37 @@ pub struct NightRestart {
     pub start_at: Option<String>,
 }
 
+fn default_idle_sleep_mode() -> String {
+    "inherit".into()
+}
+
+/// 应用级休眠策略（1.4.0）：覆盖全局 panelConfig，实现「休眠不一定全局对所有应用生效」。
+///   inherit（默认）：跟随全局开关/时长/定时与排除列表
+///   off：永不休眠（覆盖全局）
+///   custom：独立空闲时长与定时休眠/唤醒（覆盖全局；全局开关关闭时也可单独生效）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AppIdleSleep {
+    #[serde(default = "default_idle_sleep_mode")]
+    pub mode: String,
+    #[serde(rename = "idleMinutes", default, skip_serializing_if = "Option::is_none")]
+    pub idle_minutes: Option<u32>,
+    #[serde(rename = "sleepAt", default, skip_serializing_if = "Option::is_none")]
+    pub sleep_at: Option<String>,
+    #[serde(rename = "wakeAt", default, skip_serializing_if = "Option::is_none")]
+    pub wake_at: Option<String>,
+}
+
+impl AppIdleSleep {
+    pub fn inherit() -> Self {
+        Self {
+            mode: default_idle_sleep_mode(),
+            idle_minutes: None,
+            sleep_at: None,
+            wake_at: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppRecord {
     pub id: String,
@@ -65,6 +96,8 @@ pub struct AppRecord {
     /// None / 空 = 回归跟随全局。用于预发布版本（snapshot）灰度到单个应用实测。
     #[serde(rename = "imageTag", default, skip_serializing_if = "Option::is_none")]
     pub image_tag: Option<String>,
+    #[serde(rename = "idleSleep", default, skip_serializing_if = "Option::is_none")]
+    pub idle_sleep: Option<AppIdleSleep>,
 }
 
 /// 应用能力清单（对齐 Node APP_FEATURES / appHasFeature）：app 级菜单按类型开门，
@@ -110,6 +143,7 @@ impl AppRecord {
             "nightRestart": self.night_restart,
             "customLaunch": self.custom_launch,
             "imageTag": self.image_tag,
+            "idleSleep": self.idle_sleep,
         })
     }
 }
@@ -243,6 +277,7 @@ impl AppStore {
             create_error_hint: None,
             create_error_at: None,
             image_tag: None,
+            idle_sleep: None,
         };
         self.apps.write().unwrap().push(app.clone());
         // 授权成员（对齐 createApp 的 allowedUserIds 循环）。
@@ -397,6 +432,47 @@ impl AppStore {
                 start_at: Some(start),
             };
             app.night_restart = Some(next);
+            Ok(app.public_view())
+        })
+    }
+
+    /// 设置单应用休眠策略（1.4.0）：inherit 跟随全局 / off 永不休眠 / custom 独立策略。
+    pub fn set_idle_sleep(
+        &self,
+        id: &str,
+        mode: &str,
+        idle_minutes: Option<u32>,
+        sleep_at: Option<&str>,
+        wake_at: Option<&str>,
+    ) -> ApiResult<serde_json::Value> {
+        let mode = mode.trim();
+        if !matches!(mode, "inherit" | "off" | "custom") {
+            return Err(ApiError::BadRequest("休眠模式需为 inherit / off / custom".into()));
+        }
+        let next = if mode == "custom" {
+            let minutes = idle_minutes.map(|v| v.clamp(crate::idle_sleep::MIN_IDLE_MINUTES, crate::idle_sleep::MAX_IDLE_MINUTES));
+            let hhmm = |v: Option<&str>| -> ApiResult<Option<String>> {
+                match v.map(str::trim).filter(|s| !s.is_empty()) {
+                    None => Ok(None),
+                    Some(s) => crate::idle_sleep::parse_hhmm(s)
+                        .map(Some)
+                        .ok_or_else(|| ApiError::BadRequest("时间需为 HH:MM（24 小时制）".into())),
+                }
+            };
+            let sleep = hhmm(sleep_at)?;
+            let wake = hhmm(wake_at)?;
+            if sleep.is_some() && sleep == wake {
+                return Err(ApiError::BadRequest("定时休眠与定时唤醒的时刻不能相同".into()));
+            }
+            if minutes.is_none() && sleep.is_none() && wake.is_none() {
+                return Err(ApiError::BadRequest("请至少设置空闲时长或定时休眠/唤醒时刻".into()));
+            }
+            AppIdleSleep { mode: mode.into(), idle_minutes: minutes, sleep_at: sleep, wake_at: wake }
+        } else {
+            AppIdleSleep { mode: mode.into(), idle_minutes: None, sleep_at: None, wake_at: None }
+        };
+        self.mut_one(id, |app| {
+            app.idle_sleep = Some(next);
             Ok(app.public_view())
         })
     }

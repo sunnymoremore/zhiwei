@@ -192,6 +192,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/admin/apps/{id}/launch", post(routes_apps::set_launch))
         .route("/api/admin/apps/{id}/resources", put(routes_apps::put_resources))
         .route("/api/admin/apps/{id}/night-restart", post(routes_apps::set_night_restart))
+        .route("/api/admin/apps/{id}/idle-sleep", post(routes_apps::set_idle_sleep))
         .route("/api/admin/apps/{id}/users", post(routes_apps::set_app_users))
         .route("/api/apps/{id}/guest-log", post(routes_apps::guest_log))
         // P6a AI 全局配置域（adminOnly，纯 registry）

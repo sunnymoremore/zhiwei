@@ -508,3 +508,95 @@
     color: #c4b5fd;
   }
 }
+
+/* ---------- 应用级休眠策略 ---------- */
+.idle-app-chip.is-static {
+  cursor: default;
+  background: rgba(142 140 216 / 0.12);
+  border-color: rgba(142 140 216 / 0.45);
+  color: #5b52b0;
+}
+.idle-app-chip.is-static:hover {
+  border-color: rgba(142 140 216 / 0.45);
+}
+.idle-app-chip.is-static em {
+  font-style: normal;
+  font-size: 11px;
+  opacity: 0.78;
+  padding-left: 4px;
+  border-left: 1px solid currentColor;
+}
+:root[data-theme="dark"] .idle-app-chip.is-static {
+  color: #c4b5fd;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .idle-app-chip.is-static {
+    color: #c4b5fd;
+  }
+}
+.idle-app-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.idle-app-mode {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  border: 1px solid var(--separator);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.idle-app-mode:hover {
+  border-color: var(--accent);
+}
+.idle-app-mode.is-active {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+.idle-app-mode-radio {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--muted);
+  border-radius: 50%;
+  position: relative;
+}
+.idle-app-mode.is-active .idle-app-mode-radio {
+  border-color: var(--accent);
+}
+.idle-app-mode.is-active .idle-app-mode-radio::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.idle-app-mode-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.idle-app-mode-text b {
+  font-size: 13px;
+}
+.idle-app-mode-text small {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.idle-app-custom {
+  padding-top: 4px;
+  border-top: 1px solid var(--separator);
+}
+.idle-app-custom .idle-cfg-row {
+  margin-top: 12px;
+}

@@ -23,6 +23,7 @@ export function InstanceAdminCard({
   onDelete,
   onSecurity,
   onNightRestart,
+  onIdleSleep,
   onVolume,
   onIcon,
   onRebuild,
@@ -45,6 +46,7 @@ export function InstanceAdminCard({
   onDelete: () => void;
   onSecurity: () => void;
   onNightRestart: () => void;
+  onIdleSleep: () => void;
   onVolume: () => void;
   onIcon: () => void;
   onRebuild: () => void;
@@ -90,6 +92,14 @@ export function InstanceAdminCard({
   // 独立 tag 与当前镜像版本一致时（如 1.1.0-snapshot），「独立 <tag>」已含确切版本，
   // 不再重复显示「镜像 v<version>」；仅当两者不同（如 latest vs 1.0.1）才同时展示。
   const tagMatchesImageVersion = imageTagMatchesVersion(inst.imageVersion, inst.imageTag);
+  const idleCfg = inst.idleSleep;
+  const idleBadge = !idleCfg || idleCfg.mode === 'inherit'
+    ? ''
+    : idleCfg.mode === 'off'
+      ? '永不休眠'
+      : [idleCfg.idleMinutes ? `${idleCfg.idleMinutes} 分钟` : '', idleCfg.sleepAt ? `${idleCfg.sleepAt} 休眠` : '']
+          .filter(Boolean)
+          .join(' · ') || '单独设置';
   const menuItems: RowMenuItem[] = [
     { group: '运维' },
     ...(!offline && profile.needsInstall
@@ -144,6 +154,12 @@ export function InstanceAdminCard({
           {inst.nightRestart.stopAt}→{inst.nightRestart.startAt}
         </span>
       ),
+    },
+    {
+      label: '休眠策略…',
+      title: '跟随全局 / 永不休眠 / 单独设置空闲时长与定时休眠唤醒',
+      onClick: onIdleSleep,
+      badge: idleBadge && <span className="tag tag-sleep">{idleBadge}</span>,
     },
     { label: '数据卷', title: '备份/恢复、上传 PC 微信数据、文件管理', onClick: onVolume },
     { sep: true },

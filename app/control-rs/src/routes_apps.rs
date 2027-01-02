@@ -60,6 +60,16 @@ pub struct NightRestartBody {
     pub start_at: Option<String>,
 }
 #[derive(Debug, Deserialize)]
+pub struct AppIdleSleepBody {
+    pub mode: String,
+    #[serde(rename = "idleMinutes")]
+    pub idle_minutes: Option<u32>,
+    #[serde(rename = "sleepAt")]
+    pub sleep_at: Option<String>,
+    #[serde(rename = "wakeAt")]
+    pub wake_at: Option<String>,
+}
+#[derive(Debug, Deserialize)]
 pub struct AppUsersBody {
     #[serde(rename = "memberIds", default)]
     pub member_ids: Option<Vec<String>>,
@@ -197,6 +207,23 @@ pub async fn set_night_restart(
     let view = s.apps.set_night_restart(
         &id, body.enabled, body.stop_at.as_deref(), body.start_at.as_deref(),
     )?;
+    Ok(Json(json!({ "ok": true, "instance": view })))
+}
+
+// ---------- POST /api/admin/apps/{id}/idle-sleep ----------
+pub async fn set_idle_sleep(
+    State(s): State<Arc<AppState>>,
+    _admin: AdminUser,
+    Path(id): Path<String>,
+    Json(body): Json<AppIdleSleepBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if s.apps.find(&id).is_none() {
+        return Err(ApiError::NotFound("应用不存在".into()));
+    }
+    let view = s.apps.set_idle_sleep(
+        &id, &body.mode, body.idle_minutes, body.sleep_at.as_deref(), body.wake_at.as_deref(),
+    )?;
+    crate::journal::append_panel("INFO", &format!("应用休眠策略更新：id={id} mode={}", body.mode));
     Ok(Json(json!({ "ok": true, "instance": view })))
 }
 

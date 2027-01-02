@@ -45,6 +45,16 @@ export function IdleSleepSection() {
   const scheduleSummary = [sleepAt ? `每天 ${sleepAt} 休眠` : '', wakeAt ? `每天 ${wakeAt} 唤醒` : '']
     .filter(Boolean)
     .join(' · ');
+  const customApps = apps.filter((a) => a.idleSleep && a.idleSleep.mode !== 'inherit');
+  const customSummary = customApps.length ? `${customApps.length} 个应用单独设置` : '';
+  const summary = [
+    on ? `无人观看 ${minutes} 分钟后自动释放内存/CPU` : '空闲休眠关闭',
+    exclude.length ? `${exclude.length} 个应用跟随全局时永不休眠` : '',
+    scheduleSummary,
+    customSummary,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   const save = async (overrideOn?: boolean) => {
     if (sleepAt && wakeAt && sleepAt === wakeAt) {
@@ -86,8 +96,8 @@ export function IdleSleepSection() {
             <span className={'idle-cfg-badge' + (on ? ' is-on' : '')}>{on ? '已开启' : '已关闭'}</span>
           </div>
           <div className="idle-cfg-summary">
-            {on || scheduleSummary
-              ? `无人观看 ${minutes} 分钟后自动释放内存/CPU，再次打开自动唤醒（免扫码）${exclude.length ? ` · ${exclude.length} 个应用永不休眠` : ''}${scheduleSummary ? ` · ${scheduleSummary}` : ''}`
+            {on || scheduleSummary || customApps.length
+              ? `${summary}${on ? '，再次打开自动唤醒（免扫码）' : ''}`
               : '按需让长时间无人使用的应用休眠以节省资源，数据卷与登录态均保留'}
           </div>
         </div>
@@ -197,11 +207,36 @@ export function IdleSleepSection() {
             </div>
           </div>
 
+          {customApps.length > 0 && (
+            <div className="idle-cfg-row">
+              <div className="idle-cfg-label">
+                <b>单独设置休眠的应用</b>
+                <span>应用级策略优先于全局；可在应用卡片「休眠策略」中调整</span>
+              </div>
+              <div className="idle-app-chips">
+                {customApps.map((a) => {
+                  const c = a.idleSleep!;
+                  const label = c.mode === 'off'
+                    ? '永不休眠'
+                    : [c.idleMinutes ? `${c.idleMinutes} 分钟` : '', c.sleepAt ? `${c.sleepAt} 休眠` : '']
+                        .filter(Boolean)
+                        .join(' · ') || '单独设置';
+                  return (
+                    <span key={a.id} className="idle-app-chip is-checked is-static" title={label}>
+                      {a.name}
+                      <em>{label}</em>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {apps.length > 0 && (
             <div className="idle-cfg-row">
               <div className="idle-cfg-label">
-                <b>永不休眠的应用</b>
-                <span>勾选后始终常驻，适合需后台保活收消息的微信等</span>
+                <b>全局永不休眠的应用</b>
+                <span>仅对「跟随全局」的应用生效；勾选后始终常驻，适合需后台保活收消息的微信等</span>
               </div>
               <div className="idle-app-chips">
                 {apps.map((a) => {
