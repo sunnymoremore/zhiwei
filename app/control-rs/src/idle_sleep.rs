@@ -152,15 +152,22 @@ pub async fn wake(inst: &crate::apps::AppRecord) -> Result<bool, String> {
     // 先清计时，避免唤醒瞬间又被 tick 判定连续空闲
     idle_since().lock().unwrap().remove(&inst.id);
     ensure_running(inst).await?;
-    // 等容器真正进入 running（原地 start 通常很快；给一个短轮询避免前端立刻连 502）
+    // 等容器真正进入 running 且上游 KasmVNC(3000) 端口就绪：
+    // 仅等 running 会让 /remote 兜底转发撞上「容器已起、KasmVNC 尚未监听」的窗口，首帧 502
+    // （生产实测 1.4.0-snapshot 复现）。故再等 TCP 端口可连，再放行反代。
     let deadline = Instant::now() + WAKE_BOOT_TIMEOUT;
+    let target = format!("{}:3000", inst.container_name);
+    let mut upstream_ready = false;
     while Instant::now() < deadline {
-        if crate::docker_shared::instance_runtime(&inst.container_name).await == "running" {
+        if crate::docker_shared::instance_runtime(&inst.container_name).await == "running"
+            && tokio::net::TcpStream::connect(&target).await.is_ok()
+        {
+            upstream_ready = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(1000)).await;
     }
-    if crate::docker_shared::instance_runtime(&inst.container_name).await != "running" {
+    if !upstream_ready {
         return Err("容器启动超时，请稍后重试或查看日志".into());
     }
     {
