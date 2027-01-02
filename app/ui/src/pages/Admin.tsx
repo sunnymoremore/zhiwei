@@ -597,7 +597,7 @@ export default function Admin({ onOpenMenu, onChangePassword }: { onOpenMenu: ()
                     </button>
                   </div>
                 )}
-                <IdleSleepSection />
+                <IdleSleepSection onChanged={load} />
                 {instances.length === 0 ? (
                   <EmptyState
                     icon={<IcMonitor size={44} />}

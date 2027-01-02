@@ -30,6 +30,9 @@
   --warn-dot: #ff9f0a;
   --warn-tint: #fff4e0;
   --neutral-tint: #f0f0f2;
+  --sleep-dot: #8e8cd8;
+  --sleep-text: #5b52b0;
+  --sleep-tint: rgba(142 140 216 / 0.16);
 
   --r-group: 12px; /* 卡片、分组 */
   --r-card: 10px; /* 提示条、小卡片 */
@@ -70,6 +73,9 @@
   --warn: #ffc04d;
   --warn-tint: rgba(255 192 77 / 0.16);
   --neutral-tint: #2c2c2e;
+  --sleep-dot: #a78bfa;
+  --sleep-text: #c4b5fd;
+  --sleep-tint: rgba(167 139 250 / 0.18);
   --lift: 0 0 0 1px var(--separator);
   --pop: 0 10px 30px rgba(0 0 0 / 0.6), 0 0 0 1px #38383a;
 }

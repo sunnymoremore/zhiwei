@@ -28,6 +28,7 @@ export function AppIdleSleepDialog({
   const [sleepAt, setSleepAt] = useState(cur.sleepAt || '');
   const [wakeAt, setWakeAt] = useState(cur.wakeAt || '');
   const [globalDesc, setGlobalDesc] = useState('');
+  const [excludeIds, setExcludeIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
@@ -38,9 +39,9 @@ export function AppIdleSleepDialog({
           c.idleSleepEnabled ? `空闲 ${c.idleSleepMinutes} 分钟` : '空闲休眠关闭',
           c.idleSleepAt ? `每天 ${c.idleSleepAt} 休眠` : '',
           c.idleWakeAt ? `每天 ${c.idleWakeAt} 唤醒` : '',
-          c.idleSleepExcludeIds?.includes(inst.id) ? '当前在全局「永不休眠」名单中' : '',
         ].filter(Boolean);
         setGlobalDesc(parts.join(' · '));
+        setExcludeIds(Array.isArray(c.idleSleepExcludeIds) ? c.idleSleepExcludeIds : []);
       })
       .catch(() => {});
   }, [inst.id]);
@@ -71,6 +72,21 @@ export function AppIdleSleepDialog({
         sleepAt: mode === 'custom' ? sleepAt || null : null,
         wakeAt: mode === 'custom' ? wakeAt || null : null,
       });
+      // 旧版「全局永不休眠名单」迁到单应用策略，避免两套机制并存。
+      if (excludeIds.length) {
+        const r = await api.listApps();
+        await Promise.all(
+          excludeIds
+            .filter((id) => id !== inst.id)
+            .map((id) => {
+              const a = (r.apps || []).find((x) => x.id === id);
+              return !a || !a.idleSleep || a.idleSleep.mode !== 'custom'
+                ? api.setAppIdleSleep(id, { mode: 'off' })
+                : Promise.resolve();
+            }),
+        );
+        await api.panelConfigSave({ idleSleepExcludeIds: [] });
+      }
       toast('休眠策略已保存', 'ok');
       onClose();
       onDone();
