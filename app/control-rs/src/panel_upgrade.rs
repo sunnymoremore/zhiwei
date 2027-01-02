@@ -96,8 +96,10 @@ fn pull_stall_min() -> u64 {
 const HANDOFF_DELAY_MS: u64 = 2_500;
 /// 新面板稳定判定窗口：连续运行这么久才算成功。
 const STABLE_WINDOW_MS: u64 = 8_000;
-/// 稳定检查总超时。
-const STABLE_TIMEOUT_MS: u64 = 60_000;
+/// 稳定检查总超时。放宽到 5 分钟：面板首启要做 JSON→SQLite 导入/迁移（NAS 上冷启动可超 60s），
+/// 且 healthcheck（StartPeriod 15s + Interval 30s × Retries 3）转 healthy 最坏要 ~105s，
+/// 60s 总超时会误判回滚（2027-01-01 01:25 NAS 自动升级事件根因）。真崩溃由坏状态连击提前中止兜底。
+const STABLE_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 /// 升级进行中锁自动解锁时间（helper 可能静默失败，避免用户永远无法重试）。
 const UPDATE_LOCK_MS: u64 = 10 * 60 * 1000;
 
@@ -1132,11 +1134,15 @@ fn probe_ip_from(info: &ContainerInspectResponse) -> Option<String> {
 
 /// 等待面板容器稳定运行：连续 STABLE_WINDOW_MS 处于 running / 非 restarting /
 ///（有 healthcheck 时）healthy / HTTP 探活 200。任一不满足则重置稳定计时。
+/// 容器连续多轮退出/重启（真崩溃循环）时提前中止，不等满总超时；期间每 15s 写一条进度日志。
 async fn wait_stable(d: &bollard::Docker, name: &str, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     let mut stable_since: Option<Instant> = None;
     let port = panel_internal_port();
     let mut probe_ip = String::new();
+    let mut bad_state_streak = 0u32;
+    let mut last_progress_log = Instant::now();
     while Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(2_000)).await;
         // 探活候选：显式覆盖 > 容器 IP > 容器名 > 127.0.0.1（理由见 http_probe 注释）。
@@ -1145,6 +1151,7 @@ async fn wait_stable(d: &bollard::Docker, name: &str, timeout: Duration) -> bool
             Ok(h) if !h.trim().is_empty() => candidates.push(h.trim().to_string()),
             _ => {}
         }
+        let mut state_desc = "未知".to_string();
         let container_ok = match d.inspect_container(name, None).await {
             Ok(info) => {
                 if let Some(ip) = probe_ip_from(&info) {
@@ -1152,24 +1159,38 @@ async fn wait_stable(d: &bollard::Docker, name: &str, timeout: Duration) -> bool
                 }
                 let st = match info.state.as_ref() {
                     Some(s) => s,
-                    None => { stable_since = None; continue; }
+                    None => { stable_since = None; state_desc = "无状态".into(); continue; }
                 };
                 let running = st.running.unwrap_or(false);
                 let restarting = st.restarting.unwrap_or(false);
+                if restarting || !running {
+                    // 真崩溃循环：连续 3 轮（~6s）都没在运行，提前中止回滚，不干等总超时。
+                    bad_state_streak += 1;
+                    state_desc = if restarting { "重启中" } else { "未运行" }.into();
+                    if bad_state_streak >= 3 {
+                        tracing::error!(streak = bad_state_streak, "[updater] 新面板容器连续退出/重启，提前中止等待");
+                        crate::journal::append_panel("WARN", "[升级] 新面板容器连续退出/重启，提前中止等待并回滚");
+                        return false;
+                    }
+                } else {
+                    bad_state_streak = 0;
+                    state_desc = "运行中".into();
+                }
                 // 有 healthcheck 时要求 healthy；无 healthcheck 的部署不因此卡住。
                 let health_ok = st.health.as_ref().map(|h| {
                     matches!(h.status, Some(bollard::models::HealthStatusEnum::HEALTHY))
                 }).unwrap_or(true);
                 running && !restarting && health_ok
             }
-            Err(_) => false, // 重建间隙容器短暂不存在
+            Err(_) => false, // 重建间隙容器短暂不存在，不计入坏状态连击
         };
         if !probe_ip.is_empty() {
             candidates.push(probe_ip.clone());
         }
         candidates.push(panel_container());
         candidates.push("127.0.0.1".to_string());
-        if container_ok && http_probe(&candidates, port).await {
+        let probe_ok = http_probe(&candidates, port).await;
+        if container_ok && probe_ok {
             if stable_since.is_none() {
                 stable_since = Some(Instant::now());
             }
@@ -1178,6 +1199,16 @@ async fn wait_stable(d: &bollard::Docker, name: &str, timeout: Duration) -> bool
             }
         } else {
             stable_since = None;
+        }
+        // 进度日志：长等待期间让面板日志能看到等待进展（容器状态 / 探活结果）。
+        if last_progress_log.elapsed() >= Duration::from_millis(15_000) {
+            last_progress_log = Instant::now();
+            let waited = started.elapsed().as_secs();
+            tracing::info!(waited_s = waited, container_ok, probe_ok, "[updater] 等待新面板稳定中");
+            crate::journal::append_panel("INFO", &format!(
+                "[升级] 等待新面板稳定中…已等 {waited}s（容器 {state_desc}，探活 {}）",
+                if probe_ok { "通过" } else { "未通过" }
+            ));
         }
     }
     false
