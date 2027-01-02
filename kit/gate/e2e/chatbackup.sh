@@ -43,7 +43,7 @@ stage_chatbackup() {
   e2e_pass "已创建聊天备份测试工作区 $CB_ID"
 
   # —— 种子文件（备份目标集：xwechat_files / .xwechat / .zw-machine-id / Desktop）——
-  cb_exec mkdir -p /config/xwechat_files/sub /config/.xwechat
+  cb_exec mkdir -p /config/xwechat_files/sub /config/.xwechat /config/Desktop
   cb_exec sh -c 'printf A1 > /config/xwechat_files/a.txt; printf B1 > /config/xwechat_files/sub/b.txt; printf C1 > /config/.xwechat/c.txt; printf D1 > /config/Desktop/d-chatbk.txt'
 
   # —— 1) 全量备份 ——

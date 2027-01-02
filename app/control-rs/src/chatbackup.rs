@@ -432,98 +432,140 @@ pub fn delete_backup(inst_id: &str, entry_id: &str) -> bool {
     true
 }
 
-// ---------- 恢复：流式解包到 /config（不再整读内存）+ 恢复前自动备份 + 增删对齐备份点 ----------
+// ---------- 恢复：用一次性 helper 容器把备份解包进 /config（tar 流式 PUT，不整读内存）+ 恢复前自动备份 ----------
 
-/// 把本地 tar.gz 以 stdin 流喂给容器内 `tar -xzf - -C /config`（root，`--numeric-owner` 保留属主）。
-/// 面板侧只用 256KB 缓冲，内存占用与备份体积无关；tar 退出码非 0 即失败。
-async fn extract_archive_streaming(container: &str, path: &std::path::Path) -> Result<(), String> {
-    use futures_util::StreamExt;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let d = docker();
-    let exec_opts = bollard::exec::CreateExecOptions::<String> {
-        cmd: Some(vec!["tar".into(), "-xzf".into(), "-".into(), "-C".into(), "/config".into(), "--numeric-owner".into()]),
-        attach_stdin: Some(true),
-        attach_stdout: Some(true),
-        attach_stderr: Some(true),
-        tty: Some(false),
-        user: Some("root".into()),
-        ..Default::default()
-    };
-    let exec = d.create_exec(container, exec_opts).await.map_err(|e| format!("创建恢复 exec 失败：{e}"))?;
-    let started = d
-        .start_exec(&exec.id, Some(bollard::exec::StartExecOptions { detach: false, tty: false, output_capacity: None }))
-        .await
-        .map_err(|e| format!("启动恢复 exec 失败：{e}"))?;
-    let (mut output, mut input) = match started {
-        bollard::exec::StartExecResults::Attached { output, input } => (output, input),
-        bollard::exec::StartExecResults::Detached => return Err("恢复 exec 未附加输入".into()),
-    };
-    // 必须并发排空输出：tar 的 stderr 写满管道会阻塞它继续读 stdin，写入端就会卡死
-    let drain = tokio::spawn(async move {
-        let mut err = String::new();
-        while let Some(chunk) = output.next().await {
-            if let Ok(bollard::container::LogOutput::StdErr { message }) = chunk {
-                if err.len() < 8192 {
-                    err.push_str(&String::from_utf8_lossy(&message));
-                }
+/// 应用容器 /config 的挂载源：命名卷用卷名（local 驱动的 bind 型命名卷也适用），bind 挂载用宿主路径。
+fn config_mount_source(mounts: &[bollard::models::MountPoint]) -> Option<String> {
+    mounts
+        .iter()
+        .find(|m| m.destination.as_deref() == Some("/config"))
+        .and_then(|m| m.name.clone().filter(|n| !n.is_empty()).or_else(|| m.source.clone()))
+}
+
+/// 恢复 helper 的 sh 脚本：按序解包 /zw-restore-NN.tar.gz（-C /config，保留属主）→ 删增量 removed →
+/// 按 keep 清单删掉备份点之后新增的文件。任何一步失败以非零退出。
+fn restore_helper_script(kind: &str) -> String {
+    let mut targets = String::new();
+    for t in targets_for(kind) {
+        targets.push_str(&format!(" /config/{t}"));
+    }
+    format!(
+        "set -e\n\
+for f in /zw-restore-*.tar.gz; do tar -xzf \"$f\" -C /config --numeric-owner; done\n\
+if [ -f /zw-restore-rm.txt ]; then while IFS= read -r p; do if [ -n \"$p\" ]; then rm -f -- \"/config/$p\"; fi; done < /zw-restore-rm.txt; fi\n\
+export LC_ALL=C\n\
+find{targets} -type f 2>/dev/null | sed 's|^/config/||' | sort > /tmp/zw-have.txt\n\
+sort -u /zw-restore-keep.txt > /tmp/zw-keep.txt\n\
+comm -23 /tmp/zw-have.txt /tmp/zw-keep.txt | while IFS= read -r p; do rm -f -- \"/config/$p\"; done\n\
+rm -f /zw-restore-*.tar.gz /zw-restore-rm.txt /zw-restore-keep.txt\n"
+    )
+}
+
+/// 把本机文件读成字节流（256KB 分块，内存占用与文件体积无关）。
+fn file_chunk_stream(path: std::path::PathBuf) -> impl futures_util::Stream<Item = Result<bytes::Bytes, String>> + Send + 'static {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<bytes::Bytes, String>>(8);
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut f = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = tx.blocking_send(Err(format!("打开备份文件失败：{e}")));
+                return;
             }
-        }
-        err
-    });
-    let mut file = tokio::fs::File::open(path).await.map_err(|e| format!("打开备份文件失败：{e}"))?;
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut io_err: Option<String> = None;
-    loop {
-        match file.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(n) => {
-                if let Err(e) = input.write_all(&buf[..n]).await {
-                    io_err = Some(format!("写入恢复流失败：{e}"));
+        };
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.blocking_send(Ok(bytes::Bytes::copy_from_slice(&buf[..n]))).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.blocking_send(Err(format!("读取备份文件失败：{e}")));
                     break;
                 }
             }
-            Err(e) => {
-                io_err = Some(format!("读取备份文件失败：{e}"));
-                break;
-            }
         }
-    }
-    let _ = input.shutdown().await;
-    drop(input);
-    let stderr = drain.await.unwrap_or_default();
-    let info = d.inspect_exec(&exec.id).await.map_err(|e| format!("读取恢复退出码失败：{e}"))?;
-    let code = info.exit_code.unwrap_or(0);
-    if let Some(e) = io_err {
-        // 写端先失败通常是 tar 提前退出（空间不足/归档损坏），stderr 更有诊断价值
-        let detail = if stderr.trim().is_empty() {
-            e
-        } else {
-            format!("{e}（tar: {}）", stderr.trim().chars().take(300).collect::<String>())
+    });
+    tokio_stream::wrappers::ReceiverStream::new(rx)
+}
+
+/// 恢复执行（应用容器已停止）：建一次性 helper（同镜像、root、只挂 /config、无网络），
+/// 把要回放的备份按序以 tar 流式 PUT 进 helper 文件系统，再启动 helper 一次性解包/清理。
+/// 不依赖应用容器运行（docker exec 无法在停止态用），也不把整包读进面板内存。
+async fn restore_into_volume(inst: &AppRecord, archives: &[(&str, &std::path::Path)], rm_list: &[String], keep: &[String]) -> Result<(), String> {
+    let d = docker();
+    let info = d
+        .inspect_container(&inst.container_name, None)
+        .await
+        .map_err(|e| format!("读取应用容器信息失败：{e}"))?;
+    let image = info.image.clone().ok_or_else(|| "读取应用镜像失败".to_string())?;
+    let mounts = info.mounts.clone().unwrap_or_default();
+    let src = config_mount_source(&mounts).ok_or_else(|| "未找到应用 /config 挂载（无法恢复）".to_string())?;
+    let helper_name = format!("zw-helper-chatrestore-{}", crate::apps::random_hex(6));
+    let create = bollard::models::ContainerCreateBody {
+        image: Some(image),
+        entrypoint: Some(vec!["sh".into(), "-c".into()]),
+        cmd: Some(vec![restore_helper_script(inst.kind())]),
+        user: Some("0".into()),
+        labels: Some(HashMap::from([("zhiwei.helper".into(), "chat-restore".into())])),
+        host_config: Some(bollard::models::HostConfig {
+            binds: Some(vec![format!("{src}:/config")]),
+            network_mode: Some("none".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let cid = d
+        .create_container(
+            Some(bollard::query_parameters::CreateContainerOptions { name: Some(helper_name), platform: String::new() }),
+            create,
+        )
+        .await
+        .map_err(|e| format!("创建恢复辅助容器失败：{e}"))?
+        .id;
+    let result = async {
+        for (idx, (_, path)) in archives.iter().enumerate() {
+            let size = std::fs::metadata(path).map_err(|e| format!("读取备份文件失败：{e}"))?.len();
+            let stream = crate::tar::wrap_file_stream(&format!("zw-restore-{idx:02}.tar.gz"), size, file_chunk_stream(path.to_path_buf()));
+            crate::docker_transfer::upload_tar_to(&cid, "/", stream).await?;
+        }
+        if !rm_list.is_empty() {
+            let text = rm_list.join("\n");
+            let tar = crate::tar::tar_archive(&[("zw-restore-rm.txt", text.as_bytes())]);
+            let stream = futures_util::stream::iter(vec![Ok(bytes::Bytes::from(tar))]);
+            crate::docker_transfer::upload_tar_to(&cid, "/", stream).await?;
+        }
+        let keep_text = keep.join("\n");
+        let tar = crate::tar::tar_archive(&[("zw-restore-keep.txt", keep_text.as_bytes())]);
+        let stream = futures_util::stream::iter(vec![Ok(bytes::Bytes::from(tar))]);
+        crate::docker_transfer::upload_tar_to(&cid, "/", stream).await?;
+        d.start_container(&cid, None).await.map_err(|e| format!("启动恢复辅助容器失败：{e}"))?;
+        let wait = d.wait_container(&cid, None);
+        let mut wait = std::pin::pin!(wait);
+        let status = match futures_util::StreamExt::next(&mut wait).await {
+            Some(Ok(s)) => s.status_code,
+            Some(Err(e)) => return Err(format!("等待恢复辅助容器结束失败：{e}")),
+            None => return Err("恢复辅助容器无退出码".into()),
         };
-        return Err(detail);
-    }
-    if code != 0 {
-        let detail = if stderr.trim().is_empty() { "无错误输出".to_string() } else { stderr.trim().chars().take(300).collect() };
-        return Err(format!("解包失败（tar 退出码 {code}）：{detail}"));
-    }
-    Ok(())
-}
-
-/// 清理备份点之后新增的文件（例如此后新收到的文件、新的 WAL/SHM）：
-/// 恢复到某份备份 = 文件集合也回到该备份，避免残留文件与恢复出的聊天库不一致。
-async fn prune_extra_files(container: &str, kind: &str, keep: &HashMap<String, (i64, u64)>) -> Result<usize, String> {
-    let recs = enumerate_files(container, kind).await?;
-    let mut n = 0usize;
-    for r in recs {
-        if !keep.contains_key(&r.p) {
-            exec_capture(container, &["rm", "-f", "--", &format!("/config/{}", r.p)], "root").await?;
-            n += 1;
+        if status != 0 {
+            let detail = crate::docker_shared::instance_logs(&cid, 12).await.unwrap_or_default();
+            let detail = detail.trim().chars().take(300).collect::<String>();
+            let detail = if detail.is_empty() { "无错误输出".to_string() } else { detail };
+            return Err(format!("解包失败（辅助容器退出码 {status}）：{detail}"));
         }
+        Ok(())
     }
-    Ok(n)
+    .await;
+    let _ = d
+        .remove_container(&cid, Some(bollard::query_parameters::RemoveContainerOptions { force: true, ..Default::default() }))
+        .await;
+    result
 }
 
-// ---------- 恢复（对齐 restoreBackup）：从全量/保护基线起按链序流式解包到 /config ----------
+// ---------- 恢复（对齐 restoreBackup）：从全量/保护基线起按链序回放，文件集合对齐备份点 ----------
 pub async fn restore_backup(inst: &AppRecord, entry_id: &str, on_stage: &Arc<dyn Fn(&str) + Send + Sync>) -> Result<(), String> {
     {
         let chain0 = read_chain(&inst.id);
@@ -552,40 +594,30 @@ pub async fn restore_backup(inst: &AppRecord, entry_id: &str, on_stage: &Arc<dyn
         }
     };
     journal::append_instance(&inst.id, &format!("聊天备份恢复前已自动保护备份当前数据：{}", guard.entry.id));
-    // 走到这里应用一定是运行中的（原本运行，或为恢复前备份临时拉起）：解包前必须停掉，避免边写边被应用改动
+    // 走到这里应用一定是运行中的（原本运行，或为恢复前备份临时拉起）：回放前必须停掉，避免边写边被应用改动
     on_stage("停止应用");
     crate::docker_lifecycle::stop_instance(inst).await.map_err(|e| format!("停止应用失败：{e}"))?;
     let result = (|| async {
         let chain = read_chain(&inst.id);
         let idx = chain.entries.iter().position(|e| e.id == entry_id).ok_or_else(|| "备份记录不存在（面板可能清理过）".to_string())?;
-        let mut base_idx = restore_base_index(&chain.entries, idx);
+        let base_idx = restore_base_index(&chain.entries, idx);
         let seq = &chain.entries[base_idx..=idx];
+        let mut paths: Vec<std::path::PathBuf> = Vec::with_capacity(seq.len());
+        let mut rm_list: Vec<String> = Vec::new();
         for e in seq {
             let p = backup_file_path(&inst.id, &e.id).ok_or_else(|| format!("备份文件缺失：{}", e.id))?;
-            on_stage(&format!("恢复 {}（{}）", e.id, e.kind));
-            extract_archive_streaming(&inst.container_name, &p).await.map_err(|err| format!("恢复 {} 失败：{err}", e.id))?;
+            paths.push(p);
             if e.kind == "inc" {
                 if let Some(removed) = &e.removed {
-                    if !removed.is_empty() {
-                        on_stage("清理已删除的文件");
-                        for rel in removed {
-                            let _ = exec_capture(&inst.container_name, &["rm", "-f", "--", &format!("/config/{rel}")], "root").await;
-                        }
-                    }
+                    rm_list.extend(removed.iter().cloned());
                 }
             }
         }
-        // 文件集合对齐到该备份点：删掉备份之后新增的文件
-        on_stage("清理备份之后新增的文件");
-        let keep = &chain.entries[idx].map;
-        let pruned = match prune_extra_files(&inst.container_name, inst.kind(), keep).await {
-            Ok(n) => n,
-            Err(e) => {
-                journal::append_instance(&inst.id, &format!("聊天备份恢复：清理备份后新增文件出错（不影响已恢复数据）：{e}"));
-                0
-            }
-        };
-        journal::append_instance(&inst.id, &format!("聊天备份恢复完成：恢复到 {entry_id}（清理备份后新增文件 {pruned} 个）"));
+        let keep: Vec<String> = chain.entries[idx].map.keys().cloned().collect();
+        let archives: Vec<(&str, &std::path::Path)> = seq.iter().zip(paths.iter()).map(|(e, p)| (e.id.as_str(), p.as_path())).collect();
+        on_stage(&format!("回放 {} 条备份到应用数据卷（共 {} 个保留文件）", archives.len(), keep.len()));
+        restore_into_volume(inst, &archives, &rm_list, &keep).await?;
+        journal::append_instance(&inst.id, &format!("聊天备份恢复完成：恢复到 {entry_id}（回放 {} 条备份，文件集合对齐备份点）", archives.len()));
         Ok(())
     })()
     .await;
@@ -674,6 +706,41 @@ mod tests {
             base: None,
             removed: None,
         }
+    }
+
+    #[test]
+    fn restore_helper_script_extracts_to_config_and_prunes_against_keep() {
+        let s = restore_helper_script("wechat");
+        assert!(s.contains("for f in /zw-restore-*.tar.gz; do tar -xzf \"$f\" -C /config --numeric-owner; done"));
+        assert!(s.contains("/config/xwechat_files /config/.xwechat /config/.zw-machine-id /config/Desktop"));
+        assert!(s.contains("comm -23 /tmp/zw-have.txt /tmp/zw-keep.txt"));
+        assert!(s.contains("/zw-restore-rm.txt"));
+        assert!(s.contains("/zw-restore-keep.txt"));
+        // 不同应用类型的目标集不同（qq 只备份 .config/QQ）
+        assert!(restore_helper_script("qq").contains("/config/.config/QQ"));
+        assert!(!restore_helper_script("qq").contains("xwechat_files"));
+    }
+
+    #[test]
+    fn config_mount_source_prefers_volume_name_then_host_path() {
+        let mut named = bollard::models::MountPoint::default();
+        named.destination = Some("/config".into());
+        named.name = Some("zhiwei-data-abc".into());
+        named.source = Some("/vol1/docker/volumes/zhiwei-data-abc/_data".into());
+        let mut other = bollard::models::MountPoint::default();
+        other.destination = Some("/shared".into());
+        other.source = Some("/vol3/1000/data/shared".into());
+        assert_eq!(config_mount_source(&[other, named]).as_deref(), Some("zhiwei-data-abc"));
+
+        // 迁移到自定义数据目录后是 bind 型挂载：Mounts.Name 为空，用宿主路径
+        let mut bind_only = bollard::models::MountPoint::default();
+        bind_only.destination = Some("/config".into());
+        bind_only.source = Some("/vol3/1000/data/volumes/zhiwei-data-abc".into());
+        assert_eq!(
+            config_mount_source(&[bind_only]).as_deref(),
+            Some("/vol3/1000/data/volumes/zhiwei-data-abc")
+        );
+        assert!(config_mount_source(&[]).is_none());
     }
 
     #[test]

@@ -6,7 +6,7 @@ open_workspace() { # prints the new app id
   # 早先这里发的是扁平 {name,kind}，后端取不到 app → 名称空、kind 缺省成 wechat，
   # 于是建出默认「微信 1」而非 chromium「e2e」，e2e_ws_up 必然超时。
   e2e_json -d "{\"app\":{\"name\":\"$1\",\"kind\":\"chromium\"}}" "$(e2e_url /api/admin/apps)" \
-    | sed -n 's/.*"app":{"id":"\([0-9a-f]*\)".*/\1/p'
+    | sed -n 's/.*"app":{[^}]*"id":"\([0-9a-f]*\)".*/\1/p'
 }
 
 stage_constraints() {
