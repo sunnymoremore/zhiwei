@@ -190,6 +190,30 @@ async fn resolve_data_root() -> Result<(), String> {
     }
 }
 
+/// 收集一次性辅助容器 stdout/stderr 的最后几行（失败诊断用）。
+async fn helper_logs_tail(d: &bollard::Docker, c: &str) -> String {
+    use bollard::container::LogOutput;
+    let opts = bollard::query_parameters::LogsOptions {
+        stdout: true,
+        stderr: true,
+        tail: "8".to_string(),
+        ..Default::default()
+    };
+    let mut out = String::new();
+    let mut stream = std::pin::pin!(d.logs(c, Some(opts)));
+    while let Some(Ok(chunk)) = stream.next().await {
+        match chunk {
+            LogOutput::StdOut { message } | LogOutput::StdErr { message } | LogOutput::Console { message } => {
+                out.push_str(&String::from_utf8_lossy(&message));
+            }
+            _ => {}
+        }
+    }
+    let lines: Vec<&str> = out.lines().collect();
+    let start = lines.len().saturating_sub(3);
+    lines[start..].join(" | ")
+}
+
 // ---------- 辅助容器（root + 宿主根挂载 /zhiwei-root，跑一次性脚本） ----------
 async fn run_data_root_helper(root: &str, image: &str, script: &str, read_only: bool) -> Result<(), String> {
     run_helper_with_binds(root, image, script, read_only, &[]).await
@@ -233,7 +257,8 @@ async fn run_helper_with_binds(root: &str, image: &str, script: &str, read_only:
             None => return Err("辅助容器无退出码".into()),
         };
         if status != 0 {
-            return Err(format!("辅助容器退出码 {status}"));
+            let tail = helper_logs_tail(d, &c).await;
+            return Err(format!("辅助容器退出码 {status}，输出尾部：{tail}"));
         }
         Ok(())
     }
@@ -346,7 +371,25 @@ pub async fn migrate_instance_volume(inst: &AppRecord, image: &str) -> Result<()
     // 1) 停容器（数据停止变化，复制是一致快照）
     if was_running {
         journal::append_instance(&inst.id, "数据目录迁移：先停止容器…");
-        crate::docker_lifecycle::stop_instance(inst).await?;
+        if let Err(e) = crate::docker_lifecycle::stop_instance(inst).await {
+            journal::append_instance(&inst.id, &format!("数据目录迁移：停止容器失败（{e}），应用保持原状态"));
+            return Err(format!("停止容器失败：{e}"));
+        }
+    }
+    // 1b) 停止之后任一步失败：先把应用恢复到迁移前的运行状态再返回
+    async fn resume_on_fail(
+        inst: &AppRecord,
+        was_running: bool,
+        stage: &str,
+        e: String,
+    ) -> Result<(), String> {
+        if was_running {
+            journal::append_instance(&inst.id, &format!("数据目录迁移：{stage}失败（{e}），恢复启动应用…"));
+            if let Err(e2) = crate::docker_lifecycle::ensure_running(inst).await {
+                journal::append_instance(&inst.id, &format!("数据目录迁移：恢复启动失败：{e2}（可在面板手动点「启动」）"));
+            }
+        }
+        Err(format!("{stage}失败（原卷未受影响，可重试）：{e}"))
     }
 
     // 2) 复制原卷内容到数据根目录 + 条目数校验（原卷全程不动，中断可安全重试）
@@ -355,16 +398,20 @@ pub async fn migrate_instance_volume(inst: &AppRecord, image: &str) -> Result<()
         v = vol
     );
     journal::append_instance(&inst.id, "数据目录迁移：复制数据（原卷不动；条目数校验通过才继续）…");
-    run_helper_with_binds(&root, image, &script, false, &[format!("{vol}:/src:ro")])
-        .await
-        .map_err(|e| format!("数据复制失败（原卷未受影响，可重试）：{e}"))?;
+    if let Err(e) = run_helper_with_binds(&root, image, &script, false, &[format!("{vol}:/src:ro")]).await {
+        return resume_on_fail(inst, was_running, "数据复制", e).await;
+    }
 
     // 3) 换卷：删原命名卷（数据已在 {root}/{vol}）→ 同名建 bind 卷
-    docker()
+    if let Err(e) = docker()
         .remove_volume(vol, Some(RemoveVolumeOptions { force: true }))
         .await
-        .map_err(|e| format!("移除原数据卷失败（宿主目录 {root}/{vol} 已是完整副本）：{e}"))?;
-    create_bind_volume(vol, &root).await?;
+    {
+        return resume_on_fail(inst, was_running, "移除原数据卷", format!("{e}（宿主目录 {root}/{vol} 已是完整副本）")).await;
+    }
+    if let Err(e) = create_bind_volume(vol, &root).await {
+        return resume_on_fail(inst, was_running, "创建 bind 卷", e).await;
+    }
     journal::append_instance(&inst.id, &format!("数据目录迁移：换卷完成，数据现位于宿主 {root}/{vol}"));
 
     // 4) 恢复原运行状态
